@@ -1,5 +1,7 @@
 #include "hang_watch.hpp"
 
+#include "file_dialog.hpp"
+
 #include <openrts/ui/text.hpp>
 
 #include <chrono>
@@ -83,6 +85,7 @@ void HangWatch::run() {
     std::int64_t reported_since = 0;
     bool window_shown = false;
     std::int64_t last_wake = now_ms();
+    bool dialog = false;
     std::unique_lock lock(mutex_);
     while (!stop_) {
         wake_.wait_for(lock, std::chrono::milliseconds(500));
@@ -92,6 +95,13 @@ void HangWatch::run() {
         // starts again, it did not hang.
         if (now - last_wake > 5000) since_ms_ = now;
         last_wake = now;
+        // The system's file dialog is the player's to close.
+        if (system_dialog_open()) since_ms_ = now;
+        if (dialog != system_dialog_open()) {
+            dialog = !dialog;
+            std::fprintf(stdout, "%s%c", dialog ? ui::tr("the system's file dialog opened") : ui::tr("the system's file dialog closed"), 10);
+            std::fflush(stdout);
+        }
         const std::uint64_t beat = beats_.load();
         if (reported_any && beat != reported) {
             // The main thread came back: the step was slow, not stuck.

@@ -279,6 +279,7 @@ std::string DeskControls::save(const std::vector<DeskRegistry::Known>& known) co
             out += ", axis: " + text(b.axis) + ", from: " + number(b.low) + ", to: " + number(b.high);
             if (b.inverted) out += ", inverted: true";
             if (b.smooth) out += std::string(", smooth: ") + (*b.smooth ? "true" : "false");
+            if (b.follow_axis) out += ", follow_axis: true";
             if (!b.layouts.empty()) {
                 out += ",\n      divisions: [\n";
                 for (const auto& l : b.layouts)
@@ -345,6 +346,7 @@ bool DeskControls::load(const std::string_view text, std::vector<DeskRegistry::K
                 }
                 b.inverted = truth(a, "inverted").value_or(false);
                 b.smooth = truth(a, "smooth");
+                b.follow_axis = truth(a, "follow_axis").value_or(false);
                 if (const auto* divisions = a.find("divisions"); divisions && divisions->is_array()) {
                     for (const auto& d : divisions->items) {
                         DeskLayout l;
@@ -574,6 +576,9 @@ DeskControls::Wish DeskControls::wish(Track& track, const CabControl& control, C
                 out.exact = static_cast<float>(s.position);
             }
             out.here = out.position >= 0;
+            // The picture by the value as it came: its trembling is not
+            // seen, a handle behind the hand is.
+            if (out.here && b.follow_axis) out.drawn = layout_exact(s.layout, raw);
             continue;
         }
         if (!button || !button->down) continue;
@@ -602,6 +607,7 @@ DeskControls::Wish DeskControls::wish(Track& track, const CabControl& control, C
             out.here = true;
             out.position = s.down ? last : 0;
             out.exact = static_cast<float>(out.position);
+            out.drawn.reset();
             break;
         case DeskBinding::Does::flip: change.turned = change.turned != ((presses & 1u) != 0); break;
         case DeskBinding::Does::up: change.steps += static_cast<int>(presses); break;
@@ -632,6 +638,8 @@ namespace {
 void DeskControls::work(Track& track, CabHands& hands, const Moment& moment) {
     const auto& c = hands.controls()[track.control];
     const auto now = hands.state(track.control);
+    track.drawn.reset();
+    CabWay way = std::exchange(track.way, {}); // gone on with below, else forgotten
     Change change;
     Wish w = wish(track, c, change);
     if (std::none_of(track.sources.begin(), track.sources.end(), [](const Source& s) { return s.here; })) {
@@ -717,6 +725,16 @@ void DeskControls::work(Track& track, CabHands& hands, const Moment& moment) {
     }
     go(track, hands, w, now, moment.helping);
     track.last = w;
+    // The picture (drawn()): by the axis while the cab is where the axis has
+    // it, or on its way there and not held up; `arrived` and still off: the
+    // mouse moved it, and it goes back in a moment.
+    if (now.in_hand) return;
+    bool along = track.status.state == State::follows;
+    if (track.status.state == State::moving && !track.arrived && track.refused_since < 0.0) {
+        along = way.goes(now, clock_);
+        track.way = way;
+    }
+    if (along) track.drawn = w.drawn;
 }
 
 void DeskControls::go(Track& track, CabHands& hands, const Wish& w, const CabControlState& now, const bool helping) {
@@ -726,8 +744,11 @@ void DeskControls::go(Track& track, CabHands& hands, const Wish& w, const CabCon
         track.status = {.state = State::refused, .text = tr("the cab has it switched off")};
         return;
     }
-    const bool wish_same = track.last.here && track.last.position == w.position && (!smooth || std::abs(track.last.exact - w.exact) < 0.001f);
+    // Against the wish it was last sent by, not the last frame's: an axis turned slowly moves less than
+    // that a frame, and the cab, left behind, was taken to have moved the handle itself.
+    const bool wish_same = track.last.here && track.last.position == w.position && (!smooth || std::abs(track.wished - w.exact) < 0.001f);
     if (!wish_same) {
+        track.wished = w.exact;
         track.arrived = false;
         track.refused_since = -1.0;
         track.refused_said = false;
@@ -817,6 +838,13 @@ void DeskControls::go(Track& track, CabHands& hands, const Wish& w, const CabCon
 DeskControls::Status DeskControls::status(const std::size_t control) const {
     for (const auto& t : tracks_)
         if (t.control == control) return t.status;
+    return {};
+}
+
+std::optional<float> DeskControls::drawn(const CabHands& hands, const std::size_t control) const {
+    if (cab_ != hands.serial()) return {};
+    for (const auto& t : tracks_)
+        if (t.control == control) return t.drawn;
     return {};
 }
 

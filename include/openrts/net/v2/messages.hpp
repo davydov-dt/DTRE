@@ -53,7 +53,10 @@ namespace openrts::net::v2 {
 // has its talk's number and by UDP the two frames before it again, and a
 // dispatcher's console has its voice by UDP too; an older peer gets the
 // voice as before.
-inline constexpr std::uint32_t revision = 6;
+// Revision 7 (2026-12-28): the level crossings the interlocking closes and
+// opens (LevelCrossings), for the gates and lights a player sees; an older
+// client is not told them and closes them by its own rule, as before.
+inline constexpr std::uint32_t revision = 7;
 inline constexpr std::uint32_t oldest_revision = 1;
 // The revision from which the server alone couples and cuts trains.
 inline constexpr std::uint32_t structure_by_server_revision = 2;
@@ -76,6 +79,8 @@ inline constexpr std::uint32_t compact_revision = 5;
 // the frames before it again, and a dispatcher's console is offered UDP for
 // its voice (net/voice.hpp).
 inline constexpr std::uint32_t voice_repeats_revision = 6;
+// The revision from which the level crossings' states are told (LevelCrossings).
+inline constexpr std::uint32_t level_crossings_revision = 7;
 
 enum class MessageType : std::uint32_t {
     hello = 1,   // client -> server, first
@@ -121,6 +126,8 @@ enum class MessageType : std::uint32_t {
     player_at = 39,         // server -> client
     // Revision 5: where the cars go to be loaded and unloaded.
     car_destinations = 40,  // server -> client
+    // Revision 7: the level crossings the interlocking closes and opens.
+    level_crossings = 41,   // server -> client
 };
 
 [[nodiscard]] std::string_view message_name(std::uint32_t type) noexcept;
@@ -514,6 +521,21 @@ struct CarDestinations {
     std::vector<CarDestination> cars;
 };
 
+// The level crossings the server's interlocking runs (revision 7): to a
+// joiner all of them, then those that changed. A crossing is known by its
+// items of the track database, which its world objects name; one not among
+// them the client closes by its own rule.
+struct LevelCrossingAt {
+    std::uint32_t id{};
+    std::uint8_t state{};             // 0 open, 1 closing: its lights flash, 2 closed
+    std::vector<std::uint32_t> items; // with `whole`: its LevelCrItems
+};
+
+struct LevelCrossings {
+    bool whole = false; // all of them: forget what was told before
+    std::vector<LevelCrossingAt> crossings;
+};
+
 // The switches as the server has them, several in one (revision 5): what
 // it tells again round and round (40 every 0.25 s, so a client that missed
 // one or moved one itself has it back within seconds), until then a
@@ -572,6 +594,7 @@ struct PlayerAt {
 [[nodiscard]] Bytes encode(const TrainSound& m);
 [[nodiscard]] Bytes encode(const PlayerPlace& m);
 [[nodiscard]] Bytes encode(const CarDestinations& m);
+[[nodiscard]] Bytes encode(const LevelCrossings& m);
 [[nodiscard]] Bytes encode(const Junctions& m);
 [[nodiscard]] Bytes encode(const PlayerAt& m);
 
@@ -605,6 +628,7 @@ struct PlayerAt {
 // None for a place that is not finite (a broken peer).
 [[nodiscard]] std::optional<PlayerPlace> decode_player_place(ByteView body);
 [[nodiscard]] std::optional<CarDestinations> decode_car_destinations(ByteView body);
+[[nodiscard]] std::optional<LevelCrossings> decode_level_crossings(ByteView body);
 // None when its lists are not as long as each other.
 [[nodiscard]] std::optional<Junctions> decode_junctions(ByteView body);
 // None when its place is not player_at_bytes long.

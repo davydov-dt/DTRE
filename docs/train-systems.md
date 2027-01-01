@@ -24,6 +24,15 @@ train it skips only the engines a DLL drives. openRTS:
 | `Weather` | 1 clear, 2 rain, 3 snow | the weather |
 
 - A STATIC or LOOSE train (standing, nobody at its handles) shows none.
+- **A tail carriage's red lamps are always at its free end** (2026-12-28,
+  testers; `tail_lamp_turned`). Most carriages have lamps with `Unit` 3
+  only, and only at the shape's rear, and RTS does not look which way the
+  car stands (`0x4F07D4`): in a consist turned round before it was coupled
+  they burned into the train. A `Unit` 3 or 4 lamp of an end car that
+  stands at its coupled end is turned round the car's middle to the free
+  one. When the train runs with its rear leading and its first car has no
+  `Unit` 4 lamp, its `Unit` 3 ones burn (RTS: none). An engine's stay as
+  its file has them.
 - In a network game another player's train skips this: it shows its
   owner's lights (`0x4617`, `reverse/multiplayer.md`).
 - Each light fades over `FadeIn` / `FadeOut`; with several `States` it

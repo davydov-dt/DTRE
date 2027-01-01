@@ -24,10 +24,22 @@ TrainExtent OccupancyBuilder::extent(const TrainPlace& place) const {
     // Rear to front; `up`: this edge runs the way the train's front looks.
     std::vector<std::pair<std::uint32_t, bool>> edges;
     std::vector<std::int64_t> middles; // of each: where the middle of its part under the train is along the line
+    std::vector<std::array<std::int32_t, 2>> covers_of; // ... and its part under the train, from its a
     const auto add = [&](const std::uint32_t edge, const bool up, const RouteBinding::Span& p, const double low, const double high) {
         if (edge >= infra_.edges.size()) return;
-        if (!edges.empty() && edges.back().first == edge) return;
+        // From where to where the train covers it, from its a, by the edge's own length.
+        const auto along = [&](const double metres) {
+            const double share = p.to > p.from ? (std::clamp(metres, p.from, p.to) - p.from) / (p.to - p.from) : 0.5;
+            return static_cast<std::int32_t>(std::llround(static_cast<double>(infra_.edges[edge].length_mm) * (p.forward ? share : 1.0 - share)));
+        };
+        const auto one = along(low), other = along(high);
+        const std::array<std::int32_t, 2> part{std::min(one, other), std::max(one, other)};
+        if (!edges.empty() && edges.back().first == edge) {
+            covers_of.back() = {std::min(covers_of.back()[0], part[0]), std::max(covers_of.back()[1], part[1])};
+            return;
+        }
         edges.emplace_back(edge, up);
+        covers_of.push_back(part);
         const double middle = 0.5 * (std::clamp(low, p.from, p.to) + std::clamp(high, p.from, p.to));
         const double share = p.to > p.from ? (middle - p.from) / (p.to - p.from) : 0.5;
         const auto a = infra_.nodes[infra_.edges[edge].a].at_mm, b = infra_.nodes[infra_.edges[edge].b].at_mm;
@@ -57,12 +69,23 @@ TrainExtent OccupancyBuilder::extent(const TrainPlace& place) const {
     if (edges.empty()) return out;
     // The head: the end it runs with.
     out.at_mm = place.rear_first ? middles.front() : middles.back();
-    if (!place.rear_first) std::reverse(edges.begin(), edges.end());
+    if (!place.rear_first) {
+        std::reverse(edges.begin(), edges.end());
+        std::reverse(covers_of.begin(), covers_of.end());
+    }
     const bool front_up = edges.front().second;
     out.dir = static_cast<std::int8_t>(front_up != place.rear_first ? +1 : -1);
     out.edges.reserve(edges.size());
-    for (const auto& [edge, _] : edges)
-        if (std::find(out.edges.begin(), out.edges.end(), edge) == out.edges.end()) out.edges.push_back(edge);
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        const auto it = std::find(out.edges.begin(), out.edges.end(), edges[i].first);
+        if (it == out.edges.end()) {
+            out.edges.push_back(edges[i].first);
+            out.covers.push_back(covers_of[i]);
+        } else {
+            auto& part = out.covers[static_cast<std::size_t>(it - out.edges.begin())];
+            part = {std::min(part[0], covers_of[i][0]), std::max(part[1], covers_of[i][1])};
+        }
+    }
     return out;
 }
 

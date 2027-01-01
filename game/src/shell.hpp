@@ -29,7 +29,7 @@ public:
     // name under ROUTES, the consist a .con's name; empty is none.
     bool play(std::string route, std::string consist = {});
     // For `--play --pause`: the pause menu opens once the route is loaded.
-    void pause_when_loaded();
+    void pause_when_loaded(bool settings = false);
     // The menu's saved window and renderer choices, applied before the one
     // window is made.
     void apply_window_options(viewer::WindowOptions& options) const;

@@ -34,6 +34,7 @@ struct BrakeSettings {
     bool physical_air = false; // physical_air: the realistic air's pipe, 395 and freight cars' ВР 483 of parts (experimental; simulation::TrainSettings::physical_air)
     bool dll_64 = false;
     int own_savpe = 1;
+    bool savpe_glow = true;    // savpe_glow: its screen's text blue-green with a glow (viewer::CabScreens::set_glow), else as the cab's font
     int passenger_gear = 0;    // passenger_gear: under openRTS's couplers the passenger cars' and multiple units' draft gear: 0 the files' couplings, 1 Р-2П, 2 Р-5П (experimental)
     int own_couplers = 0;      // own_couplers: 1 openRTS's (draft gears), 0 RTS's springs         // own_savpe: 1 openRTS's САВПЭ (Usavp.dll not loaded)           // dll_64: the locomotive DLLs' 64-bit builds where a consist has them all (LegacyConsist::set_prefer_64bit_dlls)
     // derailment: cars come off the rails (simulation::TrainSettings::derailment)

@@ -1131,7 +1131,7 @@ void place_labels(Scheme& m, const diagram::Layout& layout, const Grid& g, const
                 if (!any) continue;
             }
             const ImVec2 c = rel(g.at(sw.at));
-            const ImVec2 ts = tight(faces.number, sw.number);
+            const ImVec2 ts = tight(faces.number, sw.text());
             const bool up = sw.plus.y > sw.at.y || sw.minus.y > sw.at.y;
             const float first = up ? 1.0f : -1.0f;
             const float band = g.cy / 2;
@@ -1145,7 +1145,7 @@ void place_labels(Scheme& m, const diagram::Layout& layout, const Grid& g, const
                 for (const float dx : {-1.0f, 1.0f}) info.places.push_back({c.x + dx * (ts.x / 2 + 8.0f) - ts.x / 2, c.y + vy * band * 0.62f});
             for (const float vy : {first, -first})
                 for (const float dx : {0.0f, -0.5f, 0.5f, -1.0f, 1.0f}) info.places.push_back({c.x - ts.x / 2 + dx * g.cx, c.y + vy * band * 1.5f});
-            if (placer.place(std::move(info)) || placer.repair(sk)) entries.push_back({sk, sw.number, 3, false});
+            if (placer.place(std::move(info)) || placer.repair(sk)) entries.push_back({sk, sw.text(), 3, false});
         }
         int ck = 300000;
         for (const auto& label : layout.section_labels) {

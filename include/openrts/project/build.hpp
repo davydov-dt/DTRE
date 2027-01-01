@@ -44,7 +44,10 @@
 // Dyntrack the converted TDB lies on are left out of the built tile scenes:
 // the track scene stands for them. The scene's train paths are written as
 // PATHS/<file>.pat (project/train_paths.hpp) beside Content's own, which
-// are carried over as they are.
+// are carried over as they are. Content's .rtsdb goes in with its signals'
+// units as the scene has them (project/signal_units.hpp); one another
+// program changed in the built route since (rts_server's console) is kept
+// in Library before it is written over.
 
 #include <atomic>
 #include <cstdint>
@@ -61,6 +64,7 @@
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/track_sections.hpp>
 #include <openrts/project/project.hpp>
+#include <openrts/project/signal_units.hpp>
 #include <openrts/scene/prefab.hpp>
 #include <openrts/track/build.hpp>
 #include <openrts/track/library.hpp>
@@ -228,6 +232,7 @@ struct TrackInputs {
     std::string database_name;                             // the built .tdb's: the original's, else <id>.tdb
     std::set<track::WorldKey> stood_for;                   // the original's world objects (track_database_objects)
     track::TrackIds ids;
+    SignalDatabaseFile signal_database; // Content's .rtsdb (not in the key: the track does not follow from it)
     core::Hash128 key{}; // of the files' bytes (not the numbers': they follow from the scene)
     std::string error;
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }

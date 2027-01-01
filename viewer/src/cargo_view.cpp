@@ -13,6 +13,7 @@
 
 #include <imgui.h>
 #include <openrts/core/load_budget.hpp>
+#include <openrts/core/virtual_path.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/ui/game_view.hpp>
@@ -220,10 +221,13 @@ const formats::CargoObject* CargoCatalog::object(std::string_view id) const {
 std::optional<core::VirtualPath> CargoCatalog::texture(const formats::CargoKind& kind) const {
     if (const auto found = textures_.find(kind.code); found != textures_.end()) return found->second;
     std::optional<core::VirtualPath> result;
-    for (const char* tail : {"1.ace", ".ace", "1.png", ".png", "1.dds", ".dds"}) {
-        if (const auto path = core::VirtualPath::parse("GLOBAL/TEXTURES/" + kind.texture + tail); path && assets::exists(*vfs_, *path)) {
-            result = path;
-            break;
+    for (const auto& stem : {kind.texture, kind.texture_instead}) {
+        if (result || stem.empty()) continue;
+        for (const char* tail : {"1.ace", ".ace", "1.png", ".png", "1.dds", ".dds"}) {
+            if (const auto path = core::VirtualPath::parse("GLOBAL/TEXTURES/" + stem + tail); path && assets::exists(*vfs_, *path)) {
+                result = path;
+                break;
+            }
         }
     }
     // None of its own (RTS ships coal, grain, gravel, sand, ore and slate):
@@ -266,6 +270,17 @@ std::string CargoCatalog::name(const simulation::CarLoad& load) const {
     }
     if (const auto* kind = kinds.find(load.cargo)) return name(*kind);
     return load.own() ? tr("cargo not named") : std::string();
+}
+
+std::string CargoCatalog::taken_names(const simulation::Pickup& pickup) const {
+    std::string out;
+    for (const auto code : pickup.takes()) {
+        const auto* kind = kinds.find(code);
+        if (!kind) continue;
+        if (!out.empty()) out += ", ";
+        out += core::fold_case(name(*kind));
+    }
+    return out;
 }
 
 std::vector<CargoDraw> cargo_draws(const CargoCatalog& catalog, const simulation::CarCargo& cargo) {
@@ -423,7 +438,11 @@ void CargoView::scan(const std::vector<renderer::StreamedInstance>& visible, con
             description = *model->pickup();
         }
         auto& place = pickups_[key];
-        if (!place.pickup) place.pickup = std::make_unique<simulation::Pickup>(std::move(*description), catalog_.kinds);
+        if (!place.pickup) {
+            place.pickup = std::make_unique<simulation::Pickup>(std::move(*description), catalog_.kinds);
+            for (const auto& id : place.pickup->takes_unknown())
+                std::cout << trf("cargo: %s: no poured cargo is called %s, left out of what is unloaded here", instance.source_path.str().c_str(), id.c_str()) << std::endl;
+        }
         place.transform = instance.transform;
         place.shape = instance.source_path.str();
         place.seen = true;
@@ -559,7 +578,7 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
             place.sound->update(elapsed, inputs, *sink);
         };
         if (pickup.state() == simulation::PickupState::off) {
-            place.too_fast_said = place.unsuitable_said = place.window_shown = false;
+            place.too_fast_said = place.unsuitable_said = place.other_cargo_said = place.window_shown = false;
             place.said_state = pickup.state();
             if (place.sound || place.sound_state != simulation::PickupState::off || !place.triggers.empty())
                 sound_step(pickup_sounds(pickup.description().type, pickup.cargo(), false), false);
@@ -764,6 +783,10 @@ void CargoView::update(float elapsed, const std::vector<renderer::StreamedInstan
             trains.say(tr("This car does not take this cargo"));
             place.unsuitable_said = true;
         }
+        if (step.other_cargo && !place.other_cargo_said) {
+            trains.say(trf("Only this is unloaded here: %s", catalog_.taken_names(pickup).c_str()));
+            place.other_cargo_said = true;
+        }
         say_state(place, trains);
         // A crane with a standing car: its window, once per activation.
         if (step.dialog && !place.window_shown && !window_) {
@@ -966,7 +989,7 @@ void CargoView::use(bool unload, TrainView& trains) {
     const char* said = pickup.toggle(unload);
     if ((debug == "active" || debug == "load" || debug == "unload") && pickup.state() == simulation::PickupState::ready) said = pickup.toggle(false);
     place.window_shown = false;
-    place.too_fast_said = place.unsuitable_said = false;
+    place.too_fast_said = place.unsuitable_said = place.other_cargo_said = false;
     place.said_state = pickup.state();
     if (window_ && window_->pickup == found->first && pickup.state() == simulation::PickupState::off) window_.reset();
     std::cout << trf("cargo: Num3 on pickup %u: %s", static_cast<unsigned>(std::get<2>(found->first)), tr(said)) << std::endl;
@@ -974,6 +997,7 @@ void CargoView::use(bool unload, TrainView& trains) {
     text += " (";
     text += tr(formats::pickup_type_name(pickup.description().type));
     if (const auto* kind = pickup.cargo()) text += ": " + catalog_.name(*kind);
+    else if (const auto taken = catalog_.taken_names(pickup); !taken.empty()) text += ": " + taken;
     text += ")";
     trains.say(std::move(text));
 }
@@ -1011,7 +1035,7 @@ std::vector<PickupZone> CargoView::zones(const glm::vec3& eye, const float range
         zone.work = pickup_work(d.type);
         zone.transform = place.transform;
         zone.type = d.type;
-        if (pickup.cargo()) zone.cargo = catalog_.name(*pickup.cargo());
+        zone.cargo = pickup.cargo() ? catalog_.name(*pickup.cargo()) : catalog_.taken_names(pickup);
         zone.tile_x = std::get<0>(key);
         zone.tile_z = std::get<1>(key);
         zone.uid = std::get<2>(key);

@@ -1,6 +1,7 @@
 #include <openrts/formats/signal_config.hpp>
 
 #include <algorithm>
+#include <utility>
 
 #include "text_tree.hpp"
 
@@ -218,6 +219,7 @@ const SignalLightTexture* SignalConfig::find_texture(const std::string_view name
 
 SignalConfig parse_signal_config(const std::string_view bytes) {
     SignalConfig config;
+    std::vector<std::string> scripts, rts_scripts, orts_scripts; // ScriptFiles, by kind
     std::string error;
     const auto text = detail::decode_text(bytes, error);
     if (!text) return {.error = error};
@@ -249,15 +251,44 @@ SignalConfig parse_signal_config(const std::string_view bytes) {
                 if (shape.name == "signalshape") read_shape(shape, config);
             }
         } else if (block.name == "scriptfiles") {
+            // RTS (rts1.exe 0x486CF0) takes its own RTS_ScriptFile alone when
+            // there are any, ScriptFile only without them: a signal set for
+            // MSTS too. ORTS_ScriptFile is openRTS's own, before both; RTS
+            // passes it over (it finds a keyword at a word's start only).
             for (const auto& file : block.children) {
-                if (file.name == "scriptfile") config.script_files.push_back(value(file, 0));
+                if (file.name == "scriptfile") scripts.push_back(value(file, 0));
+                else if (file.name == "rts_scriptfile") rts_scripts.push_back(value(file, 0));
+                else if (file.name == "orts_scriptfile") orts_scripts.push_back(value(file, 0));
             }
         } else if (block.name == "rts_shuntingautomode") {
             config.shunting_auto_mode = block.number(0) != 0.0;
         }
     }
+    config.script_files = std::move(!orts_scripts.empty() ? orts_scripts : !rts_scripts.empty() ? rts_scripts : scripts);
     if (config.types.empty()) config.error = "sigcfg.dat has no signal types";
     return config;
+}
+
+std::vector<std::size_t> fitting_signal_types(const SignalConfig& config, const std::string_view own) {
+    const auto* mine = config.find_type(own);
+    std::vector<std::size_t> out;
+    const auto near = [](const SignalLight& a, const SignalLight& b) {
+        for (std::size_t i = 0; i < 3; ++i)
+            if (std::abs(a.position[i] - b.position[i]) > 0.03f) return false;
+        return true;
+    };
+    for (std::size_t t = 0; t < config.types.size(); ++t) {
+        const auto& type = config.types[t];
+        if (mine) {
+            if (type.function != mine->function || type.lights.empty() != mine->lights.empty()) continue;
+            const bool lamps = std::all_of(type.lights.begin(), type.lights.end(), [&](const SignalLight& light) {
+                return std::any_of(mine->lights.begin(), mine->lights.end(), [&](const SignalLight& lamp) { return near(light, lamp); });
+            });
+            if (!lamps) continue;
+        }
+        out.push_back(t);
+    }
+    return out;
 }
 
 SignalConfig load_signal_config(const core::Vfs& vfs, const core::VirtualPath& route) {

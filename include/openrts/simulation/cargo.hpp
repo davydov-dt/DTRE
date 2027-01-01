@@ -115,6 +115,8 @@ public:
     // areas' summed volume, else Capacity times the Size box.
     [[nodiscard]] float room(int area = 0) const;
     [[nodiscard]] float bulk_volume(int area = 0) const;
+    // Of these kinds (codes; empty: any), and the file's own cargo nobody has named.
+    [[nodiscard]] float bulk_volume_of(std::span<const std::uint16_t> kinds) const;
     // How much bulk of `kind` it takes yet, m³ (into `area`, 0 anywhere): its
     // room left, capped by its mass limit (what move_bulk would move).
     [[nodiscard]] float space_for(const formats::CargoKind& kind, int area = 0) const;
@@ -150,7 +152,8 @@ public:
 
     // Adds bulk of `kind` (positive) or takes it (negative), capped by the
     // room and the mass limit; returns the volume moved (signed).
-    float move_bulk(const formats::CargoKind& kind, float volume, int area = 0);
+    // Taken, it is any bulk there; `only`: as bulk_volume_of's kinds.
+    float move_bulk(const formats::CargoKind& kind, float volume, int area = 0, std::span<const std::uint16_t> only = {});
     // Places `count` objects; returns how many went on, and why the rest
     // did not ("Wagon maximum weight limit reached", "Failed to place cargo
     // in the selected area").
@@ -273,6 +276,7 @@ struct PickupStep {
     bool pouring = false;   // bulk falling now (its stream drawn, its sound)
     bool too_fast = false;  // a car in reach outside SpeedRange
     bool unsuitable = false; // a car in reach that cannot take it
+    bool other_cargo = false; // a trestle: a car in reach with none but cargo it does not take (Pickup::takes)
     bool engine = false;    // it fuelled or sanded a locomotive (volume: litres / seconds)
     bool dialog = false;    // a crane / platform with a car standing in reach: its dialog may open
     std::vector<PickupWork> work; // each car served, by its point (in the points' order)
@@ -285,12 +289,19 @@ public:
     [[nodiscard]] const formats::PickupDescription& description() const noexcept { return description_; }
     [[nodiscard]] PickupState state() const noexcept { return state_; }
     void set_state(PickupState state) noexcept { state_ = state; }
-    // The cargo kind it loads (bulk and liquid pickups), else nullptr.
+    // The cargo kind it loads (bulk and liquid pickups), else nullptr (a
+    // trestle loads none).
     [[nodiscard]] const formats::CargoKind* cargo() const noexcept { return cargo_; }
     // Its stock, kg; negative: no limit (RTS: CargoTable's mass, else none).
     [[nodiscard]] float stock() const noexcept { return stock_; }
     [[nodiscard]] bool crane() const noexcept;  // 12, 14, 15: the dialog
     [[nodiscard]] bool unloads() const noexcept; // 13 empties cars
+    // A trestle's: the kinds it empties cars of, by its CargoType or its
+    // CargoTable's bulk items (openRTS's own, docs/cargo.md, "A trestle for
+    // given cargoes"), as they are written; empty: any.
+    [[nodiscard]] const std::vector<std::uint16_t>& takes() const noexcept { return takes_; }
+    // The names among them the game knows no poured cargo by: left out.
+    [[nodiscard]] const std::vector<std::string>& takes_unknown() const noexcept { return takes_unknown_; }
     // Num3 (rts1.exe 0x4210FC): off, ready, active, off; `unload` (Ctrl)
     // asks the unloading state where the type allows it. Returns the text
     // RTS shows ("Pickup ready" ...), or nullptr.
@@ -319,6 +330,8 @@ public:
 private:
     formats::PickupDescription description_;
     const formats::CargoKind* cargo_ = nullptr;
+    std::vector<std::uint16_t> takes_;
+    std::vector<std::string> takes_unknown_;
     PickupState state_ = PickupState::off;
     float stock_ = -1.0f;
     std::vector<Served> served_;

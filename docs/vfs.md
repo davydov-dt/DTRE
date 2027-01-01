@@ -55,7 +55,9 @@ rules, `openrts-stock.zip`, `docs/scripting.md`; the bodies' snow masks
 for the ChS7 and the VL10, `openrts-snow.zip`, in `MATERIALS`,
 `docs/pbr-materials.md`, by their author's leave; the track's PBR
 materials, `openrts-rails.zip`, in `MATERIALS`; routes' ЭК corrections,
-`openrts-ek.zip`, in `GLOBAL/OPENRTS/EK`, `docs/brakes-dll-replacement.md`) lies in
+`openrts-ek.zip`, in `GLOBAL/OPENRTS/EK`, `docs/brakes-dll-replacement.md`;
+routes' signalling corrections, `openrts-signalling.zip`, in
+`GLOBAL/OPENRTS/SIGNALLING`, `docs/native-signalling-implementation.md`) lies in
 `PACKS` beside the program (`openrts_game.exe`, `openrts_viewer.exe`;
 `core::own_packs_directory()`), its ZIPs mounted before every layer of the
 installation, as base packs (layer 0 above): the installation's packs and

@@ -59,6 +59,10 @@ struct RouteTrack {
         // joined at both its ends appears twice.
         std::uint32_t pieces[3] = {no_piece, no_piece, no_piece};
         std::uint8_t count = 0;
+        bool by_hand = false; // a switch thrown on foot (its track shape is a ManualJunctionShape)
+        // A trap switch (route_corrections.hpp): which of its pieces, 1 or 2, is the short dead end its normal
+        // position leads into; 0: an ordinary one. Its pieces stay as the track's shape has them.
+        std::uint8_t trap = 0;
         // Where its switch stands in the world (a junction's key with its number).
         std::int32_t tile_x = 0, tile_z = 0;
         std::uint32_t uid = 0;
@@ -84,6 +88,10 @@ struct RouteTrack {
         bool wrong_track = false; // an entry from the wrong track (НД, ЧД)
         std::uint32_t unit_flags = 0;
         std::vector<std::uint32_t> items; // TDB signal items
+        // Does one of the game's own blocks end at it: a head of SIGFN_NORMAL (mark_block_ends, by the
+        // route's sigcfg; route_line.hpp)? Named or not.
+        enum class BlockEnd : std::uint8_t { unknown, yes, no };
+        BlockEnd block_end = BlockEnd::unknown;
     };
     // A siding's or a platform's stretch of track: its text, its pieces.
     struct Span {
@@ -144,6 +152,8 @@ struct StationTrack {
     std::vector<RouteTrack::Span> spans;
     std::vector<std::string> sources; // "label", "platform", "rtsdb"
     std::vector<std::uint32_t> points; // the route database's points it is, of those RouteStations::three_yellows names
+    // The signals a station route of the database takes a train onto it from («НМ32 => 14 путь»), by their names.
+    std::vector<std::string> received_from;
 };
 
 // Where a station's area ends: at an entry signal, or at its limit.
@@ -154,6 +164,13 @@ struct StationCut {
     int signal = -1;   // the entry signal there (RouteTrack::signals), -1 none
     bool own = true;   // the signal is the station's own entry (faces into it)
     std::string beyond; // the station past it, found by walking on; empty: none (the route's end)
+    // The two places' areas meet here with no entry signal on either side: a way to a works or a depot,
+    // not a stretch (no direction, no consent; a dispatcher among the testers, 2026-12-28). Or a works
+    // (RouteStations::works): `beyond` its name, perhaps empty.
+    bool access = false;
+    // The switch of the works the station ends before, though none of the works' other ones is so near: thrown on foot,
+    // on no console, its number not another switch's (a RouteTrack node; no_piece: none).
+    std::uint32_t left_out = no_piece;
 };
 
 struct DerivedStation {
@@ -178,8 +195,25 @@ struct ThreeYellowsMark {
     std::uint32_t to = 0;
 };
 
+// The tracks past a station's access cuts with no signal of their own: a works, a depot, an army unit
+// («п/п Мебельный комбинат», Pavlovsk). No console of its own and nothing on the station's one: the station's
+// ДСП answers for it, and every switch there is thrown on foot, a ManualJunctionShape or not (the dispatchers
+// among the testers, 2026-12-29: «Все эти подъездные пути отходят от станции Немцово, значит и руководит ими
+// ДСП Немцово, пусть даже их на схеме у него и нет»).
+struct StationWorks {
+    std::string name;    // as its cuts' `beyond`; empty: nobody named it on the map
+    std::string station; // the station it is reached from
+    std::vector<RouteTrack::Span> area;
+    std::vector<std::uint32_t> switches; // RouteTrack nodes
+};
+
+// Its name on the station's diagram and in the routes: «п/п» for one nobody named, and one under the station's own name
+// («Немцово В/Ч 38765») as the others are, «п/п В/Ч 38765».
+[[nodiscard]] std::string works_title(const std::string& name, const std::string& station);
+
 struct RouteStations {
     std::vector<DerivedStation> stations;
+    std::vector<StationWorks> works;
     std::vector<ThreeYellowsMark> three_yellows;
     // What did not become a station's track: the labels not «<станция> п.<путь>»
     // (and not САУТ marks), and the stations with no track found.
@@ -209,5 +243,8 @@ struct RouteStations {
 // Its stations, tracks and parks.
 [[nodiscard]] RouteStations derive_stations(const RouteTrack& track, const simulation::TrackNetwork& network,
                                             const formats::RouteDatabase& database);
+// The switches of its works (RouteStations::works), by their track database nodes, sorted: thrown on foot, on no
+// console.
+[[nodiscard]] std::vector<std::uint32_t> works_switches(const simulation::TrackNetwork& network, const formats::RouteDatabase& database);
 
 } // namespace openrts::signalling

@@ -79,7 +79,7 @@ void raster(const ImDrawData* data, const Atlas& atlas, Picture& out) {
 } // namespace
 
 Picture draw_layout(const diagram::Layout& layout, const int width, const int height, const std::optional<std::array<double, 4>>& view,
-                    const std::string& caption) {
+                    const std::string& caption, const diagram::LiveState& state) {
     Picture out;
     out.width = width;
     out.height = height;
@@ -112,7 +112,7 @@ Picture draw_layout(const diagram::Layout& layout, const int width, const int he
         list->AddText(fonts.sans_bold ? fonts.sans_bold : ImGui::GetFont(), 18.0f, {12.0f, 8.0f}, IM_COL32(200, 206, 216, 255), caption.c_str());
         top = 32.0f;
     }
-    (void)diagram::draw(list, ImRect{{0.0f, top}, {static_cast<float>(width), static_cast<float>(height)}}, layout, diagram::LiveState{}, options);
+    (void)diagram::draw(list, ImRect{{0.0f, top}, {static_cast<float>(width), static_cast<float>(height)}}, layout, state, options);
     ImGui::Render();
     raster(ImGui::GetDrawData(), {pixels, tw, th}, out);
     ImGui::DestroyContext(context);

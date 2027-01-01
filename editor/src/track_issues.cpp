@@ -137,6 +137,8 @@ void TrackIssues::show_kind(const track::TrackIssueKind kind, const bool on) {
 
 TrackIssues::~TrackIssues() {
     if (holes_cancel_) holes_cancel_->store(true);
+    signals_cancel_.store(true);
+    if (signals_job_.valid()) signals_job_.wait();
 }
 
 void TrackIssues::update(const TrackFrame& frame, track::PieceSource pieces) {
@@ -156,6 +158,12 @@ void TrackIssues::update(const TrackFrame& frame, track::PieceSource pieces) {
         holes_state_ = HolesState::none;
         result_ = {};
         built_.clear();
+        signals_cancel_.store(true);
+        if (signals_job_.valid()) signals_job_.wait();
+        signals_job_ = {};
+        signals_cancel_.store(false);
+        signals_.clear();
+        signals_begun_ = signals_asked_;
         build_error_.clear();
         build_stats_ = {};
         built_once_ = false;
@@ -165,6 +173,7 @@ void TrackIssues::update(const TrackFrame& frame, track::PieceSource pieces) {
         editing_active_ = false;
     }
     take_holes();
+    take_signals(false);
     if (!active) return;
     // The track changed: checked again once it settles (the window open).
     const auto revision = frame.world->track_revision();
@@ -203,6 +212,8 @@ const track::TrackCheck& TrackIssues::check() {
     took_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     built_.clear();
     if (scene) check_build();
+    ++signals_asked_;
+    take_signals(false);
     checked_ = true;
     checked_revision_ = frame_ && frame_->world ? frame_->world->track_revision() : ~0ull;
     checked_limits_ = limits();
@@ -245,6 +256,45 @@ void TrackIssues::check_build() {
         issue.objects = p.objects;
         issue.objects.insert(issue.objects.begin(), path.object);
         built_.push_back(std::move(issue));
+    }
+}
+
+void TrackIssues::check_signals() {
+    signals_begun_ = signals_asked_;
+    const auto* built = frame_ && built_cache_ ? built_cache_->get(*frame_) : nullptr;
+    const auto* scene = built ? frame_->world->scene(SceneKey::track_scene()) : nullptr;
+    const auto* inputs = built ? built_cache_->inputs(*frame_) : nullptr;
+    if (!scene || !inputs) {
+        signals_.clear();
+        return;
+    }
+    signals_job_ = std::async(std::launch::async, [signals = project::scene_signal_units(*scene, *built), inputs = *inputs, built = *built, cancel = &signals_cancel_] {
+        std::vector<track::TrackIssue> out;
+        for (auto& found : project::check_signal_units(signals, inputs, built, cancel)) {
+            track::TrackIssue issue;
+            issue.kind = track::TrackIssueKind::signal_values;
+            issue.message = std::move(found.message);
+            issue.arguments = std::move(found.arguments);
+            issue.position = found.position;
+            issue.objects = std::move(found.objects);
+            out.push_back(std::move(issue));
+        }
+        return out;
+    });
+}
+
+void TrackIssues::take_signals(const bool wait) {
+    using namespace std::chrono_literals;
+    // A later check asked while one ran: that one's result, then its own.
+    for (;;) {
+        if (signals_job_.valid()) {
+            if (!wait && signals_job_.wait_for(0ms) != std::future_status::ready) return;
+            signals_ = signals_job_.get();
+            chosen_.reset();
+        }
+        if (signals_begun_ == signals_asked_ || (frame_ && frame_->world && frame_->world->stepping())) return;
+        check_signals();
+        if (!signals_job_.valid()) return;
     }
 }
 
@@ -304,11 +354,12 @@ void TrackIssues::set_trains(std::vector<project::TrainProblem> problems, std::f
 
 std::vector<const track::TrackIssue*> TrackIssues::issues() const {
     std::vector<const track::TrackIssue*> out;
-    out.reserve(result_.issues.size() + built_.size() + holes_.size() + train_lines_.size());
+    out.reserve(result_.issues.size() + built_.size() + signals_.size() + holes_.size() + train_lines_.size());
     // The trains' few first: the track's can be hundreds.
     for (const auto& issue : train_lines_) out.push_back(&issue);
     for (const auto& issue : result_.issues) out.push_back(&issue);
     for (const auto& issue : built_) out.push_back(&issue);
+    for (const auto& issue : signals_) out.push_back(&issue);
     for (const auto& issue : holes_) out.push_back(&issue);
     return out;
 }
@@ -332,10 +383,14 @@ bool TrackIssues::go_to(const track::TrackIssue& issue) {
 }
 
 bool camera_over(const TrackFrame& frame, const glm::dvec3& place, const double distance) {
-    if (!frame.bridge || !frame.bridge->set_camera) return false;
+    return camera_to(frame.bridge, frame.frame, place, distance).empty();
+}
+
+std::string camera_to(const Bridge* bridge, const FrameState* frame, const glm::dvec3& place, const double distance) {
+    if (!bridge || !bridge->set_camera) return "no camera here";
     double yaw = 0.0;
-    if (frame.frame && frame.frame->edit_camera.valid) {
-        const glm::vec3 forward = glm::normalize(glm::vec3{-glm::inverse(frame.frame->edit_camera.view)[2]});
+    if (frame && frame->edit_camera.valid) {
+        const glm::vec3 forward = glm::normalize(glm::vec3{-glm::inverse(frame->edit_camera.view)[2]});
         if (std::hypot(forward.x, forward.z) > 1e-3) yaw = std::atan2(forward.x, forward.z);
     }
     constexpr double pitch = 35.0 * 3.14159265358979323846 / 180.0;
@@ -343,7 +398,7 @@ bool camera_over(const TrackFrame& frame, const glm::dvec3& place, const double 
     auto from = place_value(place - ahead * distance);
     from.members.emplace_back("yaw", mcp::number_value(yaw * 180.0 / 3.14159265358979323846));
     from.members.emplace_back("pitch", mcp::number_value(35.0));
-    return frame.bridge->set_camera(from).empty();
+    return bridge->set_camera(from);
 }
 
 void TrackIssues::limits_ui() {
@@ -408,6 +463,7 @@ void TrackIssues::track_summary() {
                                  build_stats_.items_kept, build_stats_.items_moved, build_stats_.items_lost)
                                  .c_str());
     }
+    if (signals_job_.valid()) ui::wrapped_text(tr("Signals' letters: being checked..."));
     switch (holes_state_) {
     case HolesState::none: ui::wrapped_text(tr("Terrain holes: not looked for (the route's files are not here).")); break;
     case HolesState::looking: ui::wrapped_text(tr("Terrain holes: being looked for...")); break;
@@ -515,7 +571,8 @@ void TrackIssues::add_tools(mcp::Endpoint& endpoint) {
                        "would, part 6: pieces left out, rings, track items put again or lost; build: its numbers or error), the train "
                        "paths with no way (their rails gone, not joined), what the last build says of the project's consists and cars "
                        "(trains: cars that are nowhere) and the terrain's holes no model covers (looked for in the "
-                       "background: holes is \"looking\" till they come). Each with its level: an error (joints, crossings, the "
+                       "background: holes is \"looking\" till they come), the signals' letters and the dispatcher's route points "
+                       "(signal_values; in the background too, waited for when the kind is asked). Each with its level: an error (joints, crossings, the "
                        "objects' own, the train paths) or a warning (the rest). kinds: those listed (joint, curvature_jump, cant_jump, limits, "
                        "crossing, free_end, shape, converted, build, hole, train_path, trains, catenary, msts_joint: two converted objects' joints apart within 0.2 m, a "
                        "warning); offset, limit (up to 500, default 50); go_to: an index of the list "
@@ -544,6 +601,8 @@ void TrackIssues::add_tools(mcp::Endpoint& endpoint) {
                 } else {
                     wanted.fill(true);
                 }
+                // The signals' letters: waited for when asked by their kind.
+                if (given && given->is_array() && !given->items.empty() && wanted[static_cast<std::size_t>(track::TrackIssueKind::signal_values)]) finish_signals();
                 const auto all = issues();
                 std::vector<const track::TrackIssue*> list;
                 std::array<std::size_t, track::track_issue_kind_count> counts{};
@@ -590,6 +649,7 @@ void TrackIssues::add_tools(mcp::Endpoint& endpoint) {
                     {"counts", mcp::object_value(std::move(count_members))},
                     {"matched", mcp::number_value(static_cast<double>(list.size()))},
                     {"holes", mcp::string_value(holes)},
+                    {"signals", mcp::string_value(signals_job_.valid() ? "looking" : "done")},
                     {"limits", mcp::object_value(std::move(limit_members))},
                     {"issues", mcp::array_value(std::move(answered))},
                 };

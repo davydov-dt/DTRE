@@ -43,6 +43,10 @@ public:
     void answer(CabHands* hands, const CabPanel& panel, double dt);
     // Before `hands` goes: everything held there let go.
     void leave(CabHands& hands);
+    // Where a control of `hands` is drawn, in positions from 0, when that is
+    // not where the cab has it: by the axis that works it, else by a
+    // program's "draw". The picture only: whatever is not it asks `hands`.
+    [[nodiscard]] std::optional<float> drawn(const CabHands& hands, std::size_t control) const;
 
     void open() noexcept { open_ = true; }
     [[nodiscard]] bool is_open() const noexcept { return open_; }

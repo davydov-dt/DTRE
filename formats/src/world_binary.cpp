@@ -10,12 +10,13 @@
 
 #include "world_binary.hpp"
 
+#include "simis_inflate.hpp"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-#include <zlib.h>
 
 namespace openrts::formats::detail {
 namespace {
@@ -249,18 +250,12 @@ std::optional<std::string> world_text_from_binary(const std::string_view bytes, 
         }
         std::uint32_t declared;
         std::memcpy(&declared, bytes.data() + 8, 4);
-        if (declared == 0 || declared > (256u << 20)) {
-            error = "Packed world file has no valid size.";
+        auto unpacked = inflate_simis(bytes.substr(16), declared, error);
+        if (!unpacked) {
+            error = "Packed world file does not inflate (" + error + ").";
             return std::nullopt;
         }
-        inflated.resize(declared);
-        uLongf size = declared;
-        if (uncompress(reinterpret_cast<Bytef*>(inflated.data()), &size, reinterpret_cast<const Bytef*>(bytes.data() + 16),
-                       static_cast<uLong>(bytes.size() - 16)) != Z_OK) {
-            error = "Packed world file does not inflate.";
-            return std::nullopt;
-        }
-        inflated.resize(size);
+        inflated = std::move(*unpacked);
         body = inflated;
     } else if (bytes.starts_with("SIMISA@@@@@@@@@@")) {
         body = bytes.substr(16);

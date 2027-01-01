@@ -149,6 +149,23 @@ Each answer goes into `docs/reverse/signals.md` with its confidence.
   - signal shapes with sub-objects;
   - `ScriptFiles`, `RTS_ShuntingAutoMode`.
 
+  `ScriptFiles` may name scripts for each simulator:
+
+  ```
+  ScriptFiles (
+      ScriptFile ( sigscr.dat )
+      RTS_ScriptFile ( sigscr_RTS.dat )
+      ORTS_ScriptFile ( sigscr_openRTS.dat )
+  )
+  ```
+
+  openRTS takes one kind alone: `ORTS_ScriptFile` when there are any, else
+  `RTS_ScriptFile`, else `ScriptFile`. RTS takes `RTS_ScriptFile`, else
+  `ScriptFile` (`rts1.exe`, `0x486CF0`), and passes `ORTS_ScriptFile` over,
+  so one `sigcfg.dat` does for both. A kind may have several files. A file
+  named but not found is an error in the log; the other kinds are not taken
+  in its place. The language is the same in all three.
+
   Read with RTS semantics: keywords case-insensitive, unknown blocks
   skipped and reported.
 - **World `Signal`:** `SignalSubObj` mask and `SignalUnits`. A head is its

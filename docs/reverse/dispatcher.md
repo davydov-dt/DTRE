@@ -570,7 +570,11 @@ circle at the items' place and the named shunting signal at the moved place
 (testers' screenshots). The game's own match (`0x4903DC`, by the items'
 places) finds no item for such a unit and leaves its label at the unit's
 Position, 20 m off. openRTS names every item of the matched object
-(`simulation::rts_signal_name_items`; `docs/paths.md`, Ctrl+F7).
+(`simulation::rts_signal_name_items`; `docs/paths.md`, Ctrl+F7). Where the
+20 m run over a switch, the unit stands on the branch the switch lay for when
+the file was written: openRTS looks on every branch (`rts_moved_places`,
+2026-12-28; Pavlovsk's М6 of Немцово had no name and was on no console; of the
+installed routes Pavlovsk had 2 such names and Kuban 3).
 
 ## In-game overlay keys (`rts1.exe`, `0x402C88` toggles, `0x408574` draws) — CONFIRMED
 

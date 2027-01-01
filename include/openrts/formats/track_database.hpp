@@ -115,6 +115,9 @@ struct TrackItem {
     std::uint32_t pickup_flags{};
     std::string name;    // platform / siding name, signal type
     std::string station; // platforms
+    // openRTS's own: the station's ЕСР code written after its name, as it is
+    // written (" [523108]"); the name above is without it.
+    std::string station_code;
     // Platforms and sidings: the item at the other end (PlatformTrItemData /
     // SidingTrItemData), 0xFFFFFFFF when none.
     std::uint32_t linked = 0xFFFFFFFFu;
@@ -160,6 +163,14 @@ struct TrackDatabase {
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
     [[nodiscard]] const TrackNode* node(std::uint32_t index) const;
 };
+
+// Takes the code off a station's name as a platform's marker has it
+// ("Краснодар-1 [523108]", four to six figures in brackets at its end, not a
+// gauge's 1520, 1524 or 1435) and gives it back with the brackets, as
+// TrackItem keeps it. Empty: it has none.
+[[nodiscard]] std::string take_station_code(std::string& station);
+// The figures alone.
+[[nodiscard]] std::string station_code_figures(std::string_view code);
 
 [[nodiscard]] TrackDatabase parse_track_database(std::string_view bytes);
 // The database as MSTS's text (UTF-8, no header): what parse_track_database

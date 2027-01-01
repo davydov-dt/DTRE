@@ -89,9 +89,13 @@ if(OPENRTS_ENABLE_WGPU)
             PATHS "${OPENRTS_WGPU_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
         find_file(OPENRTS_WGPU_RUNTIME wgpu_native.dll
             PATHS "${OPENRTS_WGPU_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+        set(openrts_wgpu_implib "${OPENRTS_WGPU_IMPLIB}")
+        if(MSVC)
+            openrts_import_lib_in_build_tree(openrts_wgpu_implib "${OPENRTS_WGPU_IMPLIB}")
+        endif()
         add_library(openrts_wgpu_native SHARED IMPORTED GLOBAL)
         set_target_properties(openrts_wgpu_native PROPERTIES
-            IMPORTED_IMPLIB "${OPENRTS_WGPU_IMPLIB}"
+            IMPORTED_IMPLIB "${openrts_wgpu_implib}"
             IMPORTED_LOCATION "${OPENRTS_WGPU_RUNTIME}")
     else()
         find_library(OPENRTS_WGPU_LIBRARY wgpu_native

@@ -6,11 +6,17 @@
 //       tracks, parks, cuts (entry signals and the neighbours past them)
 //   openrts-signalling --root <game> --route Kuban_RTS --layout Краснодар-1
 //       [--png out.png] [--json out.layout.json5] [--size 1920x1080]
-//       [--parks folder] [--edits file.json5] [--caption]
+//       [--parks folder] [--edits file.json5] [--caption] [--closed]
+//       --closed: the picture with the level crossings closed
 //       the station laid out: the builder's report; its picture as the ДСП's
 //       console draws it, fitted to the size; its layout file (load_layout
 //       reads it, openrts-arm shows it); each park's view as a picture
+//   openrts-signalling --journal compare-….jsonl [--case 12,40] [--root <game> --route Kuban_RTS]
+//       a server's journal of the two signallings compared (docs/server.md): its groups, the most
+//       frequent first; --case: cases as cards, both sides' lamps and what each of them saw; with
+//       the route the group's snapshot is restored and the signal's aspect in it told
 //   openrts-signalling --root <game> --route Kuban_RTS --all [--png-folder dir]
+//       (each station's picture and its layout, .json)
 //       every station laid out, a line each and the totals
 //   openrts-signalling --root <game> --route Kuban_RTS --diamonds [--flyovers N]
 //       the diamond crossings found (simulation/diamonds.hpp): each with its
@@ -43,6 +49,28 @@
 //       not the main one between their ends, the buttons that tell them, those on
 //       a track that is a route's end, those with no place on the station's
 //       diagram; --list: each button and each such way
+//       [--max-variants N] [--slack N]  other limits than the game's (RouteSearch)
+//       [--ways НМ5БП ЧМI]  the ways between two signals with their switches on the minus
+//       [--missed]  the buttons a way runs over that the table does not have
+//   openrts-signalling --root <game> --route "*" --split
+//       a station's track in two sections or more («6П», «6П(2)»): each joint
+//       between two of them and what stands at it; the masts with no red lens
+//   openrts-signalling --root <game> --route "*" --idle [--list]
+//       the signals for trains no train route starts from, and the receptions onto the tracks trains leave the
+//       other way only (RouteSearch::open_ends), by the kind of their far end
+//   openrts-signalling --root <game> --route "*" --blocks [--list]
+//       the signals between the stretches' blocks, each way of each track: the
+//       route's own and those made at a joint without one; --list: each track's
+//       blocks with their lengths
+//   openrts-signalling --root <game> --route "*" --signals [--list]
+//       the route's named signals: the names of its database at no signal, those on no
+//       console, those for trains no train route comes to, the joints of two places
+//       with no entry signal at them; --list: each signal and each joint
+//   openrts-signalling --root <game> --route "*" --by-hand [--list]
+//       the switches thrown on foot; --list: each
+//   openrts-signalling --root <game> --route "*" --lamps [--list]
+//       the routes whose signal has no green or no yellow lens to open with, by
+//       the mast's lenses (rules 19: it opens with those it has); --list: each
 //   openrts-signalling --root <game> --route Kuban_RTS --spacing
 //   openrts-signalling --root <game> --route "*" --spacing
 //       every pair of tracks side by side on the ground (2.5-8 m) that a station's
@@ -64,11 +92,19 @@
 //       their consoles hatch them: how many of each station's numbered tracks have
 //       none and how many have it over a part, the metres, the shortest stretch
 //       drawn; --list: each such track
+//   openrts-signalling --root <game> --route Pavlovsk_RTS --crossings [--list]
+//   openrts-signalling --root <game> --route "*" --crossings
+//       the level crossings on the stations' consoles (signalling/route_crossings.hpp): the
+//       route's, those over a station's tracks and the tracks they cross there; --list: each
+//       with its places on the track and where its signs stand on the diagram
 //
 // A tool for checking: its output is English.
 
+#include "hand_switches.hpp"
+#include "journal.hpp"
 #include "raster.hpp"
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/json5.hpp>
@@ -80,6 +116,7 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/signalling/canonical.hpp>
 #include <openrts/signalling/derive_stations.hpp>
+#include <openrts/signalling/route_crossings.hpp>
 #include <openrts/signalling/route_line.hpp>
 #include <openrts/signalling/route_wire.hpp>
 #include <openrts/signalling/variants.hpp>
@@ -99,6 +136,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -120,6 +158,7 @@ struct Options {
     std::string edits;
     std::string slice_json; // the slice's geometry with the builder's numbers and places, for checking by eye
     bool caption = false;
+    bool closed = false;       // the picture's level crossings closed
     bool console = false; // the layout as the consoles of a real route get it
     bool diamonds = false;
     std::size_t flyovers = 10;
@@ -131,26 +170,50 @@ struct Options {
     bool spacing = false;      // every station's empty rows between near neighbours, as its console draws them
     bool invitation = false;   // the train signals by the invitation's light
     bool variants = false;     // the stations' variant buttons
+    bool missed = false;       // with --variants: the buttons that a way runs over and the table has none by
+    bool split = false;        // the joints inside one station track
+    bool lamps = false;        // the train signals told to show what their mast has no lens for
+    bool idle = false;
+    bool blocks = false;
+    bool signals = false;    // the named signals: on which console each is
+    bool by_hand = false;    // the switches thrown on foot
+    std::optional<std::uint32_t> max_variants, slack; // with --variants: the search's limits, to compare
+    std::string from, to;      // with --variants: the ways between two ends
     bool wire = false;         // the stations' tracks with no overhead wire
+    bool crossings = false;    // the level crossings on the consoles
     bool list = false;         // with --invitation: each signal without the light; with --variants: each button; with --wire: each track
     int width = 1920, height = 1080;
+    std::string journal; // --journal: the two signallings compared
+    std::vector<long long> cases;
 };
 
 void usage() {
     std::fputs("openrts-signalling --root <game> --route <name> (--stations | --layout <station> | --all | --diamonds [--flyovers N] [--items a,b,...])\n"
-               "  [--png out.png] [--json out.layout.json5] [--size WxH] [--parks folder] [--edits file] [--caption] [--png-folder dir]\n"
+               "  [--png out.png] [--json out.layout.json5] [--size WxH] [--parks folder] [--edits file] [--caption] [--closed] [--png-folder dir]\n"
                "  [--console]  the layout as the consoles of a real route get it (its own spacing)\n"
                "  [--slice file.json]  the station's slice (nodes, pieces, signals: metres) with the switches' numbers and places\n"
+               "openrts-signalling --journal <compare-….jsonl> [--case N,N,...] [--root <game> --route <name>]\n"
+               "  the two signallings compared: the groups of differences; --case: cases as cards\n"
                "openrts-signalling --root <game> --route <name or \"*\"> --platforms\n"
                "  every station's platforms as their consoles draw them; \"*\": every route in ROUTES\n"
                "openrts-signalling --root <game> --route <name or \"*\"> --spacing\n"
                "  the tracks side by side on the ground their consoles draw with an empty row between them, each with why\n"
                "openrts-signalling --root <game> --route <name or \"*\"> --invitation [--list]\n"
                "  the train signals with a lunar-white lens for the invitation and without; --list: each one without\n"
-               "openrts-signalling --root <game> --route <name or \"*\"> --variants [--list]\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --variants [--list] [--max-variants N] [--slack N] [--ways <signal> <end signal>] [--missed]\n"
                "  the stations' variant buttons («В1»): how many ways they tell apart; --list: each button and each way\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --split\n"
+               "  the station tracks in two sections or more: each joint and what stands at it\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --lamps [--list]\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --idle [--list]\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --blocks [--list]\n"
+               "  the routes whose signal has no green or no yellow lens, by the mast's lenses; --list: each route\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --signals [--list]\n"
+               "  the named signals: with no name found, on no console, no train route comes to; the joints of two places\n"
                "openrts-signalling --root <game> --route <name or \"*\"> --wire [--list]\n"
-               "  the stations' tracks with no overhead wire, as their consoles hatch them; --list: each track\n",
+               "  the stations' tracks with no overhead wire, as their consoles hatch them; --list: each track\n"
+               "openrts-signalling --root <game> --route <name or \"*\"> --crossings [--list]\n"
+               "  the level crossings on the stations' consoles; --list: each with its places\n",
                stderr);
 }
 
@@ -276,6 +339,55 @@ void print_report(const diagram::Report& r) {
                                                               : "no block to move";
         std::printf("  islands' gaps over one row (others' over two): %zu, blocks moved a row %zu, left %zu; %s\n", g.wide, g.moves, g.left, what);
     }
+    {
+        using Result = diagram::Report::MainLines::Result;
+        const auto& m = r.main_lines;
+        const char* what = m.result == Result::kept            ? "kept"
+                           : m.result == Result::more_faults   ? "not kept: more faults"
+                           : m.result == Result::no_straighter ? "not kept: no straighter"
+                                                               : "nothing to do";
+        std::printf("  main lines %zu, rows they step %zu, left %zu, turns at a switch %zu, drawings tried %zu, rows %d (before %d), labels over one another %zu (before %zu); %s\n", m.lines,
+                    m.steps, m.steps_left, m.turns, m.tries, m.rows_now, m.rows, m.labels_now, m.labels, what);
+        if (!m.turns_at.empty()) {
+            std::printf("    turns at");
+            for (const auto& n : m.turns_at) std::printf(" %s", n.c_str());
+            std::printf("\n");
+        }
+        for (const auto& line : m.tracks) {
+            std::string names;
+            for (const auto& n : line) names += (names.empty() ? "" : ", ") + n;
+            std::printf("    tracks %s\n", names.empty() ? "none with a number" : names.c_str());
+        }
+    }
+    {
+        using Result = diagram::Report::Climbs::Result;
+        const auto& c = r.climbs;
+        const char* what = c.result == Result::kept            ? "kept"
+                           : c.result == Result::more_faults   ? "not kept: more faults"
+                           : c.result == Result::more_labels   ? "not kept: more labels over one another"
+                           : c.result == Result::wider_islands ? "not kept: an island wider"
+                           : c.result == Result::farther       ? "not kept: near neighbours farther apart"
+                           : c.result == Result::no_lower      ? "not kept: no lower"
+                                                               : "nothing to move";
+        std::printf("  ways' climbs over a row: %zu rows, left %zu, drawings tried %zu; %s\n", c.rows, c.rows_left, c.tries, what);
+        {
+            using Street = diagram::Report::Streets::Result;
+            const auto& l = r.streets;
+            const char* why = l.result == Street::kept            ? "kept"
+                              : l.result == Street::no_room       ? "not kept: no room for one"
+                              : l.result == Street::more_faults   ? "not kept: more faults"
+                              : l.result == Street::more_labels   ? "not kept: more labels over one another or over lamps"
+                              : l.result == Street::wider_islands ? "not kept: an island wider"
+                              : l.result == Street::dearer        ? "not kept: its rows cost more"
+                                                                  : "nothing to move";
+            std::printf("  ladders of switches: %zu, one slanting line %zu, now %zu, drawings tried %zu; the last %s\n", l.found, l.before, l.straight, l.tries, why);
+            for (const auto& s : l.ladders)
+                std::printf("    %s%s\n", s.switches.c_str(), s.on_line == s.count ? "" : (": on one line " + std::to_string(s.on_line)).c_str());
+        }
+        const auto& s = r.slips;
+        if (s.found > 0)
+            std::printf("  double slips %zu: better with the other line level %zu, drawings tried %zu, turned %zu\n", s.found, s.better, s.tries, s.turned);
+    }
     if (r.near_gaps.wide > 0) {
         using Result = diagram::Report::NearGaps::Result;
         const auto& g = r.near_gaps;
@@ -351,7 +463,20 @@ std::string slice_text(const diagram::Slice& sl, const diagram::BuildResult& bui
 
 // The diamonds of a route: what was found, what the interlocking made of each, and that two routes over
 // its two tracks do not stand together.
-int diamonds_report(const simulation::TrackNetwork& network, const formats::RouteDatabase& database, const std::size_t flyovers,
+// A route's line as the server and the АРМ build it: with openRTS's corrections of the route (route_corrections.hpp).
+signalling::RouteLineResult line_of(const core::Vfs& vfs, const core::VirtualPath& route, const simulation::TrackNetwork& network,
+                                    const formats::RouteDatabase& database, const std::span<const diagram::Edit> edits = {},
+                                    const signalling::RouteBuildOptions& options = {}, const formats::SignalConfig* lamps = nullptr,
+                                    const simulation::Electrification* wire = nullptr, const std::vector<formats::WorldObjectPlacement>* world = nullptr) {
+    std::vector<std::string> notes;
+    const auto corrections = signalling::load_route_corrections(vfs, route.str(), &notes);
+    auto built = signalling::build_route_line(network, database, edits, options, lamps, wire, world, 0.0f, corrections);
+    if (built.ok()) notes.insert(notes.end(), built.line->correction_notes.begin(), built.line->correction_notes.end());
+    for (const auto& note : notes) std::printf("  corrections: %s\n", note.c_str());
+    return built;
+}
+
+int diamonds_report(const core::Vfs& vfs, const core::VirtualPath& route, const simulation::TrackNetwork& network, const formats::RouteDatabase& database, const std::size_t flyovers,
                     const std::vector<std::uint32_t>& items, const bool no_crossings) {
     namespace sg = signalling;
     const auto t0 = std::chrono::steady_clock::now();
@@ -364,7 +489,7 @@ int diamonds_report(const simulation::TrackNetwork& network, const formats::Rout
                 search.item_pairs, search.items_unmatched, search.flyovers.size(), search.shallow, search.islands, search.switch_legs, std::chrono::duration<double, std::milli>(t1 - t0).count());
     sg::RouteBuildOptions build_options;
     build_options.diamonds = !no_crossings;
-    const auto built = sg::build_route_line(network, database, {}, build_options);
+    const auto built = line_of(vfs, route, network, database, {}, build_options);
     if (built.ok())
         std::printf("the interlocking: %zu diamond crossings (%zu off its graph)%s\n", built.line->report.diamonds, built.line->report.diamonds_left_out,
                     no_crossings ? "; built with none, to compare" : "");
@@ -586,9 +711,9 @@ int diamonds_report(const simulation::TrackNetwork& network, const formats::Rout
 }
 
 // The line as the server builds it: its places, its stretches, its infrastructure's hash.
-int stretches_report(const simulation::TrackNetwork& network, const formats::RouteDatabase& database) {
+int stretches_report(const core::Vfs& vfs, const core::VirtualPath& route, const simulation::TrackNetwork& network, const formats::RouteDatabase& database) {
     namespace sg = signalling;
-    const auto built = sg::build_route_line(network, database);
+    const auto built = line_of(vfs, route, network, database);
     if (!built.ok()) {
         std::printf("the line does not build: %s\n", built.error.c_str());
         return 1;
@@ -598,9 +723,9 @@ int stretches_report(const simulation::TrackNetwork& network, const formats::Rou
     std::printf("places %zu, stretches %zu; infrastructure hash %s\n", in.stations.size(), in.stretches.size(),
                 sg::hash_text(sg::canonical_text(sg::infrastructure_value(in, {}))).c_str());
     std::printf("switches outside every area (given to the nearest station) %zu, runs of blocks ending at one (no stretch) %zu, joined through them %zu, "
-                "back to their own place (no stretch) %zu, bad junctions %zu\n",
+                "back to their own place (no stretch) %zu, bad junctions %zu, on foot past the access cuts %zu\n",
                 built.line->report.switches_off_station, built.line->report.chains_stray, built.line->report.chains_joined,
-                built.line->report.chains_looped, built.line->report.bad_junctions);
+                built.line->report.chains_looped, built.line->report.bad_junctions, built.line->report.works_switches);
     for (const auto& st : in.stations) {
         std::size_t main_signals = 0;
         for (const auto s : st.signals)
@@ -705,7 +830,8 @@ struct VariantTotals {
     std::string most_at;
 };
 
-int variants_report(core::Vfs& vfs, const std::string& name, VariantTotals& all, const bool list) {
+int variants_report(core::Vfs& vfs, const std::string& name, VariantTotals& all, const Options& options) {
+    const bool list = options.list;
     namespace sg = signalling;
     const auto route = core::VirtualPath::parse("ROUTES/" + name);
     std::string error;
@@ -714,12 +840,29 @@ int variants_report(core::Vfs& vfs, const std::string& name, VariantTotals& all,
         std::printf("%s: the route's track does not load: %s\n", name.c_str(), error.c_str());
         return 1;
     }
-    const auto built = sg::build_route_line(*network, formats::load_route_database(vfs, *route));
+    sg::RouteBuildOptions build;
+    if (options.max_variants) build.search.max_variants = *options.max_variants;
+    if (options.slack) build.search.variant_slack = *options.slack;
+    const auto built = line_of(vfs, *route, *network, formats::load_route_database(vfs, *route), {}, build);
     if (!built.ok()) {
         std::printf("%s: the line does not build: %s\n", name.c_str(), built.error.c_str());
         return 1;
     }
     const auto& in = *built.line->infra;
+    if (!options.from.empty()) {
+        for (std::size_t i = 0; i < in.table_routes(); ++i) {
+            const auto& r = in.routes[i];
+            if (in.at(r.start).name != options.from || r.end_signal == sg::SignalId::none || in.at(r.end_signal).name != options.to) continue;
+            std::int64_t mm = 0;
+            for (const auto e : r.path) mm += in.edges[e].length_mm;
+            std::string minus;
+            for (const auto& w : r.switches)
+                if (w.minus && !w.flank) minus += (minus.empty() ? "" : ", ") + in.at(w.sw).number;
+            std::printf("  %s: %s; %lld m, minus %s; buttons %s\n", in.at(r.station).name.c_str(), r.name.c_str(), static_cast<long long>(mm / 1000), minus.c_str(),
+                        sg::variant_names(in, r.buttons).c_str());
+        }
+        return 0;
+    }
     {
         auto again = in;
         const auto t0 = std::chrono::steady_clock::now();
@@ -727,6 +870,54 @@ int variants_report(core::Vfs& vfs, const std::string& name, VariantTotals& all,
         std::printf("%s: the buttons placed in %.1f ms\n", name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
     ++all.routes;
+    if (options.missed) {
+        // Between two ends, the buttons a way over the switches runs by (a search with nothing cut) and no
+        // way of the table does: a dispatcher presses one and gets a refusal.
+        auto wide = build;
+        wide.search.max_variants = 100000;
+        wide.search.variant_slack = 6;
+        const auto every = line_of(vfs, *route, *network, formats::load_route_database(vfs, *route), {}, wide);
+        if (!every.ok()) return 1;
+        const auto& full = *every.line->infra;
+        std::size_t pairs = 0, short_of = 0, missed = 0, by_kept = 0;
+        for (std::size_t i = 0; i < in.table_routes(); ++i) {
+            const auto id = static_cast<sg::RouteId>(i);
+            const auto& r = in.routes[i];
+            if (!r.via.empty()) continue; // each pair of ends once, by its main way
+            ++pairs;
+            std::set<sg::VariantId> here(r.buttons.begin(), r.buttons.end());
+            std::uint32_t least = 1000;
+            const auto minus = [](const sg::Route& x) {
+                return static_cast<std::uint32_t>(std::count_if(x.switches.begin(), x.switches.end(), [](const sg::SwitchSetting& w) { return w.minus && !w.flank; }));
+            };
+            least = minus(r);
+            for (const auto o : sg::other_ways(in, id)) here.insert(in.at(o).buttons.begin(), in.at(o).buttons.end());
+            std::map<sg::VariantId, std::uint32_t> could; // the fewest diverging switches over it
+            for (std::size_t k = 0; k < full.table_routes(); ++k) {
+                const auto& w = full.routes[k];
+                if (!sg::same_ends(in, w, r)) continue;
+                for (std::size_t v = 0; v < in.variants.size(); ++v)
+                    if (std::find(w.path.begin(), w.path.end(), in.variants[v].edge) != w.path.end()) {
+                        const auto n = minus(w);
+                        const auto at = could.try_emplace(static_cast<sg::VariantId>(v), n).first;
+                        at->second = std::min(at->second, n);
+                    }
+            }
+            std::string names;
+            for (const auto& [v, n] : could)
+                if (!here.contains(v)) {
+                    ++missed;
+                    if (n <= least + build.search.variant_slack) ++by_kept;
+                    names += " " + in.variants[sg::ix(v)].name + "(+" + std::to_string(n - least) + ")";
+                }
+            if (names.empty()) continue;
+            ++short_of;
+            if (list) std::printf("    %s %s:%s\n", in.at(r.station).name.c_str(), r.name.c_str(), names.c_str());
+        }
+        std::printf("%s: pairs of ends %zu, with a button that has a way and is not in the table %zu; buttons %zu, of them within the slack %zu\n", name.c_str(), pairs,
+                    short_of, missed, by_kept);
+        return 0;
+    }
     std::size_t stations = 0;
     for (std::size_t si = 0; si < in.stations.size(); ++si) {
         const auto& st = in.stations[si];
@@ -775,8 +966,9 @@ int variants_report(core::Vfs& vfs, const std::string& name, VariantTotals& all,
             all.most = buttons;
             all.most_at = st.name + " (" + name + ")";
         }
-        std::printf("  %s: routes %zu, not the main way %zu (%zu told by two buttons or more), buttons %zu; on a route's end track %zu, not drawn %zu, the shortest piece drawn %.1f\n",
-                    st.name.c_str(), table, ways, two, buttons, on_end, undrawn, shortest);
+        std::printf("  %s: routes %zu, not the main way %zu (%zu told by two buttons or more), buttons %zu; on a route's end track %zu, not drawn %zu, the shortest piece drawn %.1f; ways not kept %zu, the most between two ends %zu (%s), walks cut %zu\n",
+                    st.name.c_str(), table, ways, two, buttons, on_end, undrawn, shortest, built.line->report.search.stations[si].variants_dropped,
+                    built.line->report.search.stations[si].most_ways, built.line->report.search.stations[si].most_ways_route.c_str(), built.line->report.search.stations[si].walks_dropped);
         if (list) {
             std::printf("%s", names.c_str());
             for (const auto id : st.routes)
@@ -785,6 +977,181 @@ int variants_report(core::Vfs& vfs, const std::string& name, VariantTotals& all,
     }
     all.stations += stations;
     std::printf("%s: stations %zu, with variants %zu\n", name.c_str(), in.stations.size(), stations);
+    return 0;
+}
+
+// --lamps: the train signals a route opens with what their mast has no lens for (its own lenses, by its
+// heads' names): the green, or the yellow. By the mast's lenses.
+int lamps_report(core::Vfs& vfs, const std::string& name, const bool list) {
+    namespace sg = signalling;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) return 1;
+    const auto built = line_of(vfs, *route, *network, formats::load_route_database(vfs, *route));
+    if (!built.ok()) return 1;
+    const auto& in = *built.line->infra;
+    struct Count {
+        std::size_t straight = 0, diverging = 0, wrong = 0;
+        std::set<std::string> signals;
+    };
+    std::map<std::string, Count> by_mast;
+    std::size_t masts = 0;
+    for (const auto& g : in.signals) masts += !g.lenses.empty() && g.kind != sg::SignalKind::shunt && g.kind != sg::SignalKind::block ? 1 : 0;
+    for (std::size_t i = 0; i < in.table_routes(); ++i) {
+        const auto& r = in.routes[i];
+        if (r.kind != sg::RouteKind::train) continue;
+        const auto& g = in.at(r.start);
+        const auto has = [&](const char* lamp) { return g.lenses.find(lamp) != std::string::npos; };
+        if (g.lenses.empty() || sg::two_yellows(in, r) || (has("З") && has("Ж"))) continue;
+        auto& c = by_mast[g.lenses];
+        ++(r.wrong_track ? c.wrong : r.diverging ? c.diverging : c.straight);
+        c.signals.insert(in.at(g.station).name + " " + g.name);
+        if (list) {
+            std::printf("route|%s|%s|%s|%s|%s|", g.lenses.c_str(), in.at(g.station).name.c_str(), g.name.c_str(),
+                        r.wrong_track ? "wrong" : r.diverging ? "minus" : "straight", r.name.c_str());
+            for (const auto item : built.line->binding.signal_items[sg::ix(r.start)]) std::printf(" %u", item);
+            std::printf("\n");
+        }
+    }
+    std::printf("%s: train signals with a mast %zu\n", name.c_str(), masts);
+    for (const auto& [lenses, c] : by_mast) {
+        std::string names;
+        std::size_t n = 0;
+        for (const auto& s : c.signals)
+            if (n++ < 6) names += (names.empty() ? "" : ", ") + s;
+        std::printf("  %s: routes straight %zu, over a minus %zu, onto the wrong track %zu; signals %zu: %s\n", lenses.c_str(), c.straight, c.diverging, c.wrong,
+                    c.signals.size(), names.c_str());
+    }
+    return 0;
+}
+
+// --idle: the signals for trains no train route starts from, and the receptions onto the tracks trains leave
+// the other way only (RouteSearch::open_ends): how many, which tracks.
+int idle_report(core::Vfs& vfs, const std::string& name, const bool list) {
+    namespace sg = signalling;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) return 1;
+    const auto database = formats::load_route_database(vfs, *route);
+    std::size_t idle[2]{}, routes[2]{};
+    std::string text[2];
+    std::map<std::string, std::set<std::string>> tracks; // by station
+    std::map<std::string, std::size_t> ends;
+    std::size_t receptions = 0;
+    for (const bool open_ends : {false, true}) {
+        sg::RouteBuildOptions options;
+        options.search.open_ends = open_ends;
+        const auto built = line_of(vfs, *route, *network, database, {}, options);
+        if (!built.ok()) return 1;
+        const auto& in = *built.line->infra;
+        routes[open_ends] = in.table_routes();
+        std::vector<char> starts(in.signals.size(), 0);
+        for (std::size_t i = 0; i < in.table_routes(); ++i) {
+            const auto& r = in.routes[i];
+            if (r.kind != sg::RouteKind::train) continue;
+            starts[sg::ix(r.start)] = 1;
+            if (r.cls != sg::RouteClass::reception || r.next_signal != sg::SignalId::none) continue;
+            ++receptions;
+            tracks[in.at(r.station).name].insert(in.at(r.destination).name);
+            int dir = r.end_dir();
+            auto came = r.path.back();
+            const auto end = in.far_node(came, dir);
+            std::string what = in.out(end, dir)[0] == sg::no_edge ? "a buffer" : "nothing";
+            for (const auto& g : in.signals)
+                if (g.node == end && g.dir == dir) what = g.name + " (" + g.lenses + ")";
+            {
+                auto at = end;
+                std::string ahead = "border";
+                bool track = false;
+                for (int step = 0; step < 200; ++step) {
+                    const auto out = in.ways(at, dir, came);
+                    if (out[0] == sg::no_edge) { ahead = "end"; break; }
+                    auto e = out[0];
+                    if (out[1] != sg::no_edge && in.nodes[at].sw != sg::SwitchId::none && in.at(in.nodes[at].sw).minus == e) e = out[1];
+                    const auto& sec = in.at(in.edges[e].section);
+                    if (sec.kind == sg::SectionKind::block || sec.station != r.station) break;
+                    if (sec.kind == sg::SectionKind::track && !track) track = true;
+                    came = e;
+                    at = in.far_node(e, dir);
+                    bool stop = false;
+                    for (const auto& g : in.signals)
+                        if (g.node == at && g.dir == dir && (g.kind == sg::SignalKind::exit || g.kind == sg::SignalKind::route)) stop = true;
+                    if (stop) { ahead = track ? "signal" : "signal at once"; break; }
+                }
+                what += what == "a buffer" ? "" : " ahead " + ahead;
+            }
+            ++ends[what == "a buffer" || what == "nothing" ? what : what.find("К") != std::string::npos ? "a red shunting signal" : "a shunting signal"];
+            if (list) std::printf("  %s: %s%s; at its end %s\n", in.at(r.station).name.c_str(), r.name.c_str(), r.via.empty() ? "" : " *", what.c_str());
+        }
+        for (std::size_t g = 0; g < in.signals.size(); ++g) {
+            const auto& s = in.signals[g];
+            if (starts[g] || s.station == sg::StationId::none || (s.kind != sg::SignalKind::entry && s.kind != sg::SignalKind::exit && s.kind != sg::SignalKind::route)) continue;
+            ++idle[open_ends];
+            text[open_ends] += "\n    " + in.at(s.station).name + " " + s.name + " (" + s.lenses + ")" + (s.als_only ? " made" : "");
+        }
+    }
+    std::printf("%s: signals for trains with no train route %zu, before %zu; routes %zu, before %zu; receptions to an open end %zu\n", name.c_str(), idle[1], idle[0], routes[1],
+                routes[0], receptions);
+    for (const auto& [what, n] : ends) std::printf("  to %s: %zu\n", what.c_str(), n);
+    for (const auto& [station, names] : tracks) {
+        std::string all;
+        for (const auto& n : names) all += " " + n;
+        std::printf("  %s:%s\n", station.c_str(), all.c_str());
+    }
+    if (list) std::printf("  before:%s\n  now:%s\n", text[0].c_str(), text[1].c_str());
+    return 0;
+}
+
+// --split: a station's track in two sections or more («6П», «6П(2)»): each joint between two of them, no
+// switch there, and what stands at it.
+int split_report(core::Vfs& vfs, const std::string& name) {
+    namespace sg = signalling;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) return 1;
+    const auto database = formats::load_route_database(vfs, *route);
+    const auto built = line_of(vfs, *route, *network, database);
+    if (!built.ok()) return 1;
+    const auto& in = *built.line->infra;
+    const auto base = [](const std::string& text) { return text.substr(0, text.find('(')); };
+    std::size_t joints = 0, with_signal = 0;
+    for (std::size_t n = 0; n < in.nodes.size(); ++n) {
+        const auto* odd = in.out(static_cast<std::uint32_t>(n), +1);
+        const auto* even = in.out(static_cast<std::uint32_t>(n), -1);
+        if (odd[0] == sg::no_edge || even[0] == sg::no_edge || odd[1] != sg::no_edge || even[1] != sg::no_edge) continue;
+        const auto a = in.edges[even[0]].section, c = in.edges[odd[0]].section;
+        if (a == c) continue;
+        const auto &x = in.at(a), &y = in.at(c);
+        if (x.station == sg::StationId::none || x.station != y.station || x.kind != sg::SectionKind::track || y.kind != sg::SectionKind::track) continue;
+        const bool same = base(x.name) == base(y.name);
+        std::string at;
+        bool shown = false;
+        for (std::size_t g = 0; g < in.signals.size(); ++g)
+            if (in.signals[g].node == n) {
+                at += " " + in.signals[g].name + "(" + in.signals[g].lenses + (in.signals[g].dir > 0 ? " odd" : " even") + ", kind " +
+                      std::to_string(static_cast<int>(in.signals[g].kind)) + (in.signals[g].als_only ? ", made" : "") + ")";
+                shown = true;
+            }
+        if (!same) continue;
+        ++joints;
+        with_signal += shown ? 1 : 0;
+        std::printf("  %s: %s | %s:%s\n", in.at(x.station).name.c_str(), x.name.c_str(), y.name.c_str(), at.empty() ? " nothing" : at.c_str());
+    }
+    // The train signals with no red lens: a repeater shows green alone.
+    std::map<std::string, std::vector<std::string>> bare;
+    for (const auto& s : built.line->track.signals) {
+        if (s.name.empty() || s.function == sg::SignalFunction::shunt || s.function == sg::SignalFunction::other || s.lenses.find("К") != std::string::npos) continue;
+        bare[(s.lenses.empty() ? std::string("no lens") : s.lenses) + ", function " + std::to_string(static_cast<int>(s.function))].push_back(s.name);
+    }
+    for (const auto& [what, names] : bare) {
+        std::string text;
+        for (std::size_t i = 0; i < names.size() && i < 24; ++i) text += " " + names[i];
+        std::printf("  no red lens: %s: %zu:%s\n", what.c_str(), names.size(), text.c_str());
+    }
+    std::printf("%s: joints inside one track %zu, with a signal %zu\n", name.c_str(), joints, with_signal);
     return 0;
 }
 
@@ -800,7 +1167,7 @@ int wire_report(core::Vfs& vfs, const std::string& name, const bool list) {
         return 1;
     }
     const auto electrification = simulation::Electrification::load(vfs, *route, *network);
-    const auto built = sg::build_route_line(*network, formats::load_route_database(vfs, *route), {}, {}, nullptr, electrification.get());
+    const auto built = line_of(vfs, *route, *network, formats::load_route_database(vfs, *route), {}, {}, nullptr, electrification.get());
     if (!built.ok()) {
         std::printf("%s: the line does not build: %s\n", name.c_str(), built.error.c_str());
         return 1;
@@ -870,6 +1237,79 @@ int wire_report(core::Vfs& vfs, const std::string& name, const bool list) {
     return 0;
 }
 
+// --crossings: the level crossings on the stations' consoles (signalling/route_crossings.hpp).
+int crossings_report(core::Vfs& vfs, const std::string& name, const bool list) {
+    namespace sg = signalling;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) {
+        std::printf("%s: the route's track does not load: %s\n", name.c_str(), error.c_str());
+        return 1;
+    }
+    const auto objects = assets::level_crossing_objects(vfs, *route, network->database());
+    const auto others = std::count_if(objects.begin(), objects.end(), [](const formats::WorldObjectPlacement& o) { return !sg::crossing_model(core::path_text(o.shape_file)); });
+    const auto built = line_of(vfs, *route, *network, formats::load_route_database(vfs, *route), {}, {}, nullptr, nullptr, &objects);
+    if (!built.ok()) {
+        std::printf("%s: the line does not build: %s\n", name.c_str(), built.error.c_str());
+        return 1;
+    }
+    const auto& line = *built.line;
+    std::size_t shown = 0, marks = 0, stations = 0;
+    std::string text;
+    for (std::size_t d = 0; d < line.diagrams.size(); ++d) {
+        const auto layout = sg::console_layout(line, d);
+        if (layout.level_crossings.empty()) continue;
+        ++stations;
+        std::size_t here = 0;
+        for (const auto& c : layout.level_crossings) here += c.at.size();
+        shown += layout.level_crossings.size();
+        marks += here;
+        text += "  " + layout.station + ": " + std::to_string(layout.level_crossings.size()) + ", over tracks " + std::to_string(here) + "\n";
+        if (!list) continue;
+        for (const auto& c : layout.level_crossings) {
+            text += "    signs at";
+            for (const auto& p : c.at) {
+                char at[64];
+                std::snprintf(at, sizeof at, " %.2f,%.2f", p.x, p.y);
+                text += at;
+            }
+            text += "\n";
+        }
+    }
+    std::printf("%s: LevelCr objects %zu, of them gates and retarders %zu; crossings %zu; on the consoles of %zu stations %zu, over tracks %zu\n%s", name.c_str(),
+                objects.size(), static_cast<std::size_t>(others), line.crossings.size(), stations, shown, marks, text.c_str());
+    // As the interlocking has them.
+    const auto& in = *line.infra;
+    std::vector<std::size_t> routes(in.road_crossings.size(), 0);
+    for (std::size_t r = 0; r < in.routes.size(); ++r)
+        for (const auto& pass : in.roads_of(static_cast<sg::RouteId>(r))) ++routes[sg::ix(pass.road)];
+    std::size_t of_stations = 0, of_stretches = 0, off = 0, part = 0, on_track = 0, routeless = 0;
+    std::string each;
+    for (std::size_t i = 0; i < in.road_crossings.size(); ++i) {
+        const auto& c = in.road_crossings[i];
+        const bool station = c.station != sg::StationId::none;
+        ++(c.places.empty() ? off : station ? of_stations : of_stretches);
+        part += !c.places.empty() && c.places.size() < line.crossings[i].places.size();
+        const bool track = std::any_of(c.places.begin(), c.places.end(), [&](const auto& p) { return in.at(in.edges[p.edge].section).kind == sg::SectionKind::track; });
+        on_track += station && track;
+        routeless += station && routes[i] == 0;
+        each += "  " + std::to_string(i) + ": " + (c.places.empty() ? std::string("off the graph") : station ? in.at(c.station).name : std::string("a stretch")) + ", " + c.name +
+                ", places " + std::to_string(c.places.size()) + " of " + std::to_string(line.crossings[i].places.size()) + ", notice " + std::to_string(c.notice_mm / 1000) +
+                " m, routes " + std::to_string(routes[i]) + (track ? ", on a track" : "") + ";";
+        for (const auto& p : line.crossings[i].places) {
+            char at[64];
+            std::snprintf(at, sizeof at, " node %u at %.1f m;", p.tdb, p.metres);
+            each += at;
+        }
+        each += "\n";
+    }
+    std::printf("  in the interlocking: of stations %zu (on a numbered or an entry track %zu, with no route over %zu), of stretches %zu, off the graph %zu; only partly on it %zu\n",
+                of_stations, on_track, routeless, of_stretches, off, part);
+    if (list) std::printf("%s", each.c_str());
+    return 0;
+}
+
 int invitation_report(core::Vfs& vfs, const std::string& name, InvitationTotals& all, const bool list) {
     namespace sg = signalling;
     using formats::SignalAspect;
@@ -885,7 +1325,7 @@ int invitation_report(core::Vfs& vfs, const std::string& name, InvitationTotals&
     const auto config = formats::load_signal_config(vfs, *route);
     if (!config.ok()) std::printf("%s: sigcfg does not read (%s): the lenses are the names' alone\n", name.c_str(), config.error.c_str());
     // As the server's interlocking builds it: with the route's sigcfg.
-    const auto built = sg::build_route_line(*network, database, {}, {}, config.ok() ? &config : nullptr);
+    const auto built = line_of(vfs, *route, *network, database, {}, {}, config.ok() ? &config : nullptr);
     if (!built.ok()) {
         std::printf("%s: the line does not build: %s\n", name.c_str(), built.error.c_str());
         return 1;
@@ -1230,6 +1670,162 @@ int platforms_report(core::Vfs& vfs, const std::string& name, PlatformTotals& al
 
 } // namespace
 
+// --blocks: every stretch's tracks, the signals between their blocks each way (the route's own and those
+// made at a joint without one) and the lengths between.
+int blocks_report(core::Vfs& vfs, const std::string& name, const bool list) {
+    namespace sg = signalling;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) return 1;
+    const auto config = formats::load_signal_config(vfs, *route);
+    if (!config.ok()) std::printf("%s: sigcfg does not read (%s): a block ends at every joint\n", name.c_str(), config.error.c_str());
+    const auto built = line_of(vfs, *route, *network, formats::load_route_database(vfs, *route), {}, {}, config.ok() ? &config : nullptr);
+    if (!built.ok()) return 1;
+    const auto& in = *built.line->infra;
+    const auto& items = network->database().items;
+    // Where a section's middle is in the game: the TDB node and the metres along it (the server's `place`).
+    std::map<std::uint32_t, std::string> places;
+    for (const auto& [node, spans] : built.line->binding.pieces)
+        for (const auto& s : spans) places.emplace(s.edge, std::to_string(node) + " " + std::to_string(static_cast<int>((s.from + s.to) / 2.0)));
+    std::size_t owns = 0, mades = 0, throughs = 0, ways = 0;
+    const auto types = [&](const sg::SignalId id) {
+        std::string text;
+        for (const auto item : built.line->binding.signal_items[sg::ix(id)])
+            if (item < items.size()) text += (text.empty() ? "" : " ") + items[item].name;
+        return text.empty() ? text : "[" + text + "]";
+    };
+    for (const auto& st : in.stretches)
+        for (const auto& t : st.tracks)
+            for (const int dir : {+1, -1}) {
+                std::size_t own = 0, made = 0, through = 0;
+                for (const auto id : t.signals)
+                    if (in.at(id).dir == dir) ++(in.at(id).through ? through : in.at(id).als_only ? made : own);
+                if (own + made + through == 0) continue;
+                owns += own;
+                mades += made;
+                throughs += through;
+                if (through != 0) ++ways;
+                if (!list) continue;
+                std::string row;
+                for (std::size_t k = 0; k < t.sections.size(); ++k) {
+                    const auto& sec = in.at(t.sections[dir > 0 ? k : t.sections.size() - 1 - k]);
+                    std::int64_t mm = 0;
+                    for (const auto e : sec.edges) mm += in.edges[e].length_mm;
+                    row += " " + sec.name + "(" + std::to_string(mm / 1000) + (sec.edges.empty() ? "" : " m, " + places[sec.edges.front()]) + ")";
+                    for (const auto id : t.signals) {
+                        const auto& g = in.at(id);
+                        if (g.dir == dir && g.behind == t.sections[dir > 0 ? k : t.sections.size() - 1 - k])
+                            row += std::string(g.through ? " ·" : g.als_only ? " ~" : " |") + (g.als_only ? "" : g.name) + types(id) + ">" + (g.ahead == sg::SectionId::none ? "-" : in.at(g.ahead).name);
+                    }
+                }
+                std::printf("  %s %s %s%s: own %zu made %zu none %zu:%s\n", st.name.c_str(), t.name.c_str(), dir > 0 ? "odd" : "even", dir == t.normal_dir ? "" : " (wrong way)", own, made, through,
+                            row.c_str());
+            }
+    std::size_t longer = 0;
+    for (const auto& r : in.routes)
+        if (r.cls == sg::RouteClass::departure && r.block.size() > 1) {
+            ++longer;
+            if (!list) continue;
+            std::string row;
+            for (const auto sec : r.block) row += " " + in.at(sec).name;
+            std::printf("  route %s %s: block%s, then %s\n", in.at(r.station).name.c_str(), r.name.c_str(), row.c_str(),
+                        r.block_signal == sg::SignalId::none ? "-" : in.at(r.block_signal).key.c_str());
+        }
+    std::printf("%s: blocks end at the route's signals %zu, at joints with a head of no name %zu; at %zu on %zu ways none ends; departures with a longer first block %zu\n",
+                name.c_str(), owns, mades, throughs, ways, longer);
+    return 0;
+}
+
+// --signals: every named signal of the route: its kind, its station, the consoles it is drawn on; the
+// signals for trains no train route comes to; the joints of two places with no entry signal at them.
+int signals_report(core::Vfs& vfs, const std::string& name, const bool list) {
+    namespace sg = signalling;
+    const auto route = core::VirtualPath::parse("ROUTES/" + name);
+    std::string error;
+    const auto network = route ? simulation::TrackNetwork::load(vfs, *route, &error) : nullptr;
+    if (!network) return 1;
+    const auto config = formats::load_signal_config(vfs, *route);
+    const auto database = formats::load_route_database(vfs, *route);
+    const auto built = line_of(vfs, *route, *network, database, {}, {}, config.ok() ? &config : nullptr);
+    if (!built.ok()) return 1;
+    const auto& line = *built.line;
+    const auto& in = *line.infra;
+    std::map<std::uint32_t, sg::SignalId> of_item;
+    for (std::size_t i = 0; i < line.binding.signal_items.size(); ++i)
+        for (const auto item : line.binding.signal_items[i]) of_item.emplace(item, static_cast<sg::SignalId>(i));
+    // By item: the diagrams with it, and those that show it (its station's console).
+    std::map<std::uint32_t, std::string> laid, shown;
+    for (std::size_t d = 0; d < line.diagrams.size(); ++d) {
+        if (!line.diagrams[d].made) continue;
+        const auto station = d < line.binding.stations.size() ? line.binding.stations[d] : sg::StationId::none;
+        for (const auto& g : line.diagrams[d].built.source.signals) {
+            const bool own = std::any_of(g.items.begin(), g.items.end(), [&](const std::uint32_t item) {
+                const auto it = of_item.find(item);
+                return it != of_item.end() && station != sg::StationId::none && in.at(it->second).station == station;
+            });
+            for (const auto item : g.items) {
+                auto& text = own ? shown[item] : laid[item];
+                text += (text.empty() ? "" : ", ") + line.stations.stations[d].name;
+            }
+        }
+    }
+    std::vector<std::size_t> arrivals(in.signals.size(), 0), starts(in.signals.size(), 0);
+    for (std::size_t i = 0; i < in.table_routes(); ++i) {
+        const auto& r = in.routes[i];
+        ++starts[sg::ix(r.start)];
+        if (r.kind == sg::RouteKind::train && r.next_signal != sg::SignalId::none && r.track_end) ++arrivals[sg::ix(r.next_signal)];
+    }
+    std::size_t named = 0, unbound = 0, hidden = 0, stretch = 0, unmet = 0;
+    for (const auto& s : line.track.signals) {
+        if (s.name.empty() || s.items.empty()) continue;
+        ++named;
+        const auto it = of_item.find(s.items.front());
+        const auto* g = it == of_item.end() ? nullptr : &in.at(it->second);
+        const bool drawn = shown.contains(s.items.front());
+        const bool for_trains = g && (g->kind == sg::SignalKind::exit || g->kind == sg::SignalKind::route);
+        const bool lonely = for_trains && g->station != sg::StationId::none && arrivals[sg::ix(it->second)] == 0;
+        unbound += g ? 0 : 1;
+        stretch += g && g->station == sg::StationId::none ? 1 : 0;
+        hidden += g && g->station != sg::StationId::none && !drawn ? 1 : 0;
+        unmet += lonely ? 1 : 0;
+        if (!list) continue;
+        const auto at = line.track.point(s.piece, s.offset);
+        std::printf("signal|%s|%s|%s|%s|%s|%s|%s|%s|%s|%zu|%zu|TDB %u %.0f %s|%.0f %.0f|item %u\n", s.name.c_str(), g && g->inward ? "inward" : sg::to_string(s.function), s.lenses.c_str(),
+                    g ? (g->station == sg::StationId::none ? "stretch" : in.at(g->station).name.c_str()) : "not in the interlocking",
+                    drawn ? shown[s.items.front()].c_str() : "not drawn", laid.contains(s.items.front()) ? laid[s.items.front()].c_str() : "-",
+                    g && g->behind != sg::SectionId::none ? in.at(g->behind).name.c_str() : "-", g && g->ahead != sg::SectionId::none ? in.at(g->ahead).name.c_str() : "-",
+                    lonely ? "no train route comes" : "-", g ? starts[sg::ix(it->second)] : 0, g ? arrivals[sg::ix(it->second)] : 0, line.track.pieces[s.piece].tdb, s.offset,
+                    s.dir > 0 ? "on" : "back", at[0], at[1], s.items.front());
+    }
+    std::size_t joints = 0;
+    for (const auto& st : line.stations.stations)
+        for (const auto& c : st.cuts) {
+            if (c.signal >= 0 || c.beyond.empty()) continue;
+            ++joints;
+            if (!list) continue;
+            const auto at = line.track.point(c.piece, c.at);
+            std::printf("%s|%s|%s|%zu signals|TDB %u %.0f of %.0f, %s|%.0f %.0f\n", c.access ? "access" : "joint", st.name.c_str(), c.beyond.c_str(), st.signals, line.track.pieces[c.piece].tdb, c.at,
+                        line.track.pieces[c.piece].length, c.inward > 0 ? "on" : "back", at[0], at[1]);
+        }
+    std::size_t to_signal = 0, onto_access = 0;
+    for (std::size_t i = 0; i < in.table_routes(); ++i) {
+        const auto& r = in.routes[i];
+        to_signal += r.to_signal() ? 1 : 0;
+        const bool access = r.cls == sg::RouteClass::shunting && !r.behind_signal && r.destination != sg::SectionId::none && in.at(r.destination).track.empty();
+        onto_access += access ? 1 : 0;
+        if (list && r.to_signal()) std::printf("to signal|%s\n", r.key.c_str());
+    }
+    std::printf("%s: routes %zu, receptions up to a signal behind a switch %zu, shunting routes onto a piece of no track %zu\n", name.c_str(), in.table_routes(), to_signal, onto_access);
+    std::size_t with_name = 0;
+    for (const auto& u : database.signal_units) with_name += u.name.empty() ? 0 : 1;
+    const auto lost = with_name > named ? with_name - named : 0;
+    std::printf("%s: named signals %zu, names of the route's database at no signal %zu; not in the interlocking %zu, a stretch's %zu, a station's and on no console %zu; "
+                "for trains and no train route comes to it %zu; joints of two places with no entry signal %zu\n",
+                name.c_str(), named, lost, unbound, stretch, hidden, unmet, joints);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     core::Utf8CommandLine command_line(argc, argv);
     core::utf8_console();
@@ -1241,6 +1837,12 @@ int main(int argc, char** argv) {
         if (a == "--root" && more) o.root = core::utf8_path(argv[++i]);
         else if (a == "--route" && more) o.route = argv[++i];
         else if (a == "--layout" && more) o.station = argv[++i];
+        else if (a == "--journal" && more) o.journal = argv[++i];
+        else if (a == "--case" && more) {
+            std::stringstream list(argv[++i]);
+            for (std::string item; std::getline(list, item, ',');)
+                if (!item.empty()) o.cases.push_back(std::atoll(item.c_str()));
+        }
         else if (a == "--stations") o.stations = true;
         else if (a == "--all") o.all = true;
         else if (a == "--png" && more) o.png = argv[++i];
@@ -1250,6 +1852,7 @@ int main(int argc, char** argv) {
         else if (a == "--edits" && more) o.edits = argv[++i];
         else if (a == "--slice" && more) o.slice_json = argv[++i];
         else if (a == "--caption") o.caption = true;
+        else if (a == "--closed") o.closed = true;
         else if (a == "--console") o.console = true;
         else if (a == "--diamonds") o.diamonds = true;
         else if (a == "--stretches") o.stretches = true;
@@ -1258,7 +1861,21 @@ int main(int argc, char** argv) {
         else if (a == "--spacing") o.spacing = true;
         else if (a == "--invitation") o.invitation = true;
         else if (a == "--variants") o.variants = true;
+        else if (a == "--lamps") o.lamps = true;
+        else if (a == "--split") o.split = true;
+        else if (a == "--idle") o.idle = true;
+        else if (a == "--blocks") o.blocks = true;
+        else if (a == "--signals") o.signals = true;
+        else if (a == "--by-hand") o.by_hand = true;
+        else if (a == "--missed") o.missed = true;
+        else if (a == "--max-variants" && more) o.max_variants = static_cast<std::uint32_t>(std::atoi(argv[++i]));
+        else if (a == "--slack" && more) o.slack = static_cast<std::uint32_t>(std::atoi(argv[++i]));
+        else if (a == "--ways" && i + 2 < argc) {
+            o.from = argv[++i];
+            o.to = argv[++i];
+        }
         else if (a == "--wire") o.wire = true;
+        else if (a == "--crossings") o.crossings = true;
         else if (a == "--list") o.list = true;
         else if (a == "--no-crossings") o.no_crossings = true;
         else if (a == "--flyovers" && more) o.flyovers = static_cast<std::size_t>(std::atoi(argv[++i]));
@@ -1279,7 +1896,9 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (o.route.empty() || (!o.stations && !o.all && !o.diamonds && !o.stretches && !o.platforms && !o.spacing && !o.invitation && !o.variants && !o.wire && o.near.empty() && o.station.empty())) {
+    // A journal says enough of its cases by itself: the route only to restore their snapshots.
+    if (!o.journal.empty() && o.route.empty()) return tools::journal_report(core::utf8_path(o.journal), o.cases, nullptr);
+    if (o.route.empty() || (o.journal.empty() && !o.stations && !o.all && !o.diamonds && !o.stretches && !o.platforms && !o.spacing && !o.invitation && !o.variants && !o.lamps && !o.split && !o.idle && !o.blocks && !o.signals && !o.by_hand && !o.wire && !o.crossings && o.near.empty() && o.station.empty())) {
         usage();
         return 2;
     }
@@ -1307,16 +1926,30 @@ int main(int argc, char** argv) {
     }
     if (o.variants) {
         VariantTotals all;
-        if (o.route != "*") return variants_report(vfs, o.route, all, o.list);
+        if (o.route != "*") return variants_report(vfs, o.route, all, o);
         int failed = 0;
         std::vector<std::string> routes;
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(o.root / "ROUTES", ec))
             if (entry.is_directory(ec)) routes.push_back(core::path_text(entry.path().filename()));
         std::sort(routes.begin(), routes.end());
-        for (const auto& name : routes) failed += variants_report(vfs, name, all, o.list);
+        for (const auto& name : routes) failed += variants_report(vfs, name, all, o);
         std::printf("every route: %zu routes, stations with variants %zu, ways that are not the main one %zu, buttons %zu, the most %zu at %s\n", all.routes,
                     all.stations, all.ways, all.buttons, all.most, all.most_at.c_str());
+        return failed ? 1 : 0;
+    }
+    if (o.lamps || o.split || o.idle || o.blocks || o.signals || o.by_hand) {
+        const auto report = [&](core::Vfs& files, const std::string& name) {
+            if (o.by_hand) return tools::hand_switches_report(files, name, o.list);
+            return o.lamps ? lamps_report(files, name, o.list) : o.idle ? idle_report(files, name, o.list) : o.blocks ? blocks_report(files, name, o.list) : o.signals ? signals_report(files, name, o.list) : split_report(files, name);
+        };
+        if (o.route != "*") return report(vfs, o.route);
+        int failed = 0;
+        std::error_code ec;
+        std::set<std::string> routes;
+        for (const auto& entry : std::filesystem::directory_iterator(o.root / "ROUTES", ec))
+            if (entry.is_directory(ec)) routes.insert(core::path_text(entry.path().filename()));
+        for (const auto& name : routes) failed += report(vfs, name);
         return failed ? 1 : 0;
     }
     if (o.wire) {
@@ -1328,6 +1961,17 @@ int main(int argc, char** argv) {
             if (entry.is_directory(ec)) routes.push_back(core::path_text(entry.path().filename()));
         std::sort(routes.begin(), routes.end());
         for (const auto& name : routes) failed += wire_report(vfs, name, o.list);
+        return failed ? 1 : 0;
+    }
+    if (o.crossings) {
+        if (o.route != "*") return crossings_report(vfs, o.route, o.list);
+        int failed = 0;
+        std::vector<std::string> routes;
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(o.root / "ROUTES", ec))
+            if (entry.is_directory(ec)) routes.push_back(core::path_text(entry.path().filename()));
+        std::sort(routes.begin(), routes.end());
+        for (const auto& name : routes) failed += crossings_report(vfs, name, o.list);
         return failed ? 1 : 0;
     }
     if (o.invitation) {
@@ -1355,10 +1999,22 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto database = formats::load_route_database(vfs, *route);
-    if (o.diamonds) return diamonds_report(*network, database, o.flyovers, o.items, o.no_crossings);
-    if (o.stretches) return stretches_report(*network, database);
+    if (!o.journal.empty()) {
+        // As the server builds it, or the snapshots are of another line.
+        const auto config = formats::load_signal_config(vfs, *route);
+        const auto electrification = simulation::Electrification::load(vfs, *route, *network);
+        const auto built = line_of(vfs, *route, *network, database, {}, {}, config.ok() ? &config : nullptr, electrification.get());
+        if (!built.ok()) {
+            std::fprintf(stderr, "the line does not build: %s\n", built.error.c_str());
+            return 1;
+        }
+        return tools::journal_report(core::utf8_path(o.journal), o.cases, built.line->infra.get());
+    }
+    if (o.diamonds) return diamonds_report(vfs, *route, *network, database, o.flyovers, o.items, o.no_crossings);
+    if (o.stretches) return stretches_report(vfs, *route, *network, database);
     const auto t1 = std::chrono::steady_clock::now();
     auto track = signalling::route_track(*network, database);
+    for (const auto& note : signalling::mark_trap_switches(track, signalling::load_route_corrections(vfs, route->str()))) std::printf("  corrections: %s\n", note.c_str());
     // The masts' white lenses by the route's sigcfg, as the server's line has them (rules 16).
     if (const auto lamps = formats::load_signal_config(vfs, *route); lamps.ok()) signalling::add_white_lenses(track, network->database(), lamps);
     const auto stations = signalling::derive_stations(track, *network, database);
@@ -1429,9 +2085,11 @@ int main(int argc, char** argv) {
     if (o.all) {
         std::size_t ok = 0, failed = 0, empty = 0;
         double worst_ms = 0.0;
+        const auto roads = signalling::crossing_roads(signalling::route_crossings(network->database(), assets::level_crossing_objects(vfs, *route, network->database())));
         for (const auto& st : stations.stations) {
             try {
-                const auto sl = diagram::slice(track, st);
+                auto sl = diagram::slice(track, st);
+                sl.roads = roads;
                 if (sl.edges.empty()) {
                     ++empty;
                     std::printf("%-32s no track in its area\n", st.name.c_str());
@@ -1442,14 +2100,19 @@ int main(int argc, char** argv) {
                 const bool good = r.switches_placed == r.switches && built.layout.tracks.size() > 0;
                 good ? ++ok : ++failed;
                 worst_ms = std::max(worst_ms, r.milliseconds);
-                std::printf("%-32s %4d x %-3d sw %3zu/%-3zu tr %3zu/%-3zu sig %3zu  cross real %zu kept %zu extra %zu  overlaps %zu bad %zu  labels %zu/%zu on tracks %zu  empty rows %zu (%.0f m)  %.1f ms%s\n",
+                std::printf("%-32s %4d x %-3d sw %3zu/%-3zu tr %3zu/%-3zu sig %3zu  cross real %zu kept %zu extra %zu  overlaps %zu bad %zu  labels %zu/%zu on tracks %zu  empty rows %zu (%.0f m)  mains %zu step %zu > %zu turn %zu  climbs %zu > %zu humps %zu  streets %zu straight %zu > %zu tries %zu  slips %zu better %zu tries %zu turned %zu  roads %zu straight %zu%s  abreast %zu in column %zu > %zu%s  %.1f ms%s\n",
                             st.name.c_str(), r.columns, r.rows, r.switches_placed, r.switches, r.tracks_placed, r.tracks, r.signals_placed,
                             r.real_crossings, r.kept_crossings, r.extra_crossings, r.overlaps, r.bad_switches, r.whole.overlaps, r.whole.labels,
-                            r.whole.on_tracks, r.near_gaps.left, r.near_gaps.metres_left, r.milliseconds, good ? "" : "  ERROR");
+                            r.whole.on_tracks, r.near_gaps.left, r.near_gaps.metres_left, r.main_lines.lines, r.main_lines.steps, r.main_lines.steps_left, r.main_lines.turns,
+                            r.climbs.rows, r.climbs.rows_left, r.climbs.humps, r.streets.found, r.streets.before, r.streets.straight, r.streets.tries, r.slips.found, r.slips.better, r.slips.tries, r.slips.turned, r.roads.found, r.roads.straight, r.roads.kept ? " kept" : "",
+                            r.abreast.found, r.abreast.before, r.abreast.straight, r.abreast.kept ? " kept" : "", r.milliseconds,
+                            good ? "" : "  ERROR");
                 if (!o.png_folder.empty()) {
                     std::filesystem::create_directories(core::utf8_path(o.png_folder));
                     const auto pic = tools::draw_layout(built.layout, o.width, o.height, {}, o.caption ? st.name : std::string{});
                     write_png(core::utf8_path(o.png_folder) / core::utf8_path(file_name(st.name) + ".png"), pic);
+                    if (!write_file(core::utf8_path(o.png_folder) / core::utf8_path(file_name(st.name) + ".json"), diagram::write_layout(built.layout, &built.source, st.name)))
+                        std::fprintf(stderr, "cannot write %s's layout\n", st.name.c_str());
                 }
             } catch (const std::exception& e) {
                 ++failed;
@@ -1466,12 +2129,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "no station %s on %s\n", o.station.c_str(), o.route.c_str());
         return 1;
     }
-    const auto sl = diagram::slice(track, *st);
+    auto sl = diagram::slice(track, *st);
+    const auto crossings = signalling::route_crossings(network->database(), assets::level_crossing_objects(vfs, *route, network->database()));
+    sl.roads = signalling::crossing_roads(crossings);
     std::printf("%s: %zu nodes, %zu pieces, %zu signals, %zu tracks, %zu parks\n", st->name.c_str(), sl.nodes.size(), sl.edges.size(),
                 sl.signals.size(), sl.tracks.size(), sl.parks.size());
     auto options = o.console ? diagram::console_spacing : diagram::BuildOptions{};
     options.explain = true;
     const auto built = diagram::build(sl, edits, options);
+    // With the level crossings, as its console has them.
+    auto shown = built.layout;
+    shown.level_crossings = signalling::crossing_signs(built, shown, crossings);
     print_report(built.report);
     if (o.console) {
         // In the console's window: the diagram's part of a 1920 × 1080 screen.
@@ -1490,13 +2158,16 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot write %s\n", o.slice_json.c_str());
     if (!o.json.empty()) {
         const std::string comment = st->name + " (" + o.route + "), laid out by openrts-signalling (stage 1a): no hand edits.";
-        if (!write_file(core::utf8_path(o.json), diagram::write_layout(built.layout, &built.source, comment)))
+        if (!write_file(core::utf8_path(o.json), diagram::write_layout(shown, &built.source, comment)))
             std::fprintf(stderr, "cannot write %s\n", o.json.c_str());
         else
             std::printf("layout: %s\n", o.json.c_str());
     }
     if (!o.png.empty()) {
-        const auto pic = tools::draw_layout(built.layout, o.width, o.height, {}, o.caption ? st->name : std::string{});
+        diagram::LiveState state;
+        if (o.closed)
+            for (const auto& c : shown.level_crossings) state.crossings[c.id] = diagram::CrossingState::closed;
+        const auto pic = tools::draw_layout(shown, o.width, o.height, {}, o.caption ? st->name : std::string{}, state);
         if (write_png(core::utf8_path(o.png), pic)) std::printf("picture: %s\n", o.png.c_str());
     }
     if (!o.parks.empty()) {

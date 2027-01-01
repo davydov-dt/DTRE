@@ -53,6 +53,12 @@ void member(std::string& out, const std::string_view name, const std::string& va
     return s;
 }
 
+// The control is where it was sent: `exact` of a smooth one.
+[[nodiscard]] bool is_there(const CabControl& c, const CabControlState& now, const int position, const std::optional<float>& exact) {
+    if (exact) return std::abs(now.exact - *exact) < 0.005f;
+    return now.asked == position || (now.asked == key_out && position == c.neutral && !c.key);
+}
+
 [[nodiscard]] CabInstruments::One instrument(const formats::CabDisplay& d, std::map<std::string, int>& names) {
     CabInstruments::One one{.id = d.id, .name = trimmed(d.name), .label = trimmed(d.hint), .low = d.range[0], .high = d.range[1]};
     if (one.name.empty()) one.name = "#" + std::to_string(d.id);
@@ -83,6 +89,7 @@ void CabApi::left(const Client client, CabHands* hands) {
     std::erase_if(clients_, [&](const Listener& l) { return l.client == client; });
     std::erase_if(asked_, [&](const Asked& a) { return a.client == client; });
     std::erase_if(orders_, [&](const Order& o) { return o.client == client; });
+    std::erase_if(pictures_, [&](const Picture& p) { return p.client == client; });
     std::erase_if(held_, [&](const Held& h) {
         if (h.client != client) return false;
         if (hands && hands->serial() == cab_) let_go(h, *hands);
@@ -125,6 +132,7 @@ void CabApi::leave(CabHands& hands) {
     if (hands.serial() != cab_) return;
     for (const auto& h : held_) let_go(h, hands);
     held_.clear();
+    pictures_.clear();
     cab_ = cab_left;
 }
 
@@ -156,6 +164,9 @@ void CabApi::set(const Client client, const std::string& id, CabHands& hands, co
         failed(o.client, o.id, "replaced", tr("another command came for it"));
         return true;
     });
+    auto& p = picture(client, control);
+    p.position = order.position;
+    p.exact = order.exact;
     orders_.push_back(std::move(order));
 }
 
@@ -171,6 +182,48 @@ void CabApi::press(const Client client, const std::string& id, CabHands& hands, 
     if (!hands.step(control, to)) return failed(client, id, "refused", cab_obstacle(hands, c));
     hold(client, control, true, hands);
     done(client, id);
+}
+
+void CabApi::draw(const Client client, const std::string& id, const CabHands& hands, const std::size_t control, const json5::Value& message) {
+    const auto* at = message.find("at");
+    if (!at || !(at->is_null() || (at->is_number() && std::isfinite(at->number)))) return failed(client, id, "bad_message", "\"at\" is not given");
+    auto& p = picture(client, control);
+    const auto last = static_cast<double>((std::max)(hands.controls()[control].positions.size(), std::size_t{1}) - 1);
+    if (at->is_null()) p.at.reset();
+    else p.at = static_cast<float>(std::clamp(at->number, 0.0, last));
+    // It comes each time the real handle moves: answered only to an `id`.
+    if (!id.empty()) done(client, id);
+}
+
+CabApi::Picture& CabApi::picture(const Client client, const std::size_t control) {
+    const auto mine = std::find_if(pictures_.begin(), pictures_.end(), [&](const Picture& p) { return p.client == client && p.control == control; });
+    if (mine != pictures_.end()) std::rotate(mine, mine + 1, pictures_.end());
+    else pictures_.push_back({.client = client, .control = control});
+    return pictures_.back();
+}
+
+bool CabApi::goes_along(Picture& p, const CabHands& hands) const {
+    CabWay way = std::exchange(p.way, {}); // gone on with below, else forgotten
+    if (!p.at) return false;
+    const auto& c = hands.controls()[p.control];
+    const auto now = hands.state(p.control);
+    if (!now.known || now.disabled || now.in_hand) return false;
+    if (p.position == -2) return std::abs((c.smooth ? now.exact : static_cast<float>(now.asked == key_out ? c.neutral : now.asked)) - *p.at) < 1.0f;
+    const float sent = p.exact ? *p.exact : static_cast<float>(p.position == key_out ? c.neutral : p.position);
+    if (std::abs(sent - *p.at) >= 1.0f) return false;
+    const auto order = std::find_if(orders_.begin(), orders_.end(), [&](const Order& o) { return o.client == p.client && o.control == p.control; });
+    // Over, done or refused: there, or it is the cab's to show.
+    if (order == orders_.end()) return is_there(c, now, p.position, p.exact);
+    if (order->refused_since >= 0.0) return false;
+    p.way = way;
+    return p.way.goes(now, clock_);
+}
+
+std::optional<float> CabApi::drawn(const CabHands& hands, const std::size_t control) const {
+    if (hands.serial() != cab_) return {};
+    for (auto p = pictures_.rbegin(); p != pictures_.rend(); ++p)
+        if (p->control == control && p->along) return p->at;
+    return {};
 }
 
 void CabApi::answer(const Asked& asked, CabHands* hands) {
@@ -196,8 +249,8 @@ void CabApi::answer(const Asked& asked, CabHands* hands) {
         listener->next_at = clock_;
         return done(asked.client, id);
     }
-    const bool to_set = type->string == "set", to_press = type->string == "press", to_release = type->string == "release";
-    if (!to_set && !to_press && !to_release) return failed(asked.client, id, "unknown_type", type->string);
+    const bool to_set = type->string == "set", to_press = type->string == "press", to_release = type->string == "release", to_draw = type->string == "draw";
+    if (!to_set && !to_press && !to_release && !to_draw) return failed(asked.client, id, "unknown_type", type->string);
     if (!hands) return failed(asked.client, id, "no_cab", tr("the player has no cab to work now"));
     const auto* name = m.find("control");
     if (!name || !name->is_string()) return failed(asked.client, id, "bad_message", "\"control\" is not given");
@@ -207,6 +260,7 @@ void CabApi::answer(const Asked& asked, CabHands* hands) {
     const auto at = static_cast<std::size_t>(control);
     if (to_set) return set(asked.client, id, *hands, at, m);
     if (to_press) return press(asked.client, id, *hands, at, m);
+    if (to_draw) return draw(asked.client, id, *hands, at, m);
     const auto held = std::find_if(held_.begin(), held_.end(), [&](const Held& h) { return h.client == asked.client && h.control == at && h.button; });
     if (held != held_.end()) {
         let_go(*held, *hands);
@@ -223,7 +277,7 @@ bool CabApi::step(Order& o, CabHands& hands) {
         return true;
     };
     if (now.disabled) return over("refused", tr("the cab has it switched off"));
-    if (o.exact ? std::abs(now.exact - *o.exact) < 0.005f : now.asked == o.position || (now.asked == key_out && o.position == c.neutral && !c.key)) {
+    if (is_there(c, now, o.position, o.exact)) {
         done(o.client, o.id);
         return true;
     }
@@ -356,6 +410,7 @@ void CabApi::update(CabHands* hands, const CabPanel& panel, const double dt) {
         // Another cab (or none): what was on its way there is over.
         cab_ = serial;
         held_.clear();
+        pictures_.clear();
         for (const auto& o : orders_) failed(o.client, o.id, "no_cab", tr("the player went to another cab"));
         orders_.clear();
         instruments_ = hands && panel.list ? panel.list() : CabInstruments{};
@@ -363,6 +418,8 @@ void CabApi::update(CabHands* hands, const CabPanel& panel, const double dt) {
     }
     for (const auto& a : std::exchange(asked_, {})) answer(a, hands);
     if (hands) std::erase_if(orders_, [&](Order& o) { return step(o, *hands); });
+    if (hands)
+        for (auto& p : pictures_) p.along = goes_along(p, *hands);
     for (auto& c : clients_) c.frames = (std::min)(c.frames + 1, 5);
     if (std::none_of(clients_.begin(), clients_.end(), [&](const Listener& l) { return clock_ >= l.next_at; })) return;
     now_ = {};

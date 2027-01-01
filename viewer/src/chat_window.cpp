@@ -623,7 +623,9 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
     const auto speaking = talkers(now);
     bool open = false;
     ImVec2 window_pos = view.offset(12.0f, view.size.y - 12.0f);
-    if (!hidden_) {
+    // Its cross hides it while it is drawn: ended by whether it was begun, never by hidden_.
+    const bool begun = !hidden_;
+    if (begun) {
         ImGui::SetNextWindowPos(view.offset(12.0f, view.size.y - 12.0f), ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
         ImGui::SetNextWindowSize(ImVec2(460.0f, 260.0f), ImGuiCond_FirstUseEver);
         if (focus_input_) ImGui::SetNextWindowCollapsed(false);
@@ -833,7 +835,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         button_held_ = false;
         aloud_button_held_ = false;
     }
-    if (!hidden_) {
+    if (begun) {
         ImGui::End();
         hud::pop_window_style();
     }

@@ -2369,7 +2369,7 @@ struct Launcher::State {
             net_step = NetStep::none;
             status = code == static_cast<DWORD>(viewer::exit_code::server_gone) ? std::string(tr("The server stopped: the network game is over."))
                    : code == static_cast<DWORD>(viewer::exit_code::device_lost)
-                       ? std::string(tr("The video card reset the game's graphics (the device was lost). Try DirectX 12 in Graphics."))
+                       ? std::string(tr("The video card reset the game's graphics. If it happens again, try another API in Graphics."))
                    : code == 0 ? std::string(tr("The game is over."))
                                : viewer::trf("The game ended with code %lu: see openrts.log in %s.", static_cast<unsigned long>(code),
                                              utf8(viewer::user_data_directory()).c_str());
@@ -4901,13 +4901,45 @@ void Launcher::show_home() {
     state_->page = State::Page::home;
 }
 
+void Launcher::open_embedded_settings() {
+    // The full page is shared with the home menu, but the running game may
+    // have changed its settings through the viewer since the last visit.
+    auto& s = *state_;
+    s.load_graphics();
+    s.volume = std::clamp(remembered_float("volume", s.volume), 0.0f, 1.0f);
+    s.sound = remembered_int("launcher_sound", s.sound ? 1 : 0) != 0;
+    s.vsync = remembered_int("launcher_vsync", s.vsync ? 1 : 0) != 0;
+    s.fps_limit = viewer::clamp_fps_limit(remembered_int("fps_limit", s.fps_limit));
+    s.window_mode = viewer::parse_window_mode(remembered("window_mode").value_or("")).value_or(s.window_mode);
+}
+
+float Launcher::embedded_volume() const noexcept { return state_->volume; }
+
 bool Launcher::draw_embedded_settings() {
-    state_->embedded_settings = true;
-    state_->embedded_back = false;
-    state_->draw_settings_page();
-    state_->embedded_settings = false;
-    const bool back = state_->embedded_back;
-    state_->embedded_back = false;
+    auto& s = *state_;
+    s.embedded_settings = true;
+    s.embedded_back = false;
+    const auto volume_before = s.volume;
+    const auto sound_before = s.sound;
+    const auto vsync_before = s.vsync;
+#ifdef OPENRTS_HAS_IMGUI
+    // Use precisely the same style and face as Launcher::draw_overlay.
+    // Without this scope the shared page inherited the old viewer widgets.
+    {
+        const MenuStyle style;
+        auto* body = ui::body_font();
+        if (body) ImGui::PushFont(body);
+        s.draw_settings_page();
+        if (body) ImGui::PopFont();
+    }
+#endif
+    // Unlike the home page no new session is started here to save these keys.
+    if (s.volume != volume_before) remember("volume", std::to_string(s.volume));
+    if (s.sound != sound_before) remember("launcher_sound", s.sound ? "1" : "0");
+    if (s.vsync != vsync_before) remember("launcher_vsync", s.vsync ? "1" : "0");
+    s.embedded_settings = false;
+    const bool back = s.embedded_back;
+    s.embedded_back = false;
     return back;
 }
 

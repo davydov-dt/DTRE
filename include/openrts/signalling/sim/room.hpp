@@ -15,6 +15,7 @@
 // nobody sits as one). A person who leaves gives his station to the
 // automation and his sections' stations too.
 
+#include <openrts/diagram/layout.hpp>
 #include <openrts/signalling/train_papers.hpp>
 #include <openrts/signalling/sim/local_session.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
@@ -117,8 +118,10 @@ struct LineTrain {
     std::optional<std::int64_t> at_mm; // along the line (TrainExtent::at_mm); none: off its track, or an older server's
     friend bool operator==(const LineTrain&, const LineTrain&) = default;
 };
-[[nodiscard]] std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& infra);
-[[nodiscard]] std::string trains_from(std::string_view text, const Infrastructure& infra, std::vector<LineTrain>& out);
+// With them the level crossings they close (diagram::LevelCrossing::id): told only while some are not open,
+// an older console passes them over, an older server tells none.
+[[nodiscard]] std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& infra, const diagram::CrossingStates& crossings = {});
+[[nodiscard]] std::string trains_from(std::string_view text, const Infrastructure& infra, std::vector<LineTrain>& out, diagram::CrossingStates* crossings = nullptr);
 // A train's number asked by a ДНЦ's console.
 struct NumberAsk {
     std::uint64_t train = 0;
@@ -239,6 +242,8 @@ public:
     // A real line's trains: sent to the consoles when they change, the
     // moving ones' places once a second.
     void set_trains(std::vector<LineTrain> trains);
+    // Its level crossings closing and closed: a change goes out at once.
+    void set_crossings(diagram::CrossingStates crossings);
     // The numbers the ДНЦs' consoles gave to trains; taken by the call.
     struct NumberGiven {
         std::uint32_t user = 0;

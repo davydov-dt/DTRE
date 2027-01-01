@@ -13,6 +13,7 @@
 #include <openrts/signalling/sim/remote.hpp>
 #include <openrts/signalling/sim/room.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
+#include <openrts/signalling/sim/timetable_line.hpp>
 #include <openrts/ui/cargo_text.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
@@ -1870,7 +1871,7 @@ struct Workplace::Impl {
             ui::wrapped_hint(tr("A fault switched on here is everybody's on the line: the server's journal names who did it."));
         }
         const auto* pick = desk && desk->selected() ? &*desk->selected() : nullptr;
-        if (!pick || pick->kind == diagram::PickKind::train) {
+        if (!pick || pick->kind == diagram::PickKind::train || pick->kind == diagram::PickKind::crossing) {
             ui::wrapped_hint(tr("Choose a section, a switch or a signal on the diagram (LMB): its faults are switched on here."));
         } else {
             const std::string key = desk->key_of(*pick);
@@ -2614,6 +2615,7 @@ struct Workplace::Impl {
             }
             tell_trains();
             place_trains();
+            look_at_crossings();
             if (desk) desk->update();
             if (line_desk) line_desk->update();
         }
@@ -2632,6 +2634,13 @@ struct Workplace::Impl {
             for (const auto& mark : client->state().trains)
                 if (mark.number == t.number) client->train_places[mark.id] = t.at_mm;
         }
+    }
+
+    // The level crossings the server tells of beside the interlocking's state: an older server's, and those
+    // off its graph. The rest are in the state (Desk::build_state).
+    void look_at_crossings() {
+        if (remote && on_line) client->crossings = remote->crossings();
+        else client->crossings.clear();
     }
 
     // What is known of each train besides the interlocking's mark, for its card: a real line's from
@@ -3029,7 +3038,7 @@ std::unique_ptr<Workplace> Workplace::open(const WorkplaceOptions& options, cons
         if (colon != std::string::npos) {
             const std::string kind = options.select.substr(0, colon);
             diagram::Pick pick;
-            pick.kind = kind == "switch" ? diagram::PickKind::switch_ : kind == "section" ? diagram::PickKind::section : kind == "train" ? diagram::PickKind::train : diagram::PickKind::signal;
+            pick.kind = kind == "switch" ? diagram::PickKind::switch_ : kind == "section" ? diagram::PickKind::section : kind == "train" ? diagram::PickKind::train : kind == "crossing" ? diagram::PickKind::crossing : diagram::PickKind::signal;
             pick.key = options.select.substr(colon + 1);
             impl->desk->select(pick);
         }

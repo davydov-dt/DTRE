@@ -136,6 +136,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// The LevelCr objects of a route's world, from the tiles its track database has crossing items on alone:
+// for the dispatchers' diagrams (signalling/route_crossings.hpp) where nobody walks the whole world.
+[[nodiscard]] std::vector<formats::WorldObjectPlacement> level_crossing_objects(const core::Vfs& vfs, const core::VirtualPath& route,
+                                                                                const formats::TrackDatabase& tdb);
+
 // A world file's name, w-012345+014567.w (MSTS: x then z, signed, 6 digits).
 [[nodiscard]] std::string world_file_name(std::int32_t tile_x, std::int32_t tile_z);
 

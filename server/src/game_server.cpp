@@ -887,6 +887,8 @@ struct GameServer::Impl {
     // One route system (GameServer::RouteSystem): the route's interlocking,
     // asked for every way; null: the server's routes are their own.
     GameServer::RouteSystem* route_system = nullptr;
+    // The interlocking's level crossings (set_level_crossings), as told last.
+    std::vector<net::v2::LevelCrossingAt> level_crossings;
     [[nodiscard]] bool interlocked(const std::uint32_t junction) const { return route_system && route_system->owns_junction(junction); }
     std::string way_text; // what the interlocking was asked for the way held last (hold_free_leg's result)
     bool way_as_shunting = false; // the way refused last would stand as a shunting order (RouteSystem::Answer)
@@ -3129,6 +3131,9 @@ void GameServer::send_world(User& user_ref) {
     if (user->connection && has_industries() && user->revision >= net::v2::car_destinations_revision)
         transport_.send_message(user->connection, static_cast<std::uint32_t>(net::v2::MessageType::car_destinations),
                                 net::v2::encode(impl.destinations->whole()));
+    if (user->connection && !impl.level_crossings.empty() && user->revision >= net::v2::level_crossings_revision)
+        transport_.send_message(user->connection, static_cast<std::uint32_t>(net::v2::MessageType::level_crossings),
+                                net::v2::encode(net::v2::LevelCrossings{.whole = true, .crossings = impl.level_crossings}));
     impl.note(trf("user %s got the world as one message: %zu trains, %zu packages, %zu looks, %zu KB", utf8(user->nick).c_str(), s.trains.size(),
                   world.packages.size(), world.looks.size(), (size + 1023) / 1024));
 }
@@ -11086,6 +11091,32 @@ bool GameServer::lay_route_to(const std::uint32_t train, const simulation::Track
 
 void GameServer::set_route_system(RouteSystem* system) noexcept {
     impl_->route_system = system;
+}
+
+void GameServer::set_level_crossings(std::vector<std::vector<std::uint32_t>> items) {
+    auto& impl = *impl_;
+    impl.level_crossings.clear();
+    for (std::size_t i = 0; i < items.size(); ++i)
+        if (!items[i].empty()) impl.level_crossings.push_back({.id = static_cast<std::uint32_t>(i), .items = std::move(items[i])});
+    const auto body = net::v2::encode(net::v2::LevelCrossings{.whole = true, .crossings = impl.level_crossings});
+    for (const auto& [_, user] : impl.users)
+        if (user.v2 && user.connection && user.playing && user.revision >= net::v2::level_crossings_revision)
+            transport_.send_message(user.connection, static_cast<std::uint32_t>(net::v2::MessageType::level_crossings), body);
+}
+
+void GameServer::level_crossings_now(const std::span<const std::uint8_t> states) {
+    auto& impl = *impl_;
+    net::v2::LevelCrossings changed;
+    for (auto& crossing : impl.level_crossings) {
+        if (crossing.id >= states.size() || states[crossing.id] == crossing.state) continue;
+        crossing.state = states[crossing.id];
+        changed.crossings.push_back({.id = crossing.id, .state = crossing.state});
+    }
+    if (changed.crossings.empty()) return;
+    const auto body = net::v2::encode(changed);
+    for (const auto& [_, user] : impl.users)
+        if (user.v2 && user.connection && user.playing && user.revision >= net::v2::level_crossings_revision)
+            transport_.send_message(user.connection, static_cast<std::uint32_t>(net::v2::MessageType::level_crossings), body);
 }
 
 GameServer::RouteSystem* GameServer::route_system() const noexcept {

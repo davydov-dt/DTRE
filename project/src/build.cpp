@@ -2,6 +2,7 @@
 #include <openrts/project/files.hpp>
 #include <openrts/project/references.hpp>
 #include <openrts/project/catenary_power.hpp>
+#include <openrts/project/signal_units.hpp>
 #include <openrts/project/train_paths.hpp>
 #include <openrts/project/walk.hpp>
 
@@ -88,6 +89,26 @@ std::optional<core::Hash128> parse_hex(const std::string& text) {
 }
 
 constexpr const char* settings_suffix = ".import.json5";
+
+// The built route's .rtsdb as the last build wrote it (its bytes' hash, in Library).
+constexpr const char* signal_database_hash_file = "rtsdb.hash";
+
+// One that another program changed since (rts_server's console saves its
+// station routes there), before `bytes` go over it: a copy of it in
+// Library, its name; "" nothing to keep.
+std::string keep_changed_signal_database(const Project& project, const fs::path& output, const SignalDatabaseFile& file, const std::string& bytes) {
+    const auto there = read_file(output / from_utf8(file.name));
+    if (!there || *there == bytes || *there == file.bytes) return {};
+    if (const auto known = read_file(project.library() / signal_database_hash_file); known && *known == hex(core::hash128(*there))) return {};
+    const auto stem = file.name.substr(0, file.name.rfind('.'));
+    for (unsigned n = 1; n < 1000; ++n) {
+        const auto name = stem + (n == 1 ? std::string(".built") : ".built" + std::to_string(n)) + ".rtsdb";
+        const auto kept = read_file(project.library() / from_utf8(name));
+        if (kept && *kept != *there) continue;
+        return kept || write_file_atomically(project.library() / from_utf8(name), *there) ? name : std::string();
+    }
+    return {};
+}
 
 constexpr std::string_view consists_folder = "CONSISTS/", first_consists_folder = "CONSISTS_RTS/";
 
@@ -721,6 +742,14 @@ TrackInputs read_track_inputs(const Project& project, const fs::path& installati
     std::error_code ec;
     core::HashBuilder key;
     key.add(std::uint64_t{track_rule_version});
+    // Content's .tdb (the route's own name first), and its .rtsdb.
+    const auto content = project.content();
+    fs::path tdb;
+    for (const auto& entry : fs::directory_iterator(content, ec))
+        if (entry.is_regular_file(ec) && lower(utf8(entry.path().extension())) == ".tdb")
+            if (tdb.empty() || lower(utf8(entry.path().stem())) == lower(utf8(fs::path(project.converted_from).filename()))) tdb = entry.path();
+    in.database_name = tdb.empty() ? project.id + ".tdb" : utf8(tdb.filename());
+    in.signal_database = project_signal_database(project, in.database_name);
     // GLOBAL's tsection.dat.
     fs::path global;
     for (const auto& root : {installation, output.empty() ? fs::path() : output.parent_path().parent_path()})
@@ -739,8 +768,7 @@ TrackInputs read_track_inputs(const Project& project, const fs::path& installati
         in.error = utf8(global) + ": " + library.error;
         return in;
     }
-    // Content's: its tsection.dat, its .tdb (the route's own name first).
-    const auto content = project.content();
+    // Content's tsection.dat.
     if (const auto bytes = fs::exists(content / "tsection.dat", ec) ? read_file(content / "tsection.dat") : std::nullopt) {
         in.route_sections = *bytes;
         auto own = formats::parse_track_sections(*bytes);
@@ -752,11 +780,6 @@ TrackInputs read_track_inputs(const Project& project, const fs::path& installati
     }
     key.add(core::hash128(in.route_sections));
     in.sections = std::make_shared<const formats::TrackSectionLibrary>(std::move(library));
-    fs::path tdb;
-    for (const auto& entry : fs::directory_iterator(content, ec))
-        if (entry.is_regular_file(ec) && lower(utf8(entry.path().extension())) == ".tdb")
-            if (tdb.empty() || lower(utf8(entry.path().stem())) == lower(utf8(fs::path(project.converted_from).filename()))) tdb = entry.path();
-    in.database_name = tdb.empty() ? project.id + ".tdb" : utf8(tdb.filename());
     if (!tdb.empty()) {
         const auto bytes = read_file(tdb);
         auto parsed = bytes ? formats::parse_track_database(*bytes) : formats::TrackDatabase{.error = "cannot be read"};
@@ -841,15 +864,25 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
         for (auto& [_, entry] : db.entries) entry.key = {}, entry.outputs.clear(), entry.error.clear();
     db.output = utf8(report.output);
 
-    // The track built of the track scene: Content's .tdb and tsection.dat
-    // are what it is built with, not carried over.
+    // The track built of the track scene: Content's .tdb, tsection.dat and
+    // .rtsdb are what it is built with, not carried over.
     const bool builds_track = fs::exists(project.scenes() / "track.scene.json5", ec);
     std::optional<TrackInputs> track_inputs;
     if (builds_track) track_inputs = read_track_inputs(project, options.installation, report.output);
     const auto track_source = [&](const std::string& relative) {
         const auto name = lower(relative);
-        return builds_track && name.find('/') == std::string::npos && (name == "tsection.dat" || ends_with(name, ".tdb"));
+        return builds_track && name.find('/') == std::string::npos
+               && (name == "tsection.dat" || ends_with(name, ".tdb") || (track_inputs->signal_database.there && name == lower(track_inputs->signal_database.name)));
     };
+    // A build before 2026-12-28 carried the .rtsdb: its output is the track
+    // scene's now, which writes it anew.
+    if (const auto carried = builds_track ? db.entries.find(track_inputs->signal_database.name) : db.entries.end(); carried != db.entries.end()) {
+        if (const auto track = db.entries.find("Scenes/track.scene.json5"); track != db.entries.end()) {
+            track->second.key = {};
+            track->second.outputs.insert(track->second.outputs.end(), carried->second.outputs.begin(), carried->second.outputs.end());
+        }
+        db.entries.erase(carried);
+    }
 
     // The sources, and the import settings beside them.
     std::vector<Job> jobs;
@@ -932,7 +965,8 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
     const auto no_power = builds_track ? catenary_power_barred(project) : std::string();
     // A partial build: these sources only (the others keep their entries).
     const std::set<Source> only(options.only.begin(), options.only.end());
-    const bool power_changed = std::any_of(only.begin(), only.end(), [](const Source& s) { return catenary_power_source(route_name(s)); });
+    const bool power_changed =
+        std::any_of(only.begin(), only.end(), [](const Source& s) { return catenary_power_source(route_name(s)) || signal_database_source(route_name(s)); });
     // A prefab changed, or gone (a folder of them): the scenes and prefabs
     // that may be made of it, which their keys tell.
     const auto prefab_of = [](const Source& source) { return source.root == Root::content && scene::prefab_file(source.path); };
@@ -1065,6 +1099,8 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
                     for (const auto& name : own_paths) key.add(std::string_view(name));
                 }
                 if (bytes->find("TrackCatenary") != std::string::npos) key.add(std::uint64_t{catenary_power_rule_version}).add(std::string_view(no_power));
+                const auto& units = track_inputs->signal_database;
+                key.add(std::uint64_t{signal_units_rule_version}).add(std::string_view(units.name)).add(core::hash128(units.bytes));
             } else if (track_inputs && in_route.starts_with("scenes/tiles/") && !track_inputs->stood_for.empty()) {
                 key.add(track_inputs->key);
             }
@@ -1389,6 +1425,24 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
                         more_outputs.push_back(name);
                     }
                     if (!paths.notes.empty()) note(std::to_string(paths.notes.size()) + " train path notes, the first: " + paths.notes.front());
+                }
+                // Its signals' names: the .rtsdb.
+                const auto& units = track_inputs->signal_database;
+                if (const auto network = units.there || tells_signal_units(*loaded.scene) ? built_track_network(*track_inputs, track) : nullptr) {
+                    const auto file = build_signal_units(scene_signal_units(*loaded.scene, track), *track_inputs, *network, original_signal_units(*track_inputs).get());
+                    if (!file.bytes.empty()) {
+                        if (const auto kept = keep_changed_signal_database(project, report.output, units, file.bytes); !kept.empty())
+                            note(units.name + " was changed in the built route: kept as Library/" + kept + ", put it into Content to build with it");
+                        if (!write_file_atomically(report.output / from_utf8(units.name), file.bytes)
+                            || !write_file_atomically(project.library() / signal_database_hash_file, hex(core::hash128(file.bytes)))) {
+                            r.state.state = SourceState::State::failed;
+                            r.state.message = units.name + ": cannot be written";
+                            return r;
+                        }
+                        more_outputs.push_back(units.name);
+                    }
+                    if (!file.issues.empty())
+                        note(std::to_string(file.issues.size()) + " notes on the signals' names, the first: " + track::track_build_issue_message(file.issues.front()));
                 }
             }
             const auto built = scene::build_scene(*loaded.scene);

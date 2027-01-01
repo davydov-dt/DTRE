@@ -51,6 +51,16 @@ enum class LightUnit : std::uint8_t { middle = 1, first = 2, last = 3, first_rev
 [[nodiscard]] std::vector<bool> car_lights(const formats::WagonDefinition& car, std::size_t index, std::size_t cars,
                                            TrainKind kind, bool reversed, bool cold_engine, const LightWorld& world);
 
+// A tail lamp of a carriage (Unit 3 or 4) at an end of its train, `forward`
+// metres ahead of the car's middle along its shape: whether it stands at the
+// car's coupled end and is to be turned round the middle to the free one.
+// RTS leaves it there: a carriage turned in its train (its consist turned
+// round before an engine coupled to it) burns its red lamps into the train
+// (testers 2026-12-28). A single car, one in the middle, an engine (its DLL
+// or its file knows its cabs): never.
+[[nodiscard]] bool tail_lamp_turned(const formats::WagonDefinition& car, const formats::LightDefinition& light, float forward,
+                                    std::size_t index, std::size_t cars, bool flipped);
+
 // One light's state over time (0x4FF9B8): fading in and out over FadeIn /
 // FadeOut, and which of its States shows (by their Durations, or the Cycle
 // spread evenly over them).

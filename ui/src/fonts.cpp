@@ -21,7 +21,12 @@ std::filesystem::path& font_folder() {
 ImFont* add(const std::filesystem::path& file, const float size, const ImWchar* ranges) {
     std::error_code error;
     if (file.empty() || !std::filesystem::is_regular_file(file, error)) return nullptr;
-    return ImGui::GetIO().Fonts->AddFontFromFileTTF(file.string().c_str(), size, nullptr, ranges);
+    // ImGui uses UTF-8 filenames (ImFileOpen converts to UTF-16 on Windows),
+    // while filesystem::path::string() uses the Windows ANSI code page.
+    // Keep the packaged DTRE faces in installations with non-ASCII paths.
+    const auto utf8 = file.u8string();
+    const std::string filename(utf8.begin(), utf8.end());
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(filename.c_str(), size, nullptr, ranges);
 }
 
 // A face of the driver's summary: the shell's file, or a system face of the

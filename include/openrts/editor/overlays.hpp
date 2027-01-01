@@ -12,7 +12,9 @@
 // its opacity and order. A terrain tile's picture is worked out here pixel
 // by pixel (a route point -> latitude and longitude by the route's place on
 // the globe, formats/route_geo.hpp -> the image's pixel or Web Mercator's)
-// for the game to draw.
+// for the game to draw. A third kind is a layer of marks and lines out of a
+// .gpx, .kml or .kmz file, drawn as they are, not as a picture
+// (map_marks.hpp).
 // No ImGui and no GPU here (the tests reach all of it).
 
 #include <array>
@@ -40,7 +42,7 @@
 
 namespace openrts::editor {
 
-enum class OverlayKind : std::uint8_t { image, tiles };
+enum class OverlayKind : std::uint8_t { image, tiles, marks };
 // How an image tied by its corners lies between them: as a web map's
 // screenshot (Web Mercator: rows even in Mercator's y) or even in degrees.
 enum class OverlayProjection : std::uint8_t { mercator, degrees };
@@ -60,6 +62,9 @@ inline constexpr const char* osm_tile_url = "https://tile.openstreetmap.org/{z}/
 inline constexpr const char* osm_attribution = "\xC2\xA9 OpenStreetMap contributors";
 inline constexpr const char* osm_fix_the_map = "https://www.openstreetmap.org/fixthemap";
 
+// What the layers of marks are coloured by one after another.
+inline constexpr std::uint32_t marks_colours[] = {0xF5A623, 0x35C4E8, 0xE85AA8, 0x7BD14A, 0xA98BF5, 0xF2604F};
+
 struct Overlay {
     std::string name; // its file's: Overlays/<name>.overlay.json5
     OverlayKind kind = OverlayKind::image;
@@ -77,6 +82,12 @@ struct Overlay {
     std::string url = osm_tile_url;
     int max_zoom = 19;
     std::string attribution;
+    // Marks and lines: the .gpx, .kml or .kmz (in the project, or a full
+    // path); the colour (0xRRGGBB) of what has none in the file, or of all
+    // of it (`own_colours` false).
+    std::string file;
+    std::uint32_t colour = marks_colours[0];
+    bool own_colours = true;
 };
 
 // The overlay's file and back. A name is kept to letters, digits, '-', '_'
@@ -84,6 +95,9 @@ struct Overlay {
 [[nodiscard]] std::optional<Overlay> read_overlay(std::string_view text, const std::string& name, std::string& error);
 [[nodiscard]] std::string write_overlay(const Overlay& overlay);
 [[nodiscard]] bool overlay_name_ok(std::string_view name);
+// A name made of any text ("a file.gpx"'s stem): what is not allowed a blank,
+// "marks" when nothing is left.
+[[nodiscard]] std::string overlay_name_of(std::string_view text);
 // The project's Overlays folder: its overlays by order, then name (a file
 // that cannot be read: its error in `errors`).
 [[nodiscard]] std::vector<Overlay> read_overlays(const std::filesystem::path& folder, std::vector<std::string>& errors);

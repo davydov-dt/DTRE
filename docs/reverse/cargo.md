@@ -144,6 +144,14 @@ area.
 | 15 | platform unloading covered cars |
 | 16 | loading and unloading rack for liquids |
 
+Without a `CargoType` a pickup's cargo is its type's (`0x4E4208`): 1
+grain, 2, 6, 13 and 14 coal, 3 gravel, 4 and 10 sand, 5 water, 7 diesel, 8
+mail, 11 electricity, 12 a container, 16 oil. `PickupType`'s second number
+is kept with the pickup; no use of it was found. A rack (5, 7, 16) does
+not read `PickupLength`: the car's intake point must be at the rack's,
+within the car's tolerance (0.2 m when it gives none, `0x4E5866`); 8, 13
+and 15 do (`0x4E588E`: `PickupLength`, at least half the car).
+
 ### Elsewhere
 
 - Consist: `FreightAnim` of a car's entry (`rts1.exe` `0x4D7AE8`, called by

@@ -2,6 +2,7 @@
 
 #include "track_built.hpp"
 #include "track_issues.hpp"
+#include "track_object_tools.hpp"
 #include "track_tools.hpp"
 
 #include <openrts/core/core.hpp>
@@ -111,6 +112,16 @@ void TrackMapWindow::refresh() {
         stats_ = built->stats;
     }
     took_ms_ = built_->took_ms();
+    letters_.clear();
+    if (const auto* scene = frame_->world->scene(SceneKey::track_scene())) {
+        const auto original = built_->signal_units(*frame_);
+        for (const auto* object : scene->ordered()) {
+            const auto* signal = object->get<track::TrackSignal>();
+            if (!signal || object->parent()) continue;
+            if (auto text = signal_letters(*signal, original.get()); !text.empty())
+                letters_.push_back({object->transform().position.x, object->transform().position.z, std::move(text)});
+        }
+    }
     if (had) {
         map_->centre(cx, cz);
         map_->set_scale(scale);
@@ -158,6 +169,26 @@ std::optional<TrackMapWindow::Found> TrackMapWindow::object_at(const double x, c
             if (const auto p = network->point(span.node, s)) consider(span, s, *p);
     }
     return best;
+}
+
+// Close enough to tell them apart; none over another.
+void TrackMapWindow::draw_letters(ImDrawList* draw) const {
+    if (map_->scale() < 0.25) return;
+    const bool words = map_->scale() >= 0.6; // nearer dots than a word: the dots alone
+    const ImVec2 from = draw->GetClipRectMin(), to = draw->GetClipRectMax();
+    std::vector<ImVec4> taken;
+    for (const auto& letter : letters_) {
+        const auto at = map_->screen(letter.x, letter.z);
+        if (at.x < from.x || at.y < from.y || at.x > to.x || at.y > to.y) continue;
+        draw->AddCircleFilled(at, 2.5f, IM_COL32(150, 215, 255, 255));
+        if (!words) continue;
+        const ImVec2 size = ImGui::CalcTextSize(letter.text.c_str());
+        const ImVec4 box{at.x + 5.0f, at.y - size.y * 0.5f, at.x + 5.0f + size.x, at.y + size.y * 0.5f};
+        if (std::any_of(taken.begin(), taken.end(), [&](const ImVec4& o) { return box.x < o.z && o.x < box.z && box.y < o.w && o.y < box.w; })) continue;
+        taken.push_back(box);
+        draw->AddText({box.x + 1.0f, box.y + 1.0f}, IM_COL32(0, 0, 0, 200), letter.text.c_str());
+        draw->AddText({box.x, box.y}, IM_COL32(210, 235, 255, 255), letter.text.c_str());
+    }
 }
 
 void TrackMapWindow::choose(const scene::ObjectId object, const glm::dvec3& at) {
@@ -244,6 +275,7 @@ void TrackMapWindow::draw_window() {
         if (std::hypot(forward.x, forward.z) > 1e-3) heading = std::atan2(forward.x, forward.z);
     }
     map_->overlay = [this, eye, heading](ImDrawList* draw) {
+        draw_letters(draw);
         if (!eye) return;
         const auto at = map_->screen(eye->x, eye->z);
         const ImVec2 ahead{static_cast<float>(std::sin(heading)), static_cast<float>(-std::cos(heading))};

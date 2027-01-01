@@ -219,7 +219,26 @@ endfunction()
 function(openrts_add_icon target)
     if(WIN32)
         target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/resources/openrts.rc")
+        if(MSVC)
+            # resources/openrts.rc carries the manifest as resource 1 itself
+            # (Common Controls 6); a link-generated one would duplicate it
+            # (CVTRES CVT1100).
+            target_link_options(${target} PRIVATE /MANIFEST:NO)
+        endif()
     endif()
+endfunction()
+
+# An import library linked from the build tree: CMake writes paths inside
+# the build directory relative to it in link commands and response files.
+# link.exe reads response files in the system code page, so an absolute
+# path through a non-ASCII folder (a Cyrillic user name) mangles long links
+# (LNK1181). `out` receives the copy's path.
+function(openrts_import_lib_in_build_tree out source)
+    get_filename_component(file_name "${source}" NAME)
+    set(local "${CMAKE_BINARY_DIR}/import_libs/${file_name}")
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/import_libs")
+    configure_file("${source}" "${local}" COPYONLY)
+    set(${out} "${local}" PARENT_SCOPE)
 endfunction()
 
 # The win81 flavor carries its runtime: VC 14.44 and the UCRT go beside every
@@ -366,8 +385,11 @@ endif()
 function(openrts_embed_dllhost target)
     if(WIN32 AND TARGET openrts_dllhost32)
         set(dllhost_rc "${CMAKE_BINARY_DIR}/${target}_dllhost.rc")
+        # Relative to the build tree: rc.exe does not take the Cyrillic (or
+        # otherwise non-ASCII) characters a user profile path may hold.
+        file(RELATIVE_PATH dllhost_rc_path "${CMAKE_BINARY_DIR}" "${OPENRTS_DLLHOST_DIR}")
         file(GENERATE OUTPUT "${dllhost_rc}"
-             CONTENT "101 RCDATA \"${OPENRTS_DLLHOST_DIR}/$<CONFIG>/openrts-dllhost32.exe\"\n")
+             CONTENT "101 RCDATA \"${dllhost_rc_path}/$<CONFIG>/openrts-dllhost32.exe\"\n")
         target_sources(${target} PRIVATE "${dllhost_rc}")
         add_dependencies(${target} openrts_dllhost32)
         # The resource's bytes come from the host built above: a change of the
@@ -411,7 +433,7 @@ add_library(openrts_text STATIC ui/src/text.cpp ui/src/text_editor.cpp ui/src/te
     ui/src/text_dispatch.cpp ui/src/text_dispatch_dsp.cpp ui/src/text_dispatch_queue.cpp ui/src/text_dispatch_auto.cpp
     ui/src/text_dispatch_author.cpp ui/src/text_dispatch_line.cpp ui/src/text_dispatch_graph.cpp ui/src/text_benchmark.cpp
     ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_desk.cpp ui/src/text_timetables.cpp
-    ui/src/text_sky.cpp ui/src/text_look.cpp ui/src/text_import.cpp ui/src/text_cargo.cpp ui/src/text_spawn.cpp ui/src/cargo_text.cpp ui/src/text_train_paths.cpp ui/src/text_catenary.cpp ui/src/text_roads.cpp ui/src/text_platforms.cpp ui/src/text_fences.cpp)
+    ui/src/text_sky.cpp ui/src/text_look.cpp ui/src/text_import.cpp ui/src/text_cargo.cpp ui/src/text_spawn.cpp ui/src/cargo_text.cpp ui/src/text_train_paths.cpp ui/src/text_catenary.cpp ui/src/text_roads.cpp ui/src/text_platforms.cpp ui/src/text_fences.cpp ui/src/text_signal_values.cpp)
 openrts_configure_target(openrts_text)
 target_link_libraries(openrts_text PUBLIC openrts_core)
 add_subdirectory(script)
@@ -440,6 +462,8 @@ add_subdirectory(compat)
 add_subdirectory(net)
 # Train timetables (docs/timetables.md): no interlocking, no simulation, no ImGui.
 add_subdirectory(timetables)
+# The ЕТСНГ cargo classifier (docs/cargo.md): no RTS file, no network, no ImGui.
+add_subdirectory(etsng)
 # The interlocking (docs/native-signalling-implementation.md): no ImGui.
 add_subdirectory(signalling)
 # The route's industries and the cars' destinations (docs/cargo.md): no ImGui, no network.
@@ -569,8 +593,9 @@ if(OPENRTS_BUILD_VIEWER)
         # And the interlocking on its own route (--signalling-route,
         # server/src/signalling_route_host.cpp).
         target_sources(openrts_server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_route_host.cpp"
+                                              "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_compare.cpp"
                                               "${CMAKE_CURRENT_SOURCE_DIR}/server/src/train_sheets.cpp")
-        target_link_libraries(openrts_server PRIVATE openrts_signalling_route)
+        target_link_libraries(openrts_server PRIVATE openrts_signalling_route openrts_etsng)
         target_compile_definitions(openrts_server PRIVATE OPENRTS_SERVER_SIGNALLING=1)
         add_subdirectory(dispatch)
         add_subdirectory(arm)
@@ -610,8 +635,10 @@ endif()
 # packs/stock (the stock rules in Luau, docs/scripting.md), packs/snow (the
 # bodies' snow masks in MATERIALS, docs/pbr-materials.md), packs/rails (the
 # track's PBR materials in MATERIALS), packs/cargo (openRTS's own cargo
-# kinds and their textures, docs/cargo.md) and packs/ek (routes' ЭК
-# corrections in GLOBAL/OPENRTS/EK, docs/brakes-dll-replacement.md)
+# kinds and their textures, docs/cargo.md), packs/ek (routes' ЭК
+# corrections in GLOBAL/OPENRTS/EK, docs/brakes-dll-replacement.md) and
+# packs/signalling (the interlocking's corrections of routes in
+# GLOBAL/OPENRTS/SIGNALLING, docs/native-signalling-implementation.md)
 # packed by openrts-pack into PACKS beside the game, the viewer and the
 # server (the launcher starts build/server/<config>/openrts-server.exe, which
 # runs the trains: without the stock rules a multiple unit's compressor was a
@@ -644,6 +671,17 @@ if(OPENRTS_BUILD_TOOLS AND TARGET openrts_pack)
                     --kind global
             COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/ek" --as GLOBAL/OPENRTS/EK
                     -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-ek.zip" --method deflate --name openrts-ek
+                    --kind global)
+    endforeach()
+    # The consoles' trainer lays out a route itself: beside the АРМ only that one.
+    if(TARGET openrts_arm)
+        list(APPEND openrts_pack_targets openrts_arm)
+    endif()
+    foreach(program ${openrts_pack_targets})
+        list(APPEND openrts_pack_commands
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${program}>/PACKS"
+            COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/signalling" --as GLOBAL/OPENRTS/SIGNALLING
+                    -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-signalling.zip" --method deflate --name openrts-signalling
                     --kind global)
     endforeach()
     if(openrts_pack_commands)

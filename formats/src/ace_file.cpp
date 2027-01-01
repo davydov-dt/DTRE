@@ -1,13 +1,13 @@
 #include <openrts/formats/ace_file.hpp>
 #include <openrts/core/core.hpp>
 
+#include "simis_inflate.hpp"
+
 #include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <optional>
-
-#include <zlib.h>
 
 namespace openrts::formats {
 namespace {
@@ -342,19 +342,10 @@ AceDecodeResult decode_structured_ace_rgba(const std::string_view bytes) {
     std::string_view payload;
     std::size_t header_offset = 0;
     if (probe.representation == AceRepresentation::compressed) {
-        if (!probe.declared_inflated_size || *probe.declared_inflated_size == 0)
-            return {.error = "Compressed ACE has no valid declared inflated size."};
-        inflated.resize(*probe.declared_inflated_size);
-        uLongf inflated_size = static_cast<uLongf>(inflated.size());
-        const auto status = uncompress(
-            reinterpret_cast<Bytef*>(inflated.data()),
-            &inflated_size,
-            reinterpret_cast<const Bytef*>(bytes.data() + 16),
-            static_cast<uLong>(bytes.size() - 16));
-        if (status != Z_OK)
-            return {.error = "zlib failed to inflate ACE body (status " + std::to_string(status) + ")."};
-        if (inflated_size != inflated.size())
-            return {.error = "Inflated ACE body size does not match the SIMIS envelope."};
+        std::string error;
+        auto body = inflate_simis(bytes.substr(16), probe.declared_inflated_size.value_or(0), error);
+        if (!body) return {.error = "zlib failed to inflate ACE body (" + error + ")."};
+        inflated = std::move(*body);
         payload = inflated;
     } else if (probe.representation == AceRepresentation::uncompressed) {
         payload = bytes;

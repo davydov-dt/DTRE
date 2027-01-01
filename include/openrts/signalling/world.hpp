@@ -9,7 +9,8 @@
 // A tick, in this order: the field (occupancy from the trains' extents, the
 // switches' control), progress (signals closed behind trains, sectional
 // release, switches arriving, the timers), the routes that wait, the
-// commands in the order they came, the signals, then the change list. No
+// commands in the order they came, the level crossings, the signals, then
+// the change list. No
 // clock but the tick; the only randomness is the confirmation tokens', from
 // a seed.
 
@@ -18,6 +19,7 @@
 #include <openrts/signalling/infrastructure.hpp>
 #include <openrts/signalling/state.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -43,6 +45,13 @@ struct Settings {
     // asked. The key-staff is not a setting: the stretch's track says
     // whether it is needed (BeyondKind).
     bool beyond_consent = true;
+    // The level crossings (road_crossings.cpp). The notice: from the first flash to a crossing closed, 1 min; and how
+    // long after the last train is off it opens (a short loss of a shunt opens nothing).
+    std::uint32_t crossing_notice = 600;
+    std::uint32_t crossing_release = 80;
+    // A trap switch (Switch::trap) goes back into its dead end by itself so long after it was thrown or the route
+    // over it was released, 1 min (a dispatcher among the testers, 2026-12-29).
+    std::uint32_t trap_return = 600;
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 [[nodiscard]] Settings game_settings();         // «Игровые»
@@ -56,6 +65,9 @@ struct TrainExtent {
     std::int8_t dir = 0;
     bool standing = false;
     std::vector<std::uint32_t> edges; // the head's first
+    // Of each of `edges`: from where to where the train covers it, mm from its a; empty: the whole of every one.
+    // For the level crossings, which stand in the middle of a section.
+    std::vector<std::array<std::int32_t, 2>> covers;
     bool certain = true;              // false: its sections become unknown
     // Along the line (Node::at_mm): the middle of what it covers of its head's edge. Of the trains in one
     // section the one further right has more. For the consoles; the World does not look at it.

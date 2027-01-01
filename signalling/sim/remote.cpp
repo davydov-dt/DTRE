@@ -30,6 +30,7 @@ struct RemoteLink::Impl {
     std::vector<wire::Person> people;
     TrainerState trainer;
     std::vector<LineTrain> trains;
+    diagram::CrossingStates crossings;
     std::optional<DestinationOffer> destinations;
     std::vector<TrainPapers> papers; // not yet taken
     bool seat_pending = false;
@@ -188,7 +189,7 @@ void RemoteLink::pump() {
             if (!trainer_from(text, in, m.trainer).empty()) ++m.counts.broken;
             break;
         case T::trains:
-            if (!trains_from(text, in, m.trains).empty()) ++m.counts.broken;
+            if (!trains_from(text, in, m.trains, &m.crossings).empty()) ++m.counts.broken;
             break;
         case T::destinations: {
             DestinationOffer offer;
@@ -281,6 +282,10 @@ const TrainerState& RemoteLink::trainer() const {
 
 const std::vector<LineTrain>& RemoteLink::trains() const {
     return impl_->trains;
+}
+
+const diagram::CrossingStates& RemoteLink::crossings() const {
+    return impl_->crossings;
 }
 
 void RemoteLink::give_number(const NumberAsk& ask) {

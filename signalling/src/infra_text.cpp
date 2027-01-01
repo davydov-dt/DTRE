@@ -8,6 +8,7 @@
 
 #include <openrts/ui/text.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace openrts::signalling {
@@ -120,7 +121,7 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
     {
         Value v = canon::array();
         for (const double n : {static_cast<double>(search.max_edges), static_cast<double>(search.max_variants), static_cast<double>(search.variant_slack),
-                               static_cast<double>(search.max_visits), static_cast<double>(search.max_crossover_mm)})
+                               static_cast<double>(search.max_visits), static_cast<double>(search.max_crossover_mm), search.open_ends ? 1.0 : 0.0})
             v.items.push_back(canon::number(n));
         canon::put(root, "search", std::move(v));
     }
@@ -219,6 +220,59 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         }
         canon::put(root, "three_yellows", std::move(list));
     }
+    // The signals no block ends at. A program before rules 20 passes the word over.
+    if (!in.through.empty()) {
+        Value list = canon::array();
+        for (const auto id : in.through) list.items.push_back(id_value(id));
+        canon::put(root, "through", std::move(list));
+    }
+    // The tracks trains come to the end of by the database's word alone: the section, the way.
+    if (!in.open_tracks.empty()) {
+        Value list = canon::array();
+        for (const auto& t : in.open_tracks) {
+            Value r = canon::array();
+            r.items = {id_value(t.track), canon::number(t.dir)};
+            list.items.push_back(std::move(r));
+        }
+        canon::put(root, "open_tracks", std::move(list));
+    }
+    // The works' tracks: the section, the works (Section::access). A program before rules 24 passes the word over.
+    if (std::any_of(in.sections.begin(), in.sections.end(), [](const Section& s) { return !s.access.empty(); })) {
+        Value list = canon::array();
+        for (std::size_t s = 0; s < in.sections.size(); ++s) {
+            if (in.sections[s].access.empty()) continue;
+            Value r = canon::array();
+            r.items = {id_value(static_cast<SectionId>(s)), canon::text(in.sections[s].access)};
+            list.items.push_back(std::move(r));
+        }
+        canon::put(root, "access", std::move(list));
+    }
+    // The trap switches: the switch, is its minus the straight way. A program before rules 25 passes the word over.
+    if (std::any_of(in.switches.begin(), in.switches.end(), [](const Switch& w) { return w.trap; })) {
+        Value list = canon::array();
+        for (std::size_t i = 0; i < in.switches.size(); ++i) {
+            if (!in.switches[i].trap) continue;
+            Value r = canon::array();
+            r.items = {id_value(static_cast<SwitchId>(i)), canon::number(in.switches[i].straight_minus ? 1 : 0)};
+            list.items.push_back(std::move(r));
+        }
+        canon::put(root, "traps", std::move(list));
+    }
+    // The level crossings: the name, the station, how far before it a train is told of, then an edge and where along
+    // it, a pair a track. A program before rules 22 passes the word over.
+    if (!in.road_crossings.empty()) {
+        Value list = canon::array();
+        for (const auto& c : in.road_crossings) {
+            Value r = canon::array();
+            r.items = {canon::text(c.name), id_value(c.station), canon::number(c.notice_mm)};
+            for (const auto& p : c.places) {
+                r.items.push_back(edge_value(p.edge));
+                r.items.push_back(canon::number(p.at_mm));
+            }
+            list.items.push_back(std::move(r));
+        }
+        canon::put(root, "road_crossings", std::move(list));
+    }
     return root;
 }
 
@@ -239,6 +293,7 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
         search.variant_slack = static_cast<std::uint32_t>(r.whole());
         search.max_visits = static_cast<std::uint32_t>(r.whole());
         search.max_crossover_mm = r.whole();
+        search.open_ends = v->items.size() > 5 && r.whole() != 0; // since 2026-12-27
         if (!r.ok) return bad("search", 0);
     }
     std::size_t i = 0;
@@ -409,6 +464,66 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
             d.part = r.id<SectionId>(n_sections);
             if (!r.ok || d.signal == SignalId::none || d.part == SectionId::none) return bad("reception with three yellows", i);
             in.three_yellows.push_back(d);
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("through"); list && list->is_array())
+        for (const auto& item : list->items) {
+            const bool ok = item.is_number() && item.number >= 0 && item.number < static_cast<double>(n_signals) && std::floor(item.number) == item.number;
+            if (!ok) return bad("signal no block ends at", i);
+            in.through.push_back(static_cast<SignalId>(static_cast<std::uint32_t>(item.number)));
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("open_tracks"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Row r(item);
+            OpenTrack t;
+            t.track = r.id<SectionId>(n_sections);
+            t.dir = r.whole() < 0 ? std::int8_t{-1} : std::int8_t{+1};
+            if (!r.ok || t.track == SectionId::none) return bad("open track", i);
+            in.open_tracks.push_back(t);
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("access"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Row r(item);
+            const auto id = r.id<SectionId>(n_sections);
+            const auto name = r.text();
+            if (!r.ok || id == SectionId::none || name.empty()) return bad("access track", i);
+            in.sections[ix(id)].access = name;
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("traps"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Row r(item);
+            const auto id = r.id<SwitchId>(n_switches);
+            const bool straight_minus = r.whole() != 0;
+            if (!r.ok || id == SwitchId::none) return bad("trap switch", i);
+            in.switches[ix(id)].trap = true;
+            in.switches[ix(id)].straight_minus = straight_minus;
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("road_crossings"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Row r(item);
+            RoadCrossing c;
+            c.name = r.text();
+            c.station = r.id<StationId>(n_stations);
+            c.notice_mm = static_cast<std::int32_t>(std::clamp<std::int64_t>(r.whole(), 0, 100000000));
+            while (r.ok && r.at < item.items.size()) {
+                RoadCrossing::Place p;
+                p.edge = r.edge(n_edges);
+                const auto at = r.whole();
+                if (p.edge == no_edge || at < 0 || (r.ok && at > in.edges[p.edge].length_mm)) r.ok = false;
+                p.at_mm = static_cast<std::int32_t>(at);
+                c.places.push_back(p);
+            }
+            if (!r.ok) return bad("level crossing", i);
+            in.road_crossings.push_back(std::move(c));
             ++i;
         }
     if (auto error = find_routes(in, search); !error.empty()) return error;

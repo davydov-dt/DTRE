@@ -84,8 +84,9 @@ enum class TrackIssueKind : std::uint8_t {
     road,          // a road's: its crossings, on a track, too steep (road_check.cpp)
     platform,      // a platform's: its edge, a track in its way, a switch, no track (platform_check.cpp)
     fence,         // a fence's: in the trains' way, across a track or a road (fence_check.cpp)
+    signal_values, // the signals' names and the dispatcher's route points (project/signal_units.hpp, the editor's)
 };
-inline constexpr std::size_t track_issue_kind_count = 18;
+inline constexpr std::size_t track_issue_kind_count = 19;
 // Two converted objects' joints apart up to this are the MSTS sections'
 // imprecision (a warning), past it a break (an error).
 inline constexpr double msts_joint_gap = 0.2; // m

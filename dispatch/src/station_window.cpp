@@ -66,6 +66,7 @@ std::vector<LegendItem> usual_legend(const bool variants, const diagram::Layout&
     // would be hatched, which tells nothing; it is said here once.
     if (!layout.bare.empty()) items.push_back({"bare", {"bare"}, tr("no overhead wire")});
     else if (layout.wire == diagram::WireCover::none) items.push_back({"bare", {"bare"}, tr("the whole line: no overhead wire")});
+    if (!layout.level_crossings.empty()) items.push_back({"crossing", {"error"}, tr("level crossing, red: closed, flashing: closing")});
     return items;
 }
 

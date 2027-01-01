@@ -10,6 +10,7 @@
 
 #include <openrts/dispatch/console.hpp>
 #include <openrts/dispatch/line_desk.hpp>
+#include <openrts/etsng/etsng.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 
 #include <imgui.h>
@@ -73,6 +75,17 @@ std::string note_of(const sg::PaperCar& car) {
     if (!car.note.empty() || car.action == 0) return car.note;
     const char* what = car.action == 1 ? tr("to be loaded (a car's note)") : tr("to be unloaded (a car's note)");
     return car.tracks.empty() ? std::string(what) : trf("%s, tracks %s", what, car.tracks.c_str());
+}
+
+// Where it goes: the station with its ЕСР code before it, where the route's author has given one.
+std::string station_of(const sg::PaperCar& car) {
+    return car.station_code.empty() || car.destination.empty() ? car.destination : car.station_code + " " + car.destination;
+}
+
+// Its cargo in full: of one written by its code the server sends the beginning of its name.
+std::string cargo_of(const sg::PaperCar& car) {
+    const auto* cargo = etsng::classifier().find(car.code);
+    return cargo && sg::car_text(cargo->name) == car.cargo ? std::string(cargo->name) : car.cargo;
 }
 
 // Cars counted together: how many, what they carry and weigh, and whether some of that is not known.
@@ -206,17 +219,19 @@ void GraphDesk::draw_consist(const TrainSheet& s) {
     for (const auto& car : consist->cars)
         if (!car.traction) all.add(car);
     std::string summary = trf("Cars %d: loaded %d, empty %d", all.cars, all.loaded, all.empty);
-    if (const int untold = all.cars - all.loaded - all.empty; untold > 0) summary += trf(", not known %d", untold);
+    if (const int untold = sg::cars_load(consist->cars).unknown; untold > 0) summary += trf(", not known %d", untold);
     ui::wrapped_text((summary + trf(". Cargo %s t, with the tare %s t", all.load_text().c_str(), all.gross_text().c_str())).c_str());
 
+    // The code goes with the cargo after the station, as a real sheet has them.
     SheetTable table{.id = "##page_cars", .right = {0, 3, 4}, .freeze = 2};
     table.titles = {tr("No. (a car's column)"),        tr("Car's number (a car's column)"), tr("Kind (a car's column)"),        tr("Cargo's weight, t (a car's column)"), tr("Tare, t (a car's column)"),
-                    field_name(sg::CarField::destination), field_name(sg::CarField::consignee), field_name(sg::CarField::oversize), field_name(sg::CarField::dangerous),      field_name(sg::CarField::note)};
+                    field_name(sg::CarField::destination), tr("Code (a car's column)"),  field_name(sg::CarField::cargo),      field_name(sg::CarField::consignee),      field_name(sg::CarField::oversize),
+                    field_name(sg::CarField::dangerous),   field_name(sg::CarField::note)};
     int number = 0;
     for (const auto& car : consist->cars)
         table.rows.push_back({car.traction ? dash : std::to_string(++number), car.number.empty() && car.traction ? or_dash(car.name) : or_dash(car.number), or_dash(kind_name(car.kind)),
-                              tonnes_or_dash(car.load_kg), tonnes_or_dash(car.tare_kg), or_dash(car.destination), or_dash(car.consignee), or_dash(car.oversize),
-                              !car.danger.empty() ? car.danger : car.dangerous ? std::string(tr("yes (dangerous cargo)")) : dash, note_of(car)});
+                              tonnes_or_dash(car.load_kg), tonnes_or_dash(car.tare_kg), or_dash(station_of(car)), or_dash(car.code), or_dash(cargo_of(car)), or_dash(car.consignee),
+                              or_dash(car.oversize), !car.danger.empty() ? car.danger : car.dangerous ? std::string(tr("yes (dangerous cargo)")) : dash, note_of(car)});
     table.marked = [&](const std::size_t r) { return p.marked.contains(consist->cars[r].id); };
     table.click = [&](const std::size_t r) {
         const auto id = consist->cars[r].id;
@@ -236,15 +251,18 @@ void GraphDesk::draw_consist(const TrainSheet& s) {
     const auto& style = ImGui::GetStyle();
     const float room = ImGui::GetContentRegionAvail().x;
     const float bar = letter * 13.0f + letter * 18.0f + button_width(tr("Write it down")) + style.ItemSpacing.x * 3.0f;
+    // A cargo is chosen from the classifier: while one is typed, those it may be are under it.
+    const float choice = p.field == sg::CarField::cargo && p.text[0] != '\0' ? (ImGui::GetTextLineHeight() + style.CellPadding.y * 2.0f) * 8.0f : 0.0f;
     const float under = (ImGui::GetFrameHeightWithSpacing()) * (room > bar ? 2.0f : room > letter * 32.0f ? 3.0f : 4.0f) + style.ItemSpacing.y +
-                        (client_.papers_refusal.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing() * 2.0f);
+                        (choice > 0.0f ? choice + style.ItemSpacing.y : 0.0f) + (client_.papers_refusal.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing() * 2.0f);
     // As large as its table, where the screen has the room, and as the table grows by what comes and what
     // is written; once the dispatcher has given it a size of his own, that one stays.
     const ImVec2 now = ImGui::GetWindowSize();
     if (fit_consist_ || (std::abs(now.x - fitted_.x) < 1.5f && std::abs(now.y - fitted_.y) < 1.5f)) {
         const ImVec2 whole = sheet_table_size(table);
         const float high = ImGui::GetCursorPosY() + whole.y + under + style.WindowPadding.y + style.ItemSpacing.y;
-        const float down = std::max(letter * 20.0f, work_pos().y + work_size().y - ImGui::GetWindowPos().y - style.ItemSpacing.y);
+        // Past the screen's bottom edge it is moved up: the list of cargoes has its room there too.
+        const float down = std::min(std::max(letter * 20.0f + choice, work_pos().y + work_size().y - ImGui::GetWindowPos().y - style.ItemSpacing.y), work_size().y - style.ItemSpacing.y * 2.0f);
         const float wide = std::max(whole.x + style.WindowPadding.x * 2.0f, letter * 34.0f) + (high > down ? style.ScrollbarSize : 0.0f);
         const float across = std::max(letter * 24.0f, work_size().x - style.ItemSpacing.x * 2.0f); // past the screen's edge it is moved back
         fitted_ = {std::floor(std::min(wide, across)), std::floor(std::min(high, down))};
@@ -283,11 +301,80 @@ void GraphDesk::draw_consist(const TrainSheet& s) {
     const char* write = p.text[0] == '\0' ? tr("Take it off") : tr("Write it down");
     beside(button_width(write));
     ImGui::BeginDisabled(p.marked.empty());
-    if (ImGui::Button((std::string(write) + "##cars").c_str()) || (entered && !p.marked.empty()))
-        ask({.train = p.train, .what = sg::PapersAsk::What::write_cars, .ids = {p.marked.begin(), p.marked.end()}, .field = p.field, .text = p.text.data()});
+    if (ImGui::Button((std::string(write) + "##cars").c_str()) || (entered && !p.marked.empty())) write_cars(p.field, p.text.data());
     ImGui::EndDisabled();
+    if (choice > 0.0f) draw_cargo_choice(choice, may);
     ImGui::EndDisabled();
     draw_refusal();
+}
+
+void GraphDesk::write_cars(const sg::CarField field, std::string text) {
+    sg::PapersAsk what{.train = papers_.train, .what = sg::PapersAsk::What::write_cars, .ids = {papers_.marked.begin(), papers_.marked.end()}, .field = field, .text = std::move(text)};
+    if (const auto* cargo = field == sg::CarField::cargo ? etsng::classifier().typed(what.text) : nullptr) {
+        what.code = cargo->code;
+        what.text = sg::car_text(cargo->name); // what an older server keeps
+    }
+    ask(std::move(what));
+}
+
+// The classifier's cargoes for what is typed, the best first; one clicked is written for the cars marked.
+void GraphDesk::draw_cargo_choice(const float height, const bool may) {
+    auto& p = papers_;
+    const bool other_words = p.found_for != p.text.data();
+    if (other_words) {
+        p.found_for = p.text.data();
+        p.found = etsng::classifier().search(p.found_for);
+    }
+    if (p.found.empty()) {
+        ImGui::TextDisabled("%s", tr("not in the classifier (a cargo)"));
+        return;
+    }
+    constexpr std::size_t most = 100; // rows: more of them is a word too common to look through
+    const float letter = ImGui::GetFontSize();
+    const float room = ImGui::GetContentRegionAvail().x;
+    const float code = ImGui::CalcTextSize("000000").x + 1.0f, group = std::min(letter * 16.0f, room * 0.35f);
+    if (!ImGui::BeginTable("##cargo_choice", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings, {room, height})) return;
+    if (other_words) ImGui::SetScrollY(0.0f); // the best ones are at the top
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn(tr("Code (a car's column)"), ImGuiTableColumnFlags_WidthFixed, code);
+    ImGui::TableSetupColumn(field_name(sg::CarField::cargo), ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(tr("Group (of cargoes)"), ImGuiTableColumnFlags_WidthFixed, group);
+    ImGui::TableHeadersRow();
+    const etsng::Cargo* chosen = nullptr;
+    const auto text = [](const std::string_view words) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(words.data(), words.data() + words.size());
+        ImGui::PopTextWrapPos();
+    };
+    for (std::size_t i = 0; i < p.found.size() && i < most; ++i) {
+        const auto& cargo = *p.found[i];
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        const ImVec2 at = ImGui::GetCursorPos();
+        ImGui::TableSetColumnIndex(1);
+        const float name_width = ImGui::GetContentRegionAvail().x;
+        const auto tall = [](const std::string_view words, const float width) { return ImGui::CalcTextSize(words.data(), words.data() + words.size(), false, width).y; };
+        const float high = std::max({ImGui::GetTextLineHeight(), tall(cargo.name, name_width), tall(cargo.group, group)});
+        ImGui::TableSetColumnIndex(0);
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::Selectable("##cargo", false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, {0.0f, high})) chosen = &cargo;
+        ImGui::PopID();
+        ImGui::SetCursorPos(at);
+        text(cargo.code);
+        ImGui::TableSetColumnIndex(1);
+        text(cargo.name);
+        ImGui::TableSetColumnIndex(2);
+        text(cargo.group);
+    }
+    if (p.found.size() > most) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TextDisabled("%s", trf("and %d more", static_cast<int>(p.found.size() - most)).c_str());
+    }
+    ImGui::EndTable();
+    if (!chosen || !may) return;
+    put(p.text, std::string(chosen->code));
+    if (!p.marked.empty()) write_cars(sg::CarField::cargo, std::string(chosen->code));
 }
 
 void GraphDesk::draw_refusal() {
@@ -303,11 +390,13 @@ void GraphDesk::draw_destinations(const TrainSheet& s, const ImVec2 room) {
     if (!consist) return;
     std::vector<std::string> order; // as they come from the head; those of no destination last
     std::map<std::string, Sum> sums;
+    std::map<std::string, std::string> coded; // a station's code: its name as the first car has it, however the others write it
     Sum all;
     for (const auto& car : consist->cars) {
         if (car.traction) continue;
-        if (!car.destination.empty() && !sums.contains(car.destination)) order.push_back(car.destination);
-        sums[car.destination].add(car);
+        const auto station = car.station_code.empty() ? station_of(car) : coded.try_emplace(car.station_code, station_of(car)).first->second;
+        if (!station.empty() && !sums.contains(station)) order.push_back(station);
+        sums[station].add(car);
         all.add(car);
     }
     if (sums.contains({})) order.emplace_back();
@@ -325,30 +414,60 @@ void GraphDesk::draw_destinations(const TrainSheet& s, const ImVec2 room) {
 void GraphDesk::draw_cargo(const TrainSheet& s, const ImVec2 room) {
     const auto* consist = told_of(s, sg::TrainPapers::Part::cars);
     if (!consist) return;
-    std::vector<std::string> order;
-    std::map<std::string, Sum> sums;
-    Sum all, empty, unnamed;
+    // By the classifier's groups, both as they come from the head; those of several groups and those of no code last.
+    struct Cargo {
+        std::string key, code, name;
+        Sum sum;
+    };
+    struct Group {
+        std::string name;
+        std::vector<Cargo> cargoes;
+        Sum sum;
+    };
+    const std::string other = tr("other (a group of cargoes)"), uncoded = tr("without a code (cargoes)");
+    std::vector<Group> groups;
+    Sum all, empty;
     for (const auto& car : consist->cars) {
         if (car.traction) continue;
         all.add(car);
-        if (!car.cargo.empty()) {
-            if (!sums.contains(car.cargo)) order.push_back(car.cargo);
-            sums[car.cargo].add(car);
-        } else if (car.load_kg == 0) {
+        if (car.cargo.empty() && car.load_kg == 0) {
             empty.add(car);
-        } else {
-            unnamed.add(car);
+            continue;
         }
+        std::string name(etsng::classifier().group_of(car.code).value_or(other));
+        if (name.empty()) name = uncoded;
+        auto group = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.name == name; });
+        if (group == groups.end()) {
+            groups.push_back({.name = name, .cargoes = {}, .sum = {}});
+            group = std::prev(groups.end());
+        }
+        group->sum.add(car);
+        const std::string cargo_name = car.cargo.empty() ? std::string(tr("not given (a cargo)")) : cargo_of(car), key = car.code.empty() ? cargo_name : car.code;
+        auto cargo = std::find_if(group->cargoes.begin(), group->cargoes.end(), [&](const Cargo& c) { return c.key == key; });
+        if (cargo == group->cargoes.end()) {
+            group->cargoes.push_back({.key = key, .code = car.code, .name = cargo_name, .sum = {}});
+            cargo = std::prev(group->cargoes.end());
+        }
+        cargo->sum.add(car);
+        // One code under two names, the game's and the classifier's: by the classifier's.
+        if (const auto* known = cargo->name == cargo_name ? nullptr : etsng::classifier().find(car.code)) cargo->name = known->name;
     }
-    SheetTable table{.id = "##page_cargo", .right = {1, 2, 3}, .total = true};
-    table.titles = {field_name(sg::CarField::cargo), tr("Cars (of a sum)"), tr("Cargo's weight, t (a car's column)"), tr("With the tare, t (of a sum)")};
-    const auto row = [&](const std::string& name, const Sum& sum) {
-        if (sum.cars > 0) table.rows.push_back({name, std::to_string(sum.cars), sum.load_text(), sum.gross_text()});
+    std::stable_sort(groups.begin(), groups.end(), [&](const Group& a, const Group& b) {
+        const auto place = [&](const Group& g) { return g.name == uncoded ? 2 : g.name == other ? 1 : 0; };
+        return place(a) < place(b);
+    });
+    SheetTable table{.id = "##page_cargo", .right = {2, 3, 4}, .total = true};
+    table.titles = {tr("Code (a car's column)"), field_name(sg::CarField::cargo), tr("Cars (of a sum)"), tr("Cargo's weight, t (a car's column)"), tr("With the tare, t (of a sum)")};
+    const auto row = [&](const std::string& code, const std::string& name, const Sum& sum) {
+        table.rows.push_back({code, name, std::to_string(sum.cars), sum.load_text(), sum.gross_text()});
     };
-    for (const auto& name : order) row(name, sums[name]);
-    row(tr("not given (a cargo)"), unnamed);
-    row(tr("empty (cars)"), empty);
-    table.rows.push_back({tr("All (of a sum)"), std::to_string(all.cars), all.load_text(), all.gross_text()});
+    for (const auto& group : groups) {
+        table.heads.push_back(table.rows.size());
+        row({}, group.name, group.sum);
+        for (const auto& cargo : group.cargoes) row(or_dash(cargo.code), cargo.name, cargo.sum);
+    }
+    if (empty.cars > 0) row({}, tr("empty (cars)"), empty);
+    row({}, tr("All (of a sum)"), all);
     draw_sheet_table(table, room);
 }
 
@@ -456,12 +575,14 @@ bool GraphDesk::perform_papers(const std::string& action) {
             for (const auto& l : consist->locos) depot.ids.push_back(l.id);
         ask(std::move(depot));
     } else if (const auto field = std::find(field_words.begin(), field_words.end(), word); field != field_words.end()) {
-        // graph.paper.<destination, consignee, oversize, dangerous, note or cargo>:<words>, for the cars marked
-        ask({.train = facts->id,
-             .what = sg::PapersAsk::What::write_cars,
-             .ids = {papers_.marked.begin(), papers_.marked.end()},
-             .field = static_cast<sg::CarField>(field - field_words.begin()),
-             .text = rest});
+        // graph.paper.<destination, consignee, oversize, dangerous, note or cargo>:<words>, for the cars marked; a cargo's code is its cargo
+        papers_.train = facts->id;
+        write_cars(static_cast<sg::CarField>(field - field_words.begin()), rest);
+    } else if (word == "find") {
+        // graph.paper.find:<words>, a cargo typed
+        papers_.train = facts->id;
+        papers_.field = sg::CarField::cargo;
+        put(papers_.text, rest);
     }
     return true;
 }

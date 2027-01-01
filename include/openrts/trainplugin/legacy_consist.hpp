@@ -350,7 +350,8 @@ struct LegacyWorld {
     // (simulation::without_tolerance) in RTSGetTrackItems too.
     bool limits_without_tolerance = false;
     // openRTS's КЛУБ's next object line: platforms, crossings and limits in
-    // place of the target signal, as Brakes.dll's (KlubScreenInputs::objects_line).
+    // place of the target signal, as Brakes.dll's (KlubScreenInputs::objects_line);
+    // with the map the entered track's, its switches too.
     bool klub_objects = true;
     // Every car's auxiliary libraries' variable stacks in its output
     // (CarOutput::aux_vars): the golden runs (openrts-train-check --record).
@@ -367,6 +368,9 @@ struct LegacyWorld {
     // target for track `number` from the player's train's front, a КЛУБ's
     // map state kept here. Empty: no map (Brakes.dll's way).
     std::function<simulation::EkTarget(std::uint32_t number, simulation::EkState& state)> electronic_map;
+    // Its target while the track's sign is wrong (ElectronicMap::other_way):
+    // `target`, electronic_map's this step, `state` as it left it.
+    std::function<simulation::EkTarget(std::uint32_t number, const simulation::EkState& state, simulation::EkTarget target)> electronic_map_other_way;
     // The player's train's coordinate (simulation/milepost.hpp): each
     // engine's Engine::CurrentMilepost.
     simulation::MilepostState milepost;

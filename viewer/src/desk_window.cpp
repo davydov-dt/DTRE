@@ -390,6 +390,7 @@ bool Desks::draw_axis(DeskBinding& b, const CabControl& c, bool& edited) {
             edited = true;
         }
     }
+    if (c.positions.size() > 1 && ImGui::Checkbox(tr("The handle in the cab is drawn by the axis"), &b.follow_axis)) edited = true;
     return ImGui::Button(tr("The travel again"));
 }
 

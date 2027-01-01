@@ -4,6 +4,8 @@
 # interlocking's infrastructure built under the diagrams' names. Apart from
 # openrts_signalling, which links neither the simulation nor the diagrams.
 add_library(openrts_signalling_route STATIC
+    crossing_watch.cpp
+    route_crossings.cpp
     route_line.cpp
     route_profile.cpp
     route_wire.cpp)

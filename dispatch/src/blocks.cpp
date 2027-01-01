@@ -1480,6 +1480,15 @@ void legend_symbol(ImDrawList* list, const LegendItem& item, const ImRect& box, 
     } else if (k == "bare") { // a track with no overhead wire: the diagram's strokes beside its line
         for (float x = x0 + 4; x < x1; x += 7) list->AddLine({x + 1.9f, cy + lw / 2 + 2.4f}, {x - 1.9f, cy + lw / 2 + 7.8f}, col, 1.6f);
         list->AddLine({x0, cy}, {x1, cy}, track, lw);
+    } else if (k == "crossing") { // a level crossing closed: the diagram's road across the track
+        const float mid = (x0 + x1) / 2;
+        list->AddLine({x0, cy}, {x1, cy}, track, lw);
+        for (const float side : {-1.0f, 1.0f}) {
+            const float deck = cy + side * (lw / 2 + 1.5f);
+            for (const float s : {-3.0f, 3.0f}) list->AddLine({mid + s, deck}, {mid + s, deck + side * 4.0f}, track, 1.2f);
+            list->AddLine({mid - 4.5f, deck}, {mid + 4.5f, deck}, diagram::colour("ok"), 1.4f);
+            for (const float s : {-5.0f, 0.0f, 5.0f}) list->AddLine({mid + s - 1.6f, deck + side * 6.0f}, {mid + s + 1.6f, deck + side * 6.0f}, col, 1.6f);
+        }
     } else if (k == "diamond") { // a switch shared by two areas of control
         const ImVec2 c{(x0 + x1) / 2, cy};
         list->AddQuadFilled({c.x, c.y - 7}, {c.x + 7, c.y}, {c.x, c.y + 7}, {c.x - 7, c.y}, col);
@@ -1638,7 +1647,10 @@ void stretch_cells(StretchCells& cells, const float x, const float y, const bool
     const char* consent = tr("Give consent");
     const float width = label_w + control_w + word_w + b1 + 6 + columns.b2;
     const float x0 = right ? x - width : x;
-    list->AddText({x0, y}, ImGui::GetColorU32(ImGuiCol_TextDisabled), cells.title.c_str());
+    // A title longer than the row of buttons ends where they do at the right edge (found 2026-12-29: «Перегон
+    // Ильичёвская ГРЭС — Ильичёвск-I (автоблокировка по каждому пути)» was cut off by it).
+    const float title_x = right ? std::min(x0, x - ImGui::CalcTextSize(cells.title.c_str()).x) : x0;
+    list->AddText({title_x, y}, ImGui::GetColorU32(ImGuiCol_TextDisabled), cells.title.c_str());
     float yy = y + ImGui::GetTextLineHeight() + 5.0f;
     const bool phase = context.still || std::fmod(context.time, 1.0) < 0.6;
     // A button is known by its stretch and its place, never by where its cell

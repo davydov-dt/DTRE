@@ -2,6 +2,7 @@
 
 #include <openrts/renderer/depth.hpp>
 
+#include <openrts/renderer/webgpu_context.hpp>
 #include <webgpu/wgpu.h> // wgpuDevicePoll
 
 #include <algorithm>
@@ -40,7 +41,7 @@ EditorPick::~EditorPick() {
     fail_waiting();
     // Those in flight: waited for, their buffers let go.
     for (int i = 0; i < 100 && std::any_of(flying_.begin(), flying_.end(), [](const auto& j) { return j->state == Job::State::mapping; }); ++i)
-        wgpuDevicePoll(device_, true, nullptr);
+        renderer::finish_reads(device_);
     flying_.clear();
 }
 
@@ -157,7 +158,7 @@ void EditorPick::submitted() {
 }
 
 void EditorPick::poll() {
-    if (flying_.empty()) return;
+    if (flying_.empty() || renderer::device_lost()) return;
     wgpuDevicePoll(device_, false, nullptr);
     for (auto it = flying_.begin(); it != flying_.end();) {
         auto& job = **it;
@@ -168,7 +169,7 @@ void EditorPick::poll() {
         PickAnswer answer;
         if (job.state == Job::State::mapped) {
             answer.done = true;
-            const auto* bytes = static_cast<const std::uint8_t*>(wgpuBufferGetConstMappedRange(job.readback, 0, static_cast<std::size_t>(job.row) * job.height));
+            const auto* bytes = static_cast<const std::uint8_t*>(renderer::mapped_bytes(job.readback, 0, static_cast<std::size_t>(job.row) * job.height));
             if (bytes) {
                 // Each object at its nearest pixel to the centre.
                 const float cx = (static_cast<float>(job.width) - 1.0f) * 0.5f, cy = (static_cast<float>(job.height) - 1.0f) * 0.5f;

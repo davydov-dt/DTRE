@@ -88,7 +88,7 @@ struct Release {
     std::optional<Point> at; // the timer's place in grid units; none: the section's middle
 };
 
-enum class PickKind : std::uint8_t { signal, switch_, section, train, variant };
+enum class PickKind : std::uint8_t { signal, switch_, section, train, variant, crossing }; // crossing: `key` is LevelCrossing::id
 
 struct Pick {
     PickKind kind = PickKind::signal;
@@ -135,6 +135,7 @@ struct LiveState {
     std::set<std::string, std::less<>> candidate_tracks; // sections of possible route ends
     std::vector<Point> foul_joints;                      // out-of-gauge joints: red
     std::vector<VariantDot> variants;
+    CrossingStates crossings; // the level crossings closing and closed
 
     // Sets the switches of a route (as the interlocking reports them).
     void set_route(const RouteDef& route);
@@ -202,6 +203,9 @@ struct Geometry {
     std::map<std::string, ImRect, std::less<>> variant_dots;  // the dots alone
     std::map<std::string, std::array<ImVec2, 2>, std::less<>> variant_leaders; // from the track to a dot that needs it
     std::vector<ImRect> names; // the other names on the diagram and the signals, as drawn: what the buttons keep off
+    std::vector<ImRect> crossing_names; // of them, the level crossings' words
+    std::vector<ImRect> crossing_roads; // the level crossings' roads: a box a piece, between two tracks or at an end
+    std::map<std::string, std::vector<ImRect>, std::less<>> crossing_boxes; // by LevelCrossing::id: its road's and its word's
     [[nodiscard]] ImVec2 to_screen(Point p) const noexcept {
         return {origin.x + static_cast<float>(p.x) * unit, origin.y - static_cast<float>(p.y) * unit_y};
     }

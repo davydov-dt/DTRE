@@ -205,7 +205,11 @@ types:
   branch. In a network game or a scenario only hand switches (the shapes
   marked `ManualJunctionShape` in `tsection.dat`, the `…Mnl` ones: 105 of
   Kuban's 555 junctions, 242 of Pavlovsk's 1 061), in a scenario only
-  those no train's path holds; in a free run any switch. In a network
+  those no train's path holds; in a free run any switch. Beside them, since
+  2026-12-29, every switch of a works past a station's edge that no
+  dispatcher's console has (`native-signalling-implementation.md`, "A works
+  with no signals of its own is no station"; 41 on the installed maps): an
+  ordinary one there would have nobody to throw it. In a network
   game the throw goes to the server as `0x4642`, as `rts1.exe` sends it,
   and the server refuses a locked or held one. A player in a network game
   throws no other junction (no Track control there), as in RTS: a player's

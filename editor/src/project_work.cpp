@@ -447,6 +447,10 @@ void ProjectWork::convert(const std::string& route, const fs::path& folder, cons
         converted_->track_signal_heads = report.track_signal_heads;
         converted_->track_signal_heads_kept = report.track_signal_heads_kept;
         converted_->track_signal_links_not_ahead = report.track_signal_links_not_ahead;
+        converted_->track_units = report.track_units;
+        converted_->track_units_matched = report.track_units_matched;
+        converted_->track_units_named = report.track_units_named;
+        converted_->track_units_named_matched = report.track_units_named_matched;
         converted_->track_speed_posts = report.track_speed_posts;
         converted_->track_speed_post_items = report.track_speed_post_items;
         converted_->track_speed_post_items_kept = report.track_speed_post_items_kept;
@@ -511,6 +515,9 @@ void ProjectWork::update() {
                 if (converted->track_signals > 0)
                     say(trf("converted: %zu signals on the track scene's objects (%zu heads there, %zu kept as the TDB has them)",
                             converted->track_signals, converted->track_signal_heads, converted->track_signal_heads_kept));
+                if (converted->track_units > 0)
+                    say(trf("converted: the signals' names and flags from the .rtsdb: %zu of %zu, names %zu of %zu", converted->track_units_matched,
+                            converted->track_units, converted->track_units_named_matched, converted->track_units_named));
                 if (converted->track_speed_posts > 0)
                     say(trf("converted: %zu speed posts on the track scene's objects (%zu items there, %zu kept as the TDB has them)",
                             converted->track_speed_posts, converted->track_speed_post_items, converted->track_speed_post_items_kept));

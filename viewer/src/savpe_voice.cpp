@@ -56,6 +56,7 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     all_stops_.clear();
     all_along_.clear();
     arrival_.clear();
+    passes_.clear();
     departure_.clear();
     line_ = -1;
     odd_direction_ = 0;
@@ -225,7 +226,10 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
                 continue;
             }
             const auto& t = timetable->stops[static_cast<std::size_t>(matched[i])];
-            if (!t.stops) continue;
+            if (!t.stops) {
+                if (t.passing >= 0.0) passes_.push_back({.before = kept.size(), .stop = i, .passing = t.passing});
+                continue;
+            }
             kept.push_back(stops[i]);
             kept_along.push_back(along[i]);
             arrival_.push_back(t.arrival);
@@ -345,15 +349,41 @@ void SavpeVoice::make(const Setup& setup, const simulation::TrackNetwork& networ
     device_.set_left_out(std::move(left_out));
     device_.set_express(express);
     // "Двери закрываются" before the next stop: how many of the leavings
-    // can (the last stop's are never turned, a whole recording is as it is).
+    // can (a whole recording is as it is).
     if (timetable && timetable->doors_first && !silent()) {
         device_.set_doors_first(true);
         std::size_t turned = 0, said = 0;
-        for (std::size_t i = 1; i + 1 < device_.stops().size(); ++i) {
+        for (std::size_t i = 1; i < device_.stops().size(); ++i) {
             turned += device_.doors_can_lead(i) ? 1 : 0;
             said += device_.departure_files(i).empty() ? 0 : 1;
         }
         log += "\n" + ui::trf("САВПЭ: train %u: «двери закрываются» before the next stop: %zu of %zu leavings", timetable->number, turned, said);
+    }
+    // Arriving, the stop's name alone (the last stop's are its own; a whole
+    // recording is as it is).
+    if (timetable && timetable->arrival_alone && !silent()) {
+        device_.set_arrival_alone(true);
+        std::size_t alone = 0, said = 0;
+        for (std::size_t i = 1; i + 1 < device_.stops().size(); ++i) {
+            alone += device_.arrival_of_parts(i) ? 1 : 0;
+            said += device_.arrival_files(i).empty() ? 0 : 1;
+        }
+        log += "\n" + ui::trf("САВПЭ: train %u: arriving, the next stop is not announced: %zu of %zu arrivals", timetable->number, alone, said);
+    }
+    if (timetable && !timetable->terminus_ahead && !silent()) {
+        device_.set_terminus_ahead(false);
+        log += "\n" + ui::trf("САВПЭ: train %u: the last stop is announced at its platform and after the stop, not ahead", timetable->number);
+    }
+    // The last stop's phrases that are not there: it is announced without them.
+    if (!silent() && !device_.stops().empty() && !device_.stops().back().voice.empty()) {
+        std::string what;
+        if (phrases.before_terminus.empty() && (!timetable || timetable->terminus_ahead))
+            what = ui::trf("the file перед конечной.wav (or before_terminus.wav, перед кінцевою.wav) in %s", own_folder.c_str());
+        if (phrases.terminus.empty())
+            what += (what.empty() ? "" : "; ") + ui::trf("the file конечная.wav (or terminus.wav, кінцева.wav) in %s", own_folder.c_str());
+        if (phrases.belongings.empty())
+            what += (what.empty() ? "" : "; ") + ui::trf("the file вещи.wav (or belongings.wav, речі.wav) in %s", own_folder.c_str());
+        if (!what.empty()) log += "\n" + ui::trf("САВПЭ: the last stop is announced without what is missing: %s", what.c_str());
     }
     device_.set_keyed(keyed_);
     device_.set_power(powered);
@@ -367,7 +397,11 @@ std::vector<simulation::SavpeVoiceChoice> SavpeVoice::voice_choices(const core::
     auto out = simulation::savpe_voice_choices(all_stops_, simulation::savpe_voice_lines(script), folder_, vfs, route_folder_);
     // An informer's script is known with its timetable only: nothing told of its phrases.
     if (silent())
-        for (auto& choice : out) std::fill(choice.fixed.begin(), choice.fixed.end(), std::uint8_t{0});
+        for (auto& choice : out) {
+            std::fill(choice.fixed.begin(), choice.fixed.end(), std::uint8_t{0});
+            std::fill(choice.joined.begin(), choice.joined.end(), std::uint8_t{0});
+            choice.foretells = true;
+        }
     return out;
 }
 
@@ -462,7 +496,8 @@ void SavpeVoice::set_power(const bool on) {
         announcer_.clear();
         std::cout << ui::tr("САВПЭ: switched off (its «Сеть» in the cab): it says nothing") << '\n';
     } else if (keyed_) {
-        std::cout << ui::tr("САВПЭ: switched on; it waits for ПУСК: the first ПУСК the welcome, ТЕСТ the pause off, the next stop 15 s before the departure")
+        std::cout << ui::tr("САВПЭ: switched on; it waits for ПУСК: the first ПУСК the welcome and the way to the next stop, ТЕСТ the pause off, "
+                            "the next stop 15 s before the departure")
                   << '\n';
     } else {
         std::cout << ui::tr("САВПЭ: switched on") << '\n';

@@ -107,6 +107,9 @@ constexpr Names<12> phase_names{"requested", "waiting", "locked_preliminary", "l
                                 "closed_by_train", "releasing", "cancelling", "ended", "refused", "beyond"};
 constexpr Names<5> role_names{"dsp", "dnc", "admin", "automation", "server"};
 
+constexpr Names<3> road_names{"open", "closing", "closed"};
+
+constexpr const Names<3>& names_of(RoadState) { return road_names; }
 constexpr const Names<3>& names_of(Occupancy) { return occupancy_names; }
 constexpr const Names<4>& names_of(Position) { return position_names; }
 constexpr const Names<15>& names_of(Aspect) { return aspect_names; }
@@ -211,6 +214,10 @@ Value enc(Ctx& c, RouteId id) {
 Value enc(Ctx& c, StationId id) {
     return canon::text(known(id, c.in.stations) ? c.in.at(id).name : std::string());
 }
+// A level crossing has no key of its own: its number on the line, as the diagrams have it.
+Value enc(Ctx&, RoadId id) {
+    return canon::number(id == RoadId::none ? -1.0 : static_cast<double>(ix(id)));
+}
 Value enc(Ctx&, RouteInstanceId id) {
     return canon::number(static_cast<double>(id));
 }
@@ -231,6 +238,7 @@ Value enc(Ctx& c, const ObjectRef& r) {
         return canon::text(r.id < c.in.stretches.size() ? "stretch:" + stretch_key(c.in, static_cast<StretchId>(r.id), r.track) : std::string());
     case ObjectRef::train: return canon::text("train:" + std::to_string(r.id));
     case ObjectRef::instance: return canon::text("instance:" + std::to_string(r.id));
+    case ObjectRef::road: return canon::text(r.id < c.in.road_crossings.size() ? "road:" + std::to_string(r.id) : std::string());
     default: return canon::text({});
     }
 }
@@ -299,6 +307,10 @@ void dec(Ctx& c, const Value& v, RouteId& out) {
 void dec(Ctx& c, const Value& v, StationId& out) {
     dec_key(c, v, out, [&](const std::string& k) { return c.in.station(k); });
 }
+void dec(Ctx& c, const Value& v, RoadId& out) {
+    const double n = v.is_number() ? v.number : -1.0;
+    out = n >= 0.0 && n < static_cast<double>(c.in.road_crossings.size()) ? static_cast<RoadId>(static_cast<std::uint32_t>(n)) : RoadId::none;
+}
 void dec(Ctx&, const Value& v, RouteInstanceId& out) {
     out = static_cast<RouteInstanceId>(v.is_number() ? whole<std::underlying_type_t<RouteInstanceId>>(v.number) : 0);
 }
@@ -307,6 +319,11 @@ void dec(Ctx&, const Value& v, TrainId& out) {
 }
 void dec(Ctx&, const Value& v, ReasonCode& out) {
     out = static_cast<ReasonCode>(v.is_number() ? whole<std::underlying_type_t<ReasonCode>>(v.number) : 0);
+}
+RoadId road_of(const std::string& key, const Infrastructure& in) {
+    const bool number = !key.empty() && key.size() < 9 && std::all_of(key.begin(), key.end(), [](const char ch) { return ch >= '0' && ch <= '9'; });
+    const auto n = number ? std::strtoul(key.c_str(), nullptr, 10) : in.road_crossings.size();
+    return n < in.road_crossings.size() ? static_cast<RoadId>(n) : RoadId::none;
 }
 void dec(Ctx& c, const Value& v, ObjectRef& out) {
     out = {};
@@ -340,6 +357,10 @@ void dec(Ctx& c, const Value& v, ObjectRef& out) {
         std::uint8_t track = 0;
         if (stretch_from(c, key, id, track)) out = ref(id, track);
         return;
+    } else if (kind == "road") {
+        const auto id = road_of(key, c.in);
+        found = id != RoadId::none;
+        if (found) out = ref(id);
     } else if (kind == "train" || kind == "instance") {
         out.kind = kind == "train" ? ObjectRef::train : ObjectRef::instance;
         out.id = std::strtoull(key.c_str(), nullptr, 10);
@@ -401,6 +422,7 @@ template <class Ar> void fields(Ar& ar, SwitchState& s) {
     ar("blocked", s.blocked);
     ar("local", s.local);
     ar("run_through", s.run_through);
+    ar("return_at", s.return_at);
 }
 template <class Ar> void fields(Ar& ar, SignalState& s) {
     ar("rev", s.rev);
@@ -413,6 +435,13 @@ template <class Ar> void fields(Ar& ar, StretchTrackState& s) {
     ar("dir", s.dir, std::int8_t{+1});
     ar("asked", s.asked);
     ar("changing_until", s.changing_until);
+}
+template <class Ar> void fields(Ar& ar, RoadCrossingState& s) {
+    ar("rev", s.rev);
+    ar("state", s.state);
+    ar("held", s.held);
+    ar("closed_at", s.closed_at);
+    ar("opens_at", s.opens_at);
 }
 template <class Ar> void fields(Ar& ar, StationState& s) {
     ar("rev", s.rev);
@@ -471,6 +500,9 @@ template <class Ar> void fields(Ar& ar, Settings& s) {
     ar("direction_change", s.direction_change, d.direction_change);
     ar("confirm", s.confirm, d.confirm);
     ar("beyond_consent", s.beyond_consent, d.beyond_consent);
+    ar("crossing_notice", s.crossing_notice, d.crossing_notice);
+    ar("crossing_release", s.crossing_release, d.crossing_release);
+    ar("trap_return", s.trap_return, d.trap_return);
 }
 
 template <class T> Value enc(Ctx& c, const std::vector<T>& list) {
@@ -581,6 +613,7 @@ Value state_value(const State& state, const Infrastructure& in) {
     } else {
         put_changed(c, v, "stations", state.stations, [&](std::size_t i) -> const std::string& { return in.stations[i].name; });
     }
+    put_changed(c, v, "road_crossings", state.road_crossings, [](std::size_t i) { return std::to_string(i); });
     if (!state.routes.empty()) canon::put(v, "routes", enc(c, state.routes));
     if (!state.trains.empty()) canon::put(v, "trains", enc(c, state.trains));
     if (!state.responsible.empty()) {
@@ -607,6 +640,7 @@ std::string state_from(const Value& v, const Infrastructure& in, State& state) {
     st.stations.resize(in.stations.size());
     st.stretches.resize(in.stretches.size());
     for (std::size_t i = 0; i < in.stretches.size(); ++i) st.stretches[i].resize(in.stretches[i].tracks.size());
+    st.road_crossings.resize(in.road_crossings.size());
     if (!canon::read_hex(v.find("epoch"), st.epoch)) return trf("the state has no epoch (%s)", v.where().c_str());
     st.tick = static_cast<Tick>(canon::integer(v.find("tick")));
     st.professional = canon::flag(v.find("professional"));
@@ -614,6 +648,7 @@ std::string state_from(const Value& v, const Infrastructure& in, State& state) {
     read_changed(c, v, "switches", st.switches, [&](const std::string& k) { return ix(in.sw(k)); });
     read_changed(c, v, "signals", st.signals, [&](const std::string& k) { return ix(in.signal(k)); });
     read_changed(c, v, "stations", st.stations, [&](const std::string& k) { return ix(in.station(k)); });
+    read_changed(c, v, "road_crossings", st.road_crossings, [&](const std::string& k) { return ix(road_of(k, in)); });
     if (!canon::flag(v.find("dnc_present"), true))
         for (auto& s : st.stations) s.dnc = false;
     if (const Value* m = v.find("stretches"); m && m->is_object())
@@ -763,6 +798,11 @@ Value command_value(const Command& command, const Infrastructure& in) {
             canon::put(v, "instance", enc(c, b.instance));
             canon::put(v, "on", canon::boolean(b.on));
         }
+        void operator()(const CloseCrossing& b) const {
+            canon::put(v, "cmd", canon::text("crossing"));
+            canon::put(v, "road", enc(c, b.road));
+            canon::put(v, "closed", canon::boolean(b.closed));
+        }
     };
     canon::put(v, "as", enc(c, command.actor.role));
     if (command.actor.user != 0) canon::put(v, "user", canon::number(command.actor.user));
@@ -881,6 +921,11 @@ std::string command_from(const Value& v, const Infrastructure& in, Command& comm
         ConsentBeyond b;
         get("instance", b.instance);
         b.on = canon::flag(v.find("on"), true);
+        command.body = b;
+    } else if (cmd == "crossing") {
+        CloseCrossing b;
+        get("road", b.road);
+        b.closed = canon::flag(v.find("closed"), true);
         command.body = b;
     } else {
         return trf("an unknown command «%s» (%s)", cmd.c_str(), v.where().c_str());
@@ -1115,6 +1160,7 @@ Value changes_value(Ctx& c, const Changes& ch) {
     put_pairs(c, v, "switches", ch.switches, [&](SwitchId id) -> const std::string& { return in.at(id).key; });
     put_pairs(c, v, "signals", ch.signals, [&](SignalId id) -> const std::string& { return in.at(id).key; });
     put_pairs(c, v, "stations", ch.stations, [&](StationId id) -> const std::string& { return in.at(id).name; });
+    put_pairs(c, v, "road_crossings", ch.road_crossings, [](RoadId id) { return std::to_string(ix(id)); });
     if (!ch.stretches.empty()) {
         Value m = canon::object();
         for (const auto& [id, state] : ch.stretches) canon::put(m, stretch_key(in, id.first, id.second), enc(c, state));
@@ -1147,6 +1193,7 @@ void changes_from(Ctx& c, const Value& v, Changes& ch) {
     read_pairs(c, v, "switches", ch.switches, [&](const std::string& k) { return in.sw(k); });
     read_pairs(c, v, "signals", ch.signals, [&](const std::string& k) { return in.signal(k); });
     read_pairs(c, v, "stations", ch.stations, [&](const std::string& k) { return in.station(k); });
+    read_pairs(c, v, "road_crossings", ch.road_crossings, [&](const std::string& k) { return road_of(k, in); });
     if (const Value* m = v.find("stretches"); m && m->is_object())
         for (const auto& [key, value] : m->members) {
             StretchId id = StretchId::none;

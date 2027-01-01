@@ -89,6 +89,7 @@ Any of them with an `id` (a number or a string): the answer has the same.
 | `{"type":"set","control":"independent_brake","at":2.35}` | the same by number; between two for a `smooth` one |
 | `{"type":"press","control":"horn"}` | a button down, held till `release` or till the program goes |
 | `{"type":"release","control":"horn"}` | let go |
+| `{"type":"draw","control":"train_brake","at":2.4}` | the handle drawn there, between two positions too: the picture only |
 | `{"type":"rate","hz":50}` | changes at most so often, 1 .. 100 |
 | `{"type":"state"}` | everything once more |
 
@@ -123,6 +124,38 @@ While the player holds the control with the mouse, a command waits. A control
 put between two positions stays there while the program is connected. While
 the game is paused, `set` waits for it to go on.
 
+### The handle as it is drawn
+
+`draw` says where the real handle stands, so that the one in the cab moves
+together with it. `at`: its place in positions from 0, 2.4 for a little past
+the third. The locomotive's DLL and the network get nothing of it: the
+position is what `set` gives. A program with a real handle sends both:
+
+```json
+{"type":"set","control":"train_brake","position":"III"}
+{"type":"draw","control":"train_brake","at":2.4}
+```
+
+- `draw` as often as the handle moves, `set` when it comes to another
+  position, `set` first. The handle is drawn in the frame `draw` comes in,
+  without smoothing. `draw` without an `id` is not answered; an error is.
+- The handle is drawn at `at` while the control is where the program's last
+  `set` sent it, or on its way there, and `at` is less than a position from
+  that place. Without a `set` of the program's own (the control is worked by
+  something else): while `at` is less than a position from where the control
+  stands.
+- Otherwise it is drawn where the cab has it: the cab refused, the player
+  holds the control or has moved it, or it was sent and has not moved for
+  half a second. A `set` the cab lets through brings the picture back.
+- `"at":null`: drawn where the cab has it again. So it is when the program
+  goes and when the player goes to another cab.
+- Of two programs the last to speak of the handle draws it. An axis with
+  "The handle in the cab is drawn by the axis" that works the control goes
+  before both.
+
+`state` tells where the control is in the cab, not where it is drawn. A game
+older than `draw` answers `unknown_type`.
+
 There is nothing else in it: no files, no chat, no server, no other trains.
 
 ## The example
@@ -133,11 +166,13 @@ There is nothing else in it: no files, no chat, no server, no other trains.
 python cab_client.py list
 python cab_client.py watch brake_pipe main_reservoir
 python cab_client.py set train_brake V
+python cab_client.py draw train_brake 5.3
 ```
 
 It is also a module: `Cab().states()` gives the changes, `set`, `press` and
-`release` wait for the answer. The top of the file shows how to pass a
-pressure on to a board over a serial port.
+`release` wait for the answer, `draw` does not. The top of the file shows how
+to pass a pressure on to a board over a serial port and how to follow a real
+handle.
 
 ## Not there yet
 

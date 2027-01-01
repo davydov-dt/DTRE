@@ -30,7 +30,21 @@ enum CargoLoading : std::uint32_t {
     cargo_energy = 0x40,
     cargo_dump = 0x80,
     cargo_fridge = 0x100,
+    // openRTS's own (docs/cargo.md, "Tank cars by what they are for"): a tank
+    // car for one sort of cargo has its bit in place of LIQUID and GAS, a
+    // kind the bits of the tanks it may go into beside its LIQUID or GAS. So
+    // a kind and a car that share a bit still go together, a tank nobody
+    // said anything of (LIQUID, GAS) takes every one of them, as in RTS.
+    cargo_tank_oil = 0x200,
+    cargo_tank_chemical = 0x400,
+    cargo_tank_food = 0x800,
+    cargo_tank_water = 0x1000,
+    cargo_tank_gas = 0x2000,
 };
+inline constexpr std::uint32_t cargo_tank_for = cargo_tank_oil | cargo_tank_chemical | cargo_tank_food | cargo_tank_water | cargo_tank_gas;
+// What goes into a tank car, and what is poured into a car at all.
+inline constexpr std::uint32_t cargo_tank = cargo_liquid | cargo_gas | cargo_tank_for;
+inline constexpr std::uint32_t cargo_poured = cargo_pile | cargo_tank;
 
 // One loading type by its name (PILE, CONTAINER ...), any case; 0 unknown.
 [[nodiscard]] std::uint32_t cargo_loading_bit(std::string_view name);
@@ -46,6 +60,7 @@ struct CargoKind {
     float pile = 1.0f;        // pile shape factor (RTS 0x50D1F0)
     std::uint32_t loading{};  // how it is carried (CargoLoading bits)
     std::string texture;      // the texture's stem: RTSCargo_coal, oRTSCargo_ash
+    std::string texture_instead; // the stem drawn while there is no file of `texture`; mostly empty
     bool own = false;         // openRTS's, not RTS's
 };
 
@@ -134,18 +149,36 @@ struct WagonCargoDescription {
     [[nodiscard]] bool matches(std::string_view file_name) const;
 };
 
+// openRTS's own: what tank cars are for, by their files (openRTSCargo.dat's
+// TankType). RTS's WagonTypes call every tank car LIQUID and GAS.
+struct TankType {
+    std::vector<std::string> patterns, filenames; // as a WagonType's, lower case
+    std::uint32_t loading{};                      // cargo_tank_… bits
+    [[nodiscard]] bool matches(std::string_view file_name) const;
+};
+
 struct CargoDescriptions {
     std::vector<WagonCargoDescription> wagons;
+    std::vector<TankType> tanks;
     std::string error;
 
-    // The first WagonType a car file matches (as RTS walks its list).
+    // The first WagonType a car file matches (as RTS walks its list); a tank
+    // car's with what the first TankType it matches says of it.
     [[nodiscard]] const WagonCargoDescription* find(std::string_view file_name) const;
+    // Takes the TankTypes of an openRTSCargo.dat: after the WagonTypes are read.
+    void add_tanks(std::string_view bytes);
+
+private:
+    // The WagonTypes for the tank types: [wagon * tanks.size() + tank]; none
+    // for a WagonType that is no tank car's.
+    std::vector<std::optional<WagonCargoDescription>> tank_wagons_;
 };
 
 // Appends the WagonType blocks of an RTSCargo.dat (only those: RTS 0x4D77E4
 // reads no CargoTypes).
 void parse_cargo_descriptions(std::string_view bytes, CargoDescriptions& into);
-// RTSCargo.dat, then RTSCargoCustom.dat, from TRAINS/TRAINSET/DEFAULT.
+// RTSCargo.dat, then RTSCargoCustom.dat, and openRTSCargo.dat's TankTypes,
+// from TRAINS/TRAINSET/DEFAULT.
 [[nodiscard]] CargoDescriptions load_cargo_descriptions(const core::Vfs& vfs);
 // A .wag's own WagonCargoDescription block (none in the build's cars).
 [[nodiscard]] std::optional<WagonCargoDescription> parse_wagon_cargo_description(std::string_view wag_bytes);

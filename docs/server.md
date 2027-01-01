@@ -61,6 +61,7 @@ openrts-server --route Kuban_RTS --root D:\Games\MDDRTS --port 800 --season summ
 | `--signalling-line <file>` | a line for the dispatchers' consoles (2026-12-18): a trainer's line of station diagrams with its own trains, kept for the АРМ's that log in as dispatchers (`openrts-arm --connect`); `arm-demo/sim-line.json5` beside `openrts-arm` is one. See "The consoles' line" |
 | `--signalling-no-trainer` | the line's faults, trains and time are the server's alone (by default every console may use them) |
 | `--signalling-route` | the native interlocking on the route itself (2026-12-18, experimental, off by default): its stations' routes, switches and signals kept by the server over the game's trains ("The interlocking on the route" below; console: `signalling`) |
+| `--signalling-compare` | with `--signalling-route`: the route's own signals compared with the interlocking's, the differences in a journal (2026-12-28, off by default; "The two signallings compared" below; console: `signalling compare`) |
 | `--command "<line>"` | a console line run at the start (repeatable) |
 | `--run <s>` | stop after so many seconds (tests); runs at the console |
 | `--no-window` | run at the console, without the window (`--route` needed) |
@@ -1150,7 +1151,11 @@ draw it.
   so every one is used and the modes are the file's.
 - A route (`route`, the console's `0x4619`) opens its manual signals facing
   the train, but not those whose aspect the dispatcher picked; its end or
-  cancellation closes the ones still open.
+  cancellation closes the ones still open. With the interlocking on the
+  route (`--signalling-route`) a route's signal so held stays as picked in
+  the game while the interlocking and the АРМ show it open; the journal
+  says so with the command that releases it (`signal <item> close`), and
+  once released it opens.
 - **A repeater follows its signal (2026-12-25).** A manual unit with no
   train or shunting head (a repeater, a distance signal) is run on with
   `enabled` 0 whenever the signal ahead of it changes or a junction is
@@ -1749,7 +1754,7 @@ the server changes. It cannot be given together with `--signalling-line`
   the main one), `cancel <station> <signal>`, `switch <station>
   <number> plus|minus`, `seats`, `free <name>`, `auto <station>|all
   on|off`, `far <station>|all on|off`, `snapshot` (into
-  `<data>/signalling/`). A station by its name, its beginning or its
+  `<data>/signalling/`), `compare [on|off|report]` (below). A station by its name, its beginning or its
   number in `signalling stations`. `far` lets a route be set at the
   station past its first train signal to a far one at once, from a
   dispatcher's console or by `signalling route` (off by default and after
@@ -1827,6 +1832,77 @@ the server changes. It cannot be given together with `--signalling-line`
 `server/src/signalling_route_host.cpp` (the host),
 `signalling/src/occupancy.cpp` (the occupancy), `signalling/route/` (the
 line from the route and its files for the consoles).
+
+### The two signallings compared (2026-12-28)
+
+With the interlocking on the route two programs work out what every
+signal shows: the route's scripts light the game's masts, the
+interlocking's rules (РУ-56-2018) the dispatchers' consoles. In most
+places they agree; `--signalling-compare` (the checkbox in the server's
+start form, `signalling compare on` at the console) writes down where they
+do not. **It only looks.** Nothing of the game or of the interlocking is
+changed by it, neither side counts as the right one, and nothing is put
+right by itself.
+
+- **What is compared**: every mast by the lamps it lights, with the
+  lamps of all its heads together; a border without lamps (АЛСО) by the
+  cab signal's code. Left out, and counted: borders the line made where
+  the route has no mast, masts where no block ends. A pair of pictures
+  counts once it has stood 2 s of game time: the one follows the other
+  with a delay.
+- **How far apart**, the worst first: one is open, the other closed;
+  another speed past the signal; another word of the next signal; other
+  lamps, the same meaning.
+- **The cause**, as far as what each of them saw tells it: the signal held
+  by hand; a block signal openRTS has on no stretch; the stretch running
+  the other way (the route's signals have no direction, the
+  interlocking's go dark); a station signal the route leaves automatic;
+  the game's signal not following; the switches leading elsewhere for the
+  game; one sees a train and the other does not; the mast without such
+  lamps; a lamp openRTS does not know of; no next signal known to openRTS;
+  different next signals; the difference coming from the next signal;
+  else the same seen and another picture shown.
+- **The journal**, `<data>/signalling/compare-<date>-<time>.jsonl`: a line
+  of JSON a case, one from its beginning to its end, not one a step:
+  - `case`, `group`, `time`, `tick`, `station`, `signal`, `key`, `kind`,
+    `lenses` (as openRTS has them), `mast` (the most the mast lights),
+    `difference`, `cause`;
+  - `game`: the lamps, each unit's mode and aspect, its next signal, each
+    head's type, state, draw state and the one before it, and what its
+    script reads (`enabled`, `features`, `route_set`, `block_state`);
+  - `native`: the aspect, the lamps, the next signal;
+  - `route` (name, phase, its switches: wanted, where they lie, locked),
+    `sections` ahead (free or occupied, locked, by what train),
+    `direction` of the stretch;
+  - `{"end": <case>, "seconds": …, "how": …}` when it is over: `same`,
+    `changed` (to another pair, a new case) or `stopped`.
+
+  Of one signal in one group three cases are written in full, the rest
+  counted; of a group that says something else to a driver one snapshot of
+  the interlocking is kept (24 a session). At 32 MB the journal stops
+  growing. No player's name is in it. Lines are written by a thread of
+  their own.
+- **Read afterwards**: `openrts-signalling --journal compare-….jsonl` lists
+  the groups, the most frequent first; `--case 12,40` shows cases as cards,
+  both sides' lamps and what each saw; with `--root <game> --route <name>`
+  the group's snapshot is restored too and the signal's aspect in it told
+  beside the journal's. A snapshot of the server's is not one of the
+  trainer's: the АРМ does not open it.
+- **At the console**: `signalling compare` (how many compared, how many
+  agreed, the time and the memory it takes), `signalling compare report`
+  (the groups), `signalling compare on|off`. At the end the same goes into
+  `compare-<…>-summary.txt`.
+- **What it takes**: a look twice a second of game time, on the installed
+  routes 0.03 ms (Kuban, 865 signals) to 0.11 ms (Kievskij hod, 2 420).
+- **The exercise**: `openrts_signalling_compare_test <game> <route>
+  <minutes> [<seed> [<trains> [off]]]` runs freight trains, dispatchers'
+  train and shunting routes, cancels and stretches turned by a seed, far
+  faster than the clock, and leaves the journal. The test
+  `openrts.content.signalling_compare` runs one on Kuban with the
+  comparison and without it: every head and the interlocking's whole
+  state are the same all the way.
+
+Code: `server/src/signalling_compare.cpp`.
 
 ## Helpers
 

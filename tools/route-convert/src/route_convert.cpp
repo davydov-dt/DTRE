@@ -15,12 +15,15 @@
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
+#include <openrts/formats/route_database.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/terrain.hpp>
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/track_sections.hpp>
 #include <openrts/project/project.hpp>
+#include <openrts/project/signal_units.hpp>
 #include <openrts/scene/scene_file.hpp>
+#include <openrts/simulation/track_network.hpp>
 #include <openrts/track/convert.hpp>
 
 namespace openrts::route_convert {
@@ -266,7 +269,21 @@ Report convert_route(const Options& options) {
             } else if (!sections.ok()) {
                 report.track_error = sections.error;
             } else {
-                const auto converted = track::track_scene_from_msts(tdb, sections, track_objects, track_signals);
+                // What the route database says of its signals, each found as
+                // the game finds it.
+                std::map<std::uint32_t, track::SignalUnit> units;
+                if (auto database = formats::load_route_database(*track_vfs, *route_path); !database.ok()) {
+                    report.track_units_error = database.error;
+                } else if (!database.signal_units.empty()) {
+                    simulation::TrackNetwork network(tdb, sections);
+                    const auto of_route = project::route_signal_units(network, std::move(database));
+                    units = of_route.by_item();
+                    report.track_units = of_route.database.signal_units.size();
+                    report.track_units_matched = of_route.matched;
+                    report.track_units_named = of_route.named;
+                    report.track_units_named_matched = of_route.named_matched;
+                }
+                const auto converted = track::track_scene_from_msts(tdb, sections, track_objects, track_signals, units);
                 if (!write_text(made->scenes() / "track.scene.json5", scene::save_scene(*converted.scene))) {
                     report.error = utf8(made->scenes() / "track.scene.json5") + ": cannot be written";
                     return report;
@@ -281,6 +298,7 @@ Report convert_route(const Options& options) {
                 report.track_signal_heads_kept = converted.signal_heads_kept;
                 report.track_signal_ways = converted.signal_ways;
                 report.track_signal_links_not_ahead = converted.signal_links_not_ahead;
+                report.track_signal_units = converted.signal_units;
                 report.track_speed_posts = converted.speed_posts;
                 report.track_speed_post_items = converted.speed_post_items;
                 report.track_speed_post_items_kept = converted.speed_post_items_kept;

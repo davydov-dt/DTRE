@@ -20,6 +20,7 @@
 #include "catenary_tools.hpp"
 
 #include <openrts/formats/signal_config.hpp>
+#include <openrts/project/signal_units.hpp>
 #include <openrts/track/attach.hpp>
 #include <openrts/track/chainage.hpp>
 #include <openrts/track/items.hpp>
@@ -35,6 +36,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <glm/vec3.hpp>
@@ -52,6 +54,15 @@ struct SignalPlacing {
 
 // What a click on the track places.
 enum class TrackPlacing : std::uint8_t { signal, speed_post, chainage, platform, siding, level_crossing, train_path, catenary };
+
+// A signal's letters as its mark shows them: "Ч1", a mast's with heads for
+// both ways "Ч1 / М2"; "" none. `original`: the project's own .rtsdb (may
+// be null).
+[[nodiscard]] std::string signal_letters(const track::TrackSignal& signal, const project::RouteSignalUnits* original);
+// The name after `last` in a row of signals: its number on by as much as
+// from `before`, the one named before it (same letters, 1 or 2 apart), else
+// by 2 for М and a number alone, by 1 for the rest. "" without a number.
+[[nodiscard]] std::string next_signal_name(const std::string& last, const std::string& before);
 
 // A platform or siding: its name, a platform's station, least wait and
 // passengers, its length from its first end the way it faces.
@@ -155,8 +166,29 @@ public:
     // A signal of the sigcfg shape placed (one step): its model the shape's
     // file, its sub-objects shown those not optional and the optional ones
     // on by default, a head each SIGNAL_HEAD of them (its type the shape's,
-    // its item the build's). The key, or none with `error`.
-    std::optional<ObjectKey> place_signal(const std::string& shape_file, const SignalPlacing& placing, const std::string& name, std::string& error);
+    // its item the build's); `letter`, its name in the route database. The
+    // key, or none with `error`.
+    std::optional<ObjectKey> place_signal(const std::string& shape_file, const SignalPlacing& placing, const std::string& name, std::string& error,
+                                          const std::string& letter = {});
+    // What RTS keeps of a signal (track_signal_values.cpp). Each change is
+    // one step for all the signals given; "" done, else why not.
+    // The signals chosen, the active one last (none when it is no signal).
+    [[nodiscard]] std::vector<ObjectKey> chosen_signals() const;
+    // Its name, flags and default aspect (`back`: of its heads for the trains
+    // the other way), whole: as the scene or the project's .rtsdb has them.
+    [[nodiscard]] track::SignalUnit signal_unit(const ObjectKey& key, bool back);
+    // `edit` changes them; what it left as it was stays untold.
+    std::string edit_signal_units(std::span<const ObjectKey> keys, bool back, const std::function<void(track::SignalUnit&)>& edit, const std::string& name);
+    std::string set_signal_name(const ObjectKey& key, bool back, const std::string& text);
+    // Another shape of sigcfg.dat in its place: the parts it shows by
+    // default (a footing both have as it was), the heads both have with
+    // their items, places and ways, their types the shape's.
+    std::string set_signal_shape(std::span<const ObjectKey> keys, const std::string& shape_file, const std::string& name);
+    std::string set_head_type(std::span<const ObjectKey> keys, std::uint32_t sub_object, const std::string& type, const std::string& name);
+    // Any of its fields: `edit` calls `begin` before the first change (not
+    // at all: nothing to change).
+    using SignalEdit = std::function<void(scene::Object&, track::TrackSignal&, const std::function<void()>& begin)>;
+    std::string edit_signals(std::span<const ObjectKey> keys, const SignalEdit& edit, const std::string& name);
     // Objects on the track: their attachments changed (one step, `name`),
     // their places following them. False: none of them could change.
     bool edit_attachments(std::span<const ObjectKey> keys, const std::function<void(track::TrackAttachment&)>& edit, const std::string& name);
@@ -308,7 +340,31 @@ private:
     [[nodiscard]] std::vector<ObjectKey> chosen_on_track() const;
     void drag_to(const glm::dvec3& point);
     void end_drag(bool keep);
+    void window();
     void chosen_ui();
+    [[nodiscard]] std::string placed_text(const scene::Object& object) const;
+    // The signals (track_signal_values.cpp).
+    struct NameEdit { // a letter being typed: of this signal, this way
+        ObjectKey key;
+        bool back = false;
+        std::string text;
+    };
+    std::optional<NameEdit> name_edit_;
+    bool name_drawn_ = false, focus_name_ = false;
+    std::string named_last_, named_before_; // the last two letters given
+    char list_search_[64]{};                // an open list's
+    [[nodiscard]] std::shared_ptr<const project::RouteSignalUnits> original_units();
+    [[nodiscard]] track::SignalHead new_head(const formats::SignalSubObject& sub, const scene::Object& object) const;
+    void take_name(); // the letter being typed given
+    void name_field(const ObjectKey& key, bool back, const std::string& now);
+    void shape_field(const std::vector<ObjectKey>& keys);
+    void signal_values_ui(const std::vector<ObjectKey>& keys, bool back, bool with_type);
+    void heads_ui(const std::vector<ObjectKey>& keys, const formats::SignalShape& shape);
+    void sub_objects_ui(const ObjectKey& key, const formats::SignalShape& shape);
+    void raw_ui(const ObjectKey& key);
+    void signals_ui(const std::vector<ObjectKey>& keys);
+    void draw_letters(ImDrawList* list, const std::vector<std::tuple<double, ImVec2, const track::TrackSignal*, bool>>& marks);
+    void add_signal_tools(mcp::Endpoint& endpoint);
     // Speed posts and generators (track_speed_posts.cpp).
     std::vector<SpeedPostTemplate> templates_;
     std::uint64_t templates_revision_ = ~0ull;

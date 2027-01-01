@@ -252,6 +252,10 @@ rts1.exe; findings from the decompiled code, on a copy of the database.
   once per font. The texts the DLLs write are drawn as they come; the
   own КЛУБ's turns Roman numerals into Arabic itself
   (`brakes-dll-replacement.md`).
+- **The САВПЭ's screen glows** (openRTS, 2026-12-28; a setting): the texts of
+  that one display in a vacuum fluorescent display's blue-green with a halo
+  (`CabScreens::set_glow`, `viewer/src/screen_glow`; `savpe.md`, "Its
+  colour"). Every other display as the cab has it.
 - Not done: LINK (2-D scenes), close-up scenes, `CopySubObjects` by
   `SceneID`, the lighting of the `…Diff` shaders.
 

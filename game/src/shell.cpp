@@ -364,6 +364,7 @@ struct GameShell::State {
     bool pause_settings = false;
     bool pause_full_settings = false;
     bool pause_next = false;
+    bool pause_settings_next = false;
     // The close button, Alt+F4 or the pause menu's "leave": asked here, not
     // acted on, so a long trip is never lost to a stray click.
     bool close_prompt = false;
@@ -525,7 +526,10 @@ bool GameShell::play(std::string route, std::string consist) {
     return true;
 }
 
-void GameShell::pause_when_loaded() { state_->pause_next = true; }
+void GameShell::pause_when_loaded(const bool settings) {
+    state_->pause_next = true;
+    state_->pause_settings_next = settings;
+}
 
 void GameShell::apply_window_options(viewer::WindowOptions& options) const { state_->menu.apply_window_options(options); }
 
@@ -617,6 +621,11 @@ void GameShell::update(renderer::ModelRenderer& renderer, viewer::ViewerCamera& 
     if (s.pause_next && s.session->loading().done) {
         s.paused = true;
         s.pause_next = false;
+        if (s.pause_settings_next) {
+            s.pause_settings_next = false;
+            s.menu.open_embedded_settings();
+            s.pause_full_settings = true;
+        }
     }
     if (s.session->loading().done && s.frames_in_session > 2) s.build_progress = 0.99f;
 }
@@ -700,6 +709,13 @@ void GameShell::draw_overlay(const viewer::ViewerCamera& camera) const {
             if (active) sound.tick();
         }
     } ui_sound_tick{s.ui_sound, ui_sound_active};
+
+    if (s.session && s.paused && s.pause_full_settings && !s.loading()) {
+        // A full-screen settings page owns the whole overlay. Do not submit
+        // the driving HUD or route windows above it; resume them on Back.
+        draw_pause_settings_overlay();
+        return;
+    }
 
     if (s.session) {
         // The route scene's own overlay is its debug page (positions, tile
@@ -969,6 +985,7 @@ void GameShell::draw_pause_overlay() const {
                 break;
             }
             case 3:
+                s.menu.open_embedded_settings();
                 s.pause_full_settings = true;
                 s.sensitivity = viewer::mouse_sensitivity();
                 s.head_motion = viewer::head_motion();
@@ -1018,8 +1035,16 @@ void GameShell::draw_pause_settings_overlay() const {
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.0f, 0.0f, 0.0f, 0.0f});
     ImGui::Begin("##pause_settings", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollWithMouse |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
     const bool back = s.menu.draw_embedded_settings();
+    // The settings page shares the launcher's persisted master-volume
+    // control. Also apply it to the currently running session.
+    if (const float volume = s.menu.embedded_volume(); volume != s.volume) {
+        s.volume = volume;
+        s.request.volume = volume;
+        if (s.audio) s.audio->set_volume(volume);
+    }
     const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     ImGui::End();
     ImGui::PopStyleColor();

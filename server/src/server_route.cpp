@@ -40,6 +40,7 @@ const formats::TrackDatabase& database_of(const simulation::TrackNetwork& networ
 struct RouteWorld {
     std::vector<formats::WorldObjectPlacement> signals; // every Signal (the shapes' heads come with them)
     std::vector<assets::RoutePickup> pickups;
+    std::vector<formats::WorldObjectPlacement> crossings; // every LevelCr
 };
 RouteWorld route_world(const core::Vfs& vfs, const core::VirtualPath& route) {
     RouteWorld world;
@@ -50,6 +51,7 @@ RouteWorld route_world(const core::Vfs& vfs, const core::VirtualPath& route) {
         const auto tile = content->read_world_tile(file);
         for (const auto& object : tile.objects) {
             if (object.kind == formats::WorldObjectKind::signal) world.signals.push_back(object);
+            if (object.kind == formats::WorldObjectKind::level_crossing) world.crossings.push_back(object);
         }
         pickups.add(tile);
     }
@@ -212,6 +214,7 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     const auto definition = formats::load_route_definition(r.vfs_, r.route_);
     r.route_id_ = definition.route_id.empty() ? folder : definition.route_id;
     r.geo_ = formats::RouteGeo(definition.geo_anchor);
+    r.speed_limit_ = definition.ok() ? definition.speed_limit : 0.0f;
 
     std::string network_error;
     r.network_ = simulation::TrackNetwork::load(r.vfs_, r.route_, &network_error);
@@ -239,6 +242,7 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     }
 
     auto world = route_world(r.vfs_, r.route_);
+    r.level_crossings_ = std::move(world.crossings);
 
     // The signals with their scripts; without them the server still runs
     // (the heads keep what the clients show by themselves).

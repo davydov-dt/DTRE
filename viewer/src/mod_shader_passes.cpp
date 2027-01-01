@@ -208,8 +208,7 @@ ModShaderPasses::~ModShaderPasses() {
         }
         if (program.pipeline) wgpuRenderPipelineRelease(program.pipeline);
     }
-    if (std::any_of(slots_.begin(), slots_.end(), [](const Slot& s) { return s.state == Slot::State::mapping; }))
-        wgpuDevicePoll(device_, true, nullptr);
+    if (std::any_of(slots_.begin(), slots_.end(), [](const Slot& s) { return s.state == Slot::State::mapping; })) renderer::finish_reads(device_);
     for (auto& slot : slots_)
         if (slot.buffer) wgpuBufferRelease(slot.buffer);
     for (auto* group : groups_)
@@ -347,7 +346,7 @@ void ModShaderPasses::on_mapped(const WGPUMapAsyncStatus status, WGPUStringView,
     const auto pairs = slot.hashes.size();
     std::vector<std::uint64_t> ticks(pairs * 2);
     const auto bytes = ticks.size() * sizeof(std::uint64_t);
-    if (const auto* data = wgpuBufferGetConstMappedRange(slot.buffer, 0, bytes)) std::memcpy(ticks.data(), data, bytes);
+    if (const auto* data = renderer::mapped_bytes(slot.buffer, 0, bytes)) std::memcpy(ticks.data(), data, bytes);
     wgpuBufferUnmap(slot.buffer);
     for (std::size_t i = 0; i < pairs; ++i) {
         const auto begin = ticks[i * 2], end = ticks[i * 2 + 1];

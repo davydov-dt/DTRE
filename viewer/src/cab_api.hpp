@@ -5,7 +5,9 @@
 // told: the cab's controls, instruments and lamps, and what changed since.
 // What they may ask: a control put in a position, a button pressed and let
 // go, by the same calls and with the same refusals as the mouse
-// (cab_hands.hpp). Nothing else: no files, no chat, no server.
+// (cab_hands.hpp); and where a real handle stands, for the cab's to be drawn
+// there, between two positions too ("draw": the picture only, the cab is
+// told nothing). Nothing else: no files, no chat, no server.
 //
 // Here is the protocol, one JSON object a line; the port is line_port.hpp's
 // (127.0.0.1 only, off till it is switched on). No sockets here
@@ -76,6 +78,9 @@ public:
     void update(CabHands* hands, const CabPanel& panel, double dt);
     // Before `hands` goes: what was pressed and held is let go.
     void leave(CabHands& hands);
+    // Where a control of `hands` is drawn, in positions from 0, as of the
+    // last update: a program's "draw" (goes_along). None: where the cab has it.
+    [[nodiscard]] std::optional<float> drawn(const CabHands& hands, std::size_t control) const;
     // The lines to send since the last call.
     [[nodiscard]] std::vector<std::pair<Client, std::string>> take_lines() { return std::exchange(lines_, {}); }
 
@@ -116,10 +121,26 @@ private:
         std::size_t control = 0;
         bool button = false;
     };
+    struct Picture { // a real handle, by what its program says of it
+        Client client = 0;
+        std::size_t control = 0;
+        std::optional<float> at; // the last "draw"; none: not drawn by it
+        int position = -2;       // the last "set" (-2: none yet)
+        std::optional<float> exact;
+        CabWay way;
+        bool along = false; // goes_along, as of the last update
+    };
 
     void answer(const Asked& asked, CabHands* hands);
     void set(Client client, const std::string& id, CabHands& hands, std::size_t control, const core::json5::Value& message);
     void press(Client client, const std::string& id, CabHands& hands, std::size_t control, const core::json5::Value& message);
+    void draw(Client client, const std::string& id, const CabHands& hands, std::size_t control, const core::json5::Value& message);
+    // The client's for this control, now the last in pictures_.
+    [[nodiscard]] Picture& picture(Client client, std::size_t control);
+    // The handle is drawn at `at`: within a position of where the program's
+    // last "set" sent the control, and the control there or on its way; no
+    // "set" of its own: within a position of where the control stands.
+    [[nodiscard]] bool goes_along(Picture& picture, const CabHands& hands) const;
     void done(Client client, const std::string& id);
     void failed(Client client, const std::string& id, std::string_view error, const std::string& text);
     // True: it is over (done or not).
@@ -133,6 +154,7 @@ private:
     std::vector<Asked> asked_;
     std::vector<Order> orders_;
     std::vector<Held> held_;
+    std::vector<Picture> pictures_; // the one spoken of last at the end: it goes first
     std::vector<std::pair<Client, std::string>> lines_;
     static constexpr std::uint32_t cab_left = UINT32_MAX;
     std::uint32_t cab_ = 0; // CabHands::serial, 0 none, cab_left: told next time

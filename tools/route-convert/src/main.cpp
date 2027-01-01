@@ -114,6 +114,11 @@ int main(int argc, char* argv[]) {
             std::cout << "track scene: " << report.track_signals << " signals on the track, " << report.track_signal_heads << " heads there, "
                       << report.track_signal_heads_kept << " kept as the TDB has them, " << report.track_signal_ways
                       << " with a way (their switch links)\n";
+        if (report.track_units > 0)
+            std::cout << "track scene: the .rtsdb's signal units: " << report.track_units << ", on a signal " << report.track_units_matched << ", named "
+                      << report.track_units_named << " (on a signal " << report.track_units_named_matched << "); given to " << report.track_signal_units
+                      << " signals\n";
+        if (!report.track_units_error.empty()) std::cerr << "track scene: the .rtsdb: " << report.track_units_error << "\n";
         if (report.track_speed_posts > 0)
             std::cout << "track scene: " << report.track_speed_posts << " speed posts on the track, " << report.track_speed_post_items
                       << " items there, " << report.track_speed_post_items_kept << " kept as the TDB has them\n";

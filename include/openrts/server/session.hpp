@@ -117,6 +117,9 @@ struct SessionSettings {
     // --signalling-route): off by default, and without it nothing of the
     // server changes.
     bool signalling_route = false;
+    // With it: the route's own signals compared with the interlocking's, the differences in a journal
+    // (signalling_compare.hpp; --signalling-compare). It changes nothing of either.
+    bool signalling_compare = false;
 };
 
 class ServerSession {

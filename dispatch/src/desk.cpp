@@ -82,11 +82,18 @@ const char* aspect_text(const sg::Aspect a) {
     return "";
 }
 
+// What the mast shows: a closed shunting signal with a red lens for the blue one is red.
+const char* shown_text(const sg::Signal& mast, const sg::Aspect a) {
+    const auto has = [&](const std::string_view lens) { return mast.lenses.find(lens) != std::string::npos; };
+    return aspect_text(a == sg::Aspect::blue && !has("С") && has("К") ? sg::Aspect::red : a);
+}
+
 bool permissive(const sg::Aspect a) {
     return sg::train_aspect(a) || a == sg::Aspect::white;
 }
 
 const char* signal_kind_text(const sg::Signal& s) {
+    if (s.inward) return tr("signal onto a depot's track");
     switch (s.kind) {
     case sg::SignalKind::entry: return s.wrong_track ? tr("entry signal from the wrong track") : tr("entry signal");
     case sg::SignalKind::exit: return tr("exit signal");
@@ -95,6 +102,14 @@ const char* signal_kind_text(const sg::Signal& s) {
     case sg::SignalKind::route: return tr("route signal");
     }
     return "";
+}
+
+// The interlocking's crossing under a pick; none: the line has none of that number (an older server's).
+sg::RoadId road_of(const sg::Infrastructure& in, const diagram::Pick& pick) {
+    if (pick.kind != diagram::PickKind::crossing) return sg::RoadId::none;
+    const int n = std::atoi(pick.key.c_str());
+    return n >= 0 && static_cast<std::size_t>(n) < in.road_crossings.size() && !in.road_crossings[static_cast<std::size_t>(n)].places.empty()
+               ? static_cast<sg::RoadId>(n) : sg::RoadId::none;
 }
 
 std::string countdown(const sg::Tick until, const sg::Tick now) {
@@ -186,7 +201,9 @@ std::vector<std::vector<diagram::Point>> route_runs(const sg::Infrastructure& in
     // A route that stands: with the dead-end track it has locked (Route::tail), by `keep`.
     auto edges = r.path;
     if (keep) edges.insert(edges.end(), r.tail.begin(), r.tail.end());
-    for (const auto e : edges) {
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        const auto e = edges[i];
+        const int dir = r.dir_at(i);
         const auto& edge = in.edges[e];
         if (keep && !keep(edge.section)) {
             if (run.size() > 1) runs.push_back(run);
@@ -203,7 +220,7 @@ std::vector<std::vector<diagram::Point>> route_runs(const sg::Infrastructure& in
                 continue;
             }
             auto points = it->second;
-            if (r.dir < 0) std::reverse(points.begin(), points.end());
+            if (dir < 0) std::reverse(points.begin(), points.end());
             const auto apart = [](const diagram::Point& p, const diagram::Point& q) { return std::abs(p.x - q.x) > 0.05f || std::abs(p.y - q.y) > 0.05f; };
             if (!run.empty() && apart(run.back(), points.front())) {
                 if (run.size() > 1) runs.push_back(run);
@@ -213,8 +230,8 @@ std::vector<std::vector<diagram::Point>> route_runs(const sg::Infrastructure& in
                 if (run.empty() || apart(run.back(), point)) run.push_back(point);
             continue;
         }
-        const auto& from = in.nodes[r.dir > 0 ? edge.a : edge.b];
-        const auto& to = in.nodes[r.dir > 0 ? edge.b : edge.a];
+        const auto& from = in.nodes[dir > 0 ? edge.a : edge.b];
+        const auto& to = in.nodes[dir > 0 ? edge.b : edge.a];
         if (run.empty()) run.push_back({from.x, from.y});
         run.push_back({to.x, to.y});
     }
@@ -269,6 +286,28 @@ Desk::Desk(Client& client, const sg::StationId station, const diagram::Layout& l
             return o.name.size() == s.name.size() && o.name.starts_with(base + "-") && o.name > s.name;
         });
     }
+    // Which way each of them leads off the station. A real route's diagram may lie turned about to the line's odd
+    // direction, whole or one of its parts (slice.cpp), so the direction alone does not say it (found 2026-12-29:
+    // both arrows of Березовский pointed off it while its tracks were set to receive).
+    // Two entry signals of one name (Новокузнецк-Северный's «Н» at both ends): their arrows cannot be told apart, and
+    // run by the line as ever.
+    const auto middle = [&](const std::string& name) -> std::optional<double> {
+        std::optional<double> x;
+        for (const auto& p : layout_.pieces) {
+            if (p.stretch_dir == 0 || p.section != name) continue;
+            if (x) return std::nullopt;
+            x = (p.a.x + p.b.x) / 2;
+        }
+        return x;
+    };
+    for (auto& s : stubs_) {
+        const auto base = s.name.substr(0, s.name.rfind('-'));
+        const auto nearer = middle(base + "-1"), farther = middle(base + "-2");
+        if (nearer && farther && *nearer != *farther) s.out = *farther > *nearer ? +1 : -1;
+        if (s.out == 0 || s.stretch == sg::StretchId::none) continue;
+        const auto& stretch = in.at(s.stretch);
+        if ((stretch.a == station_) != (stretch.b == station_)) s.odd = stretch.a == station_ ? s.out : -s.out;
+    }
     console.live = true;
     console.yscale = 1.22f;
     console.station_tabs = {{trf("Station %s", client.infra().at(station).name.c_str()), "station"}};
@@ -280,6 +319,20 @@ const std::string* Desk::drawn_as(const sg::SectionId section) const {
     for (const auto& s : stubs_)
         if (s.section == section) return &s.name;
     return nullptr;
+}
+
+int Desk::odd_on_diagram(const sg::SectionId section) const {
+    const auto& info = client_.infra().at(section);
+    if (info.station != station_) {
+        for (const auto& s : stubs_)
+            if (s.section == section) return s.odd;
+        return +1;
+    }
+    if (!shapes) return +1;
+    double along = 0.0;
+    for (const auto e : info.edges)
+        if (const auto it = shapes->find(e); it != shapes->end() && it->second.size() > 1) along += it->second.back().x - it->second.front().x;
+    return along < 0.0 ? -1 : +1;
 }
 
 std::string Desk::key(const std::string_view name) const {
@@ -343,6 +396,10 @@ std::optional<diagram::Pick> Desk::pick_of(const sg::ObjectRef& object) const {
     case sg::ObjectRef::route:
         if (object.id < in.routes.size() && in.routes[object.id].station == station_)
             return diagram::Pick{diagram::PickKind::signal, in.at(in.routes[object.id].start).name};
+        break;
+    case sg::ObjectRef::road:
+        if (object.id < in.road_crossings.size() && in.road_crossings[object.id].station == station_)
+            return diagram::Pick{diagram::PickKind::crossing, std::to_string(object.id)};
         break;
     default: break;
     }
@@ -710,6 +767,14 @@ void Desk::click(const diagram::Pick& pick) {
                                          Tone::warn, {}, time_ + 8.0};
                         return;
                     }
+            // Past a signal on the way, a route at a time asked for: the signal the first one leads up to.
+            if (kind == sg::RouteKind::train && directive_ != Directive::invitation && !compound() && pending_.through.empty() && (signal == sg::SignalId::none || !any_route_from(in, signal, kind)))
+                if (const auto chains = sg::find_chains(in, pending_.start, end.signal, end.section, 1); !chains.empty() && chains.front().size() > 1) {
+                    const auto& by = in.at(in.at(chains.front()[1]).start).name;
+                    notice_ = Notice{tr("No such route:"), trf("%s is past signal %s: a route up to %s, then one from it", pick.key.c_str(), by.c_str(), by.c_str()),
+                                     Tone::warn, {}, time_ + 8.0};
+                    return;
+                }
             if (signal == sg::SignalId::none || !any_route_from(in, signal, kind)) {
                 notice_ = Notice{tr("No such route:"),
                                  trf("no route from %s to %s", start_name().c_str(), pick.key.c_str()), Tone::warn, {}, time_ + 5.0};
@@ -724,7 +789,8 @@ void Desk::click(const diagram::Pick& pick) {
                 // Its route stands already: only the hold.
                 const auto& r = in.at(inst->route);
                 sg::RouteEnd end;
-                end.section = r.destination != sg::SectionId::none ? r.destination : r.beyond;
+                if (r.to_signal()) end.signal = r.next_signal;
+                else end.section = r.destination != sg::SectionId::none ? r.destination : r.beyond;
                 hold_ = Hold{signal, end, 0, false};
                 return;
             }
@@ -905,7 +971,8 @@ void Desk::act(const std::string& action) {
         if (const auto* inst = instance_from(signal, false); inst && inst->invitation) {
             const auto& r = in.at(inst->route);
             sg::RouteEnd end;
-            end.section = r.destination != sg::SectionId::none ? r.destination : r.beyond;
+            if (r.to_signal()) end.signal = r.next_signal;
+            else end.section = r.destination != sg::SectionId::none ? r.destination : r.beyond;
             hold_ = Hold{signal, end, 0, false};
         } else if (signal != sg::SignalId::none && !sg::invitation_light(in.at(signal))) {
             // The menu's line is greyed there; a script's way here ends the same.
@@ -970,6 +1037,14 @@ void Desk::act(const std::string& action) {
             set_directive(Directive::direction);
             ready(sg::GiveConsent{static_cast<sg::StretchId>(s), static_cast<std::uint8_t>(t), on != 0});
         }
+    } else if (const auto k16 = after("desk.crossing:")) {
+        std::size_t road = 0, on = 0;
+        if (pair_of(*k16, road, on) && road < in.road_crossings.size()) {
+            const sg::CloseCrossing body{static_cast<sg::RoadId>(road), on != 0};
+            if (body.closed) return send(body); // ЗП is the safe one: given at once; only ОП is confirmed (a tester, 2026-12-28)
+            set_directive(Directive::other);
+            ready(body);
+        }
     }
     // The button that chose it: in its window it now reads «Подтвердить: …», or asks for the route's end.
     // (Each branch above starts anew, so an empty action here is this call's own.)
@@ -977,6 +1052,19 @@ void Desk::act(const std::string& action) {
 }
 
 // ------------------------------------------------------------ what an object offers
+
+// The routes set over a level crossing, by their names.
+std::string Desk::routes_over(const sg::RoadId road) const {
+    const auto& in = client_.infra();
+    std::string names;
+    for (const auto& inst : client_.state().routes) {
+        if (inst.phase == sg::Phase::waiting) continue;
+        const auto over = in.roads_of(inst.route);
+        if (std::none_of(over.begin(), over.end(), [&](const sg::RoadPass& p) { return p.road == road; })) continue;
+        names += (names.empty() ? "" : ", ") + in.at(inst.route).name;
+    }
+    return names;
+}
 
 std::vector<Desk::Act> Desk::acts(const diagram::Pick& pick) const {
     std::vector<Act> list;
@@ -1043,7 +1131,10 @@ std::vector<Desk::Act> Desk::acts(const diagram::Pick& pick) const {
         else if (w.run_through) why = tr("run through: it needs a repair");
         else if (section.occupancy != sg::Occupancy::free) why = tr("its section is occupied: only the auxiliary throw");
         const char* name = pick.key.c_str();
-        add(w.minus ? trf("Throw switch %s to plus", name) : trf("Throw switch %s to minus", name), "desk.throw:" + k, !why.empty(), why);
+        const bool trap = in.at(id).trap;
+        add(w.minus ? (trap ? trf("Throw switch %s to plus (into the dead end)", name) : trf("Throw switch %s to plus", name))
+                    : (trap ? trf("Throw switch %s to minus (to the track)", name) : trf("Throw switch %s to minus", name)),
+            "desk.throw:" + k, !why.empty(), why);
         const bool aux = w.locked_by == sg::RouteInstanceId::none && !w.blocked && !w.run_through;
         add(tr("Auxiliary throw (responsible)"), "desk.aux:" + k, !aux, aux ? "" : why, true);
         line();
@@ -1077,6 +1168,19 @@ std::vector<Desk::Act> Desk::acts(const diagram::Pick& pick) const {
         add(s.blocked ? tr("Unblock the section") : tr("Block the section"), "desk.block:section:" + k);
         break;
     }
+    case diagram::PickKind::crossing: {
+        const auto id = road_of(in, pick);
+        if (id == sg::RoadId::none || in.at(id).station == sg::StationId::none || ix(id) >= st.road_crossings.size()) break; // it closes by itself
+        const auto& s = st.road_crossings[ix(id)];
+        const auto action = "desk.crossing:" + std::to_string(ix(id));
+        const std::string other = in.at(id).station == station_ ? std::string() : trf("station %s closes it", in.at(in.at(id).station).name.c_str());
+        add(tr("Close the level crossing (ЗП)"), action + ":1", s.held || !other.empty(), !other.empty() ? other : s.held ? tr("the directive ЗП stands already") : "");
+        const bool open = s.state == sg::RoadState::open;
+        const auto routes = open || s.held ? std::string() : routes_over(id);
+        add(tr("Open the level crossing (ОП)"), action + ":0", !s.held || !other.empty(),
+            !other.empty() ? other : s.held ? "" : open ? tr("it is open") : routes.empty() ? tr("closed for a train: it opens behind it") : trf("cancel route %s", routes.c_str()));
+        break;
+    }
     case diagram::PickKind::train:
     case diagram::PickKind::variant: break;
     }
@@ -1098,6 +1202,13 @@ void Desk::build_state() {
         return;
     }
     live.nodata_all = !client_.link;
+    live.crossings = client_.crossings;
+    for (std::size_t i = 0; i < in.road_crossings.size() && i < st.road_crossings.size(); ++i) {
+        if (in.road_crossings[i].places.empty()) continue; // off the graph: as the server tells of it
+        const auto state = st.road_crossings[i].state;
+        if (state == sg::RoadState::open) live.crossings.erase(static_cast<int>(i));
+        else live.crossings[static_cast<int>(i)] = state == sg::RoadState::closed ? diagram::CrossingState::closed : diagram::CrossingState::closing;
+    }
     for (const auto id : station.switches) {
         const auto& s = st.switches[ix(id)];
         diagram::SwitchState d;
@@ -1134,11 +1245,11 @@ void Desk::build_state() {
         }
         if (stub.stretch == sg::StretchId::none) continue;
         const auto& track = st.stretches[ix(stub.stretch)][stub.track];
-        const int dir = track.dir;
+        const int dir = track.dir * stub.odd; // as it runs on the diagram
         if (stub.farther) {
             const auto& stretch = in.at(stub.stretch);
             const auto& blocks = stretch.tracks[stub.track].sections;
-            live.stretch_controls[stub.name] = {dir, (dir > 0 ? stretch.a : stretch.b) != station_,
+            live.stretch_controls[stub.name] = {dir, (track.dir > 0 ? stretch.a : stretch.b) != station_,
                                                 std::any_of(blocks.begin(), blocks.end(), [&](const sg::SectionId s) { return st.sections[ix(s)].occupancy != sg::Occupancy::free; }),
                                                 track.changing_until != 0 || track.asked != 0};
         }
@@ -1211,7 +1322,9 @@ void Desk::build_state() {
             console.overlays.push_back(std::move(pill));
         }
     }
-    // Left to right: the plates of several trains in one section are drawn side by side in this order.
+    // Left to right: the plates of several trains in one section are drawn side by side in this order (by the line,
+    // so the other way round where the diagram lies turned about to it).
+    std::vector<diagram::TrainTag> turned;
     for (const auto* mark : client_.left_to_right()) {
         const auto& t = *mark;
         for (const auto id : t.sections) {
@@ -1220,13 +1333,15 @@ void Desk::build_state() {
             diagram::TrainTag tag;
             tag.number = t.number;
             tag.section = *drawn;
-            tag.dir = t.dir;
+            const int odd = odd_on_diagram(id);
+            tag.dir = t.dir * odd;
             tag.kind = static_cast<diagram::TrainKind>(std::min<int>(t.kind, 4));
             tag.selected = selected_ && selected_->kind == diagram::PickKind::train && selected_->key == t.number;
-            live.trains.push_back(std::move(tag));
+            (odd > 0 ? live.trains : turned).push_back(std::move(tag));
             break;
         }
     }
+    live.trains.insert(live.trains.end(), std::make_move_iterator(turned.rbegin()), std::make_move_iterator(turned.rend()));
 
     // What is picked.
     if (selected_) live.selected.push_back(*selected_);
@@ -1261,6 +1376,7 @@ void Desk::build_state() {
     } else if (picking && hint_ends) {
         const auto ends_of = [&](const sg::Route& r) {
             if (r.end_signal != sg::SignalId::none && in.at(r.end_signal).station == station_) live.candidate_signals.insert(in.at(r.end_signal).name);
+            if (r.to_signal() && in.at(r.next_signal).station == station_) live.candidate_signals.insert(in.at(r.next_signal).name);
             const auto target = r.destination != sg::SectionId::none ? r.destination : r.beyond;
             if (target != sg::SectionId::none && !r.behind_signal && in.at(target).station == station_)
                 live.candidate_tracks.insert(in.at(target).name);
@@ -1581,7 +1697,7 @@ void Desk::build_queue() {
             if (!train) train = st.train_in(sec);
         if (train && train->dir == start.dir) {
             row.train.number = train->number;
-            row.train.dir = train->dir;
+            row.train.dir = train->dir * (start.behind != sg::SectionId::none ? odd_on_diagram(start.behind) : +1);
             row.train.kind = static_cast<diagram::TrainKind>(std::min<int>(train->kind, 4));
         }
         switch (inst.phase) {
@@ -1777,7 +1893,7 @@ void Desk::build_object() {
                      : open ? Chip{trf("open: %s", aspect_text(s.shown)), s.shown == sg::Aspect::green ? Tone::ok : Tone::warn, ""}
                             : Chip{tr("closed (a signal)"), Tone::neutral, ""};
         prop(tr("Kind"), trf("%s, %s", signal_kind_text(g), g.dir > 0 ? tr("odd (a direction)") : tr("even (a direction)")));
-        prop(tr("Aspect"), aspect_text(s.shown), open ? Tone::warn : Tone::normal);
+        prop(tr("Aspect"), shown_text(g, s.shown), open ? Tone::warn : Tone::normal);
         if (const auto* inst = instance_from(id, true)) {
             const auto& r = in.at(inst->route);
             std::string text = r.name;
@@ -1788,7 +1904,12 @@ void Desk::build_object() {
             if (inst->phase == sg::Phase::cancelling)
                 prop(tr("Cancel"), trf("time delay, %s left", countdown(inst->timer_until, client_.clock.tick).c_str()), Tone::release);
             if (inst->phase == sg::Phase::waiting || inst->phase == sg::Phase::locked_full)
-                if (const auto why = sg::describe(inst->why, in, &st); !why.empty()) prop(tr("Why closed"), why, Tone::warn);
+                if (auto why = sg::describe(inst->why, in, &st); !why.empty()) {
+                    // How long the crossing it waits for is closing yet.
+                    if (inst->why.code == sg::ReasonCode::crossing_closing && inst->why.subject.kind == sg::ObjectRef::road && inst->why.subject.id < st.road_crossings.size())
+                        why += " · " + countdown(st.road_crossings[inst->why.subject.id].closed_at, client_.clock.tick);
+                    prop(tr("Why closed"), std::move(why), Tone::warn);
+                }
         } else {
             prop(tr("Route"), tr("none is set"));
         }
@@ -1826,6 +1947,11 @@ void Desk::build_object() {
                              : s.position == sg::Position::lost ? tr("not reported")
                              : s.minus ? tr("minus") : tr("plus"));
         prop(tr("Section"), in.at(w.section).name);
+        if (w.trap)
+            prop(tr("Trap switch"), !s.minus ? std::string(tr("its normal position: into the dead end"))
+                                    : s.return_at != 0 ? trf("goes back to the dead end by itself in %s", countdown(s.return_at, client_.clock.tick).c_str())
+                                                       : std::string(tr("goes back to the dead end by itself, a minute after nothing holds it")),
+                 s.return_at != 0 ? Tone::release : Tone::neutral);
         if (w.pair != sg::SwitchId::none) prop(tr("Crossover"), trf("thrown together with switch %s", in.at(w.pair).number.c_str()));
         if (s.locked_by != sg::RouteInstanceId::none) {
             const auto* inst = st.instance(s.locked_by);
@@ -1846,8 +1972,12 @@ void Desk::build_object() {
                      : s.occupancy == sg::Occupancy::unknown ? Chip{tr("no data"), Tone::nodata, ""}
                      : s.locked_by != sg::RouteInstanceId::none ? Chip{tr("locked · free"), Tone::route, ""}
                      : Chip{tr("free"), Tone::neutral, ""};
-        prop(tr("Kind"), info.kind == sg::SectionKind::switch_area ? tr("a switch section") : info.kind == sg::SectionKind::block ? tr("a block section of the stretch") : tr("a track"));
-        if (info.kind != sg::SectionKind::switch_area) {
+        prop(tr("Kind"), info.plain() ? tr("a section with no switch")
+                         : info.kind == sg::SectionKind::switch_area ? tr("a switch section")
+                         : !info.access.empty() ? tr("an access track")
+                         : info.kind == sg::SectionKind::block ? tr("a block section of the stretch")
+                         : tr("a track"));
+        if (info.kind != sg::SectionKind::switch_area || info.plain()) {
             // Joint to joint (a switch section's branches would add up to nothing useful), and how many
             // conventional 14 m cars fit in it (rounded down: what fits).
             std::int64_t mm = 0;
@@ -1874,6 +2004,24 @@ void Desk::build_object() {
             if (t.changing_until != 0) prop(tr("Change"), tr("the direction is changing"), Tone::warn);
             else if (t.asked != 0) prop(tr("Change"), tr("a change waits for consent"), Tone::warn);
         }
+        break;
+    }
+    case diagram::PickKind::crossing: {
+        const auto id = road_of(in, pick);
+        const bool known = id != sg::RoadId::none && ix(id) < st.road_crossings.size();
+        const auto told = console.state.crossings.find(std::atoi(pick.key.c_str()));
+        const bool open = told == console.state.crossings.end(), closing = !open && told->second == diagram::CrossingState::closing;
+        panel.title = known ? trf("Level crossing %s", in.at(id).name.c_str()) : std::string(tr("Level crossing"));
+        panel.chip = open ? Chip{tr("open (a level crossing)"), Tone::neutral, ""}
+                     : closing ? Chip{tr("closing (a level crossing)"), Tone::warn, ""}
+                               : Chip{tr("closed (a level crossing)"), Tone::error, ""};
+        if (!known) break;
+        const auto& s = st.road_crossings[ix(id)];
+        const bool field = in.at(id).station == sg::StationId::none;
+        prop(tr("Closes"), field ? tr("by itself, as a train comes near") : tr("by a route with a train near, by the directive ЗП"));
+        if (closing) prop(tr("Closed in"), countdown(s.closed_at, client_.clock.tick), Tone::warn);
+        if (s.held) prop(tr("Directive"), tr("ЗП: closed until ОП"), Tone::error);
+        if (auto routes = routes_over(id); !routes.empty()) prop(tr("Routes over it"), std::move(routes), Tone::route);
         break;
     }
     case diagram::PickKind::train: {
@@ -1916,7 +2064,7 @@ void Desk::build_object() {
     if (!list.empty()) {
         Block heading;
         heading.kind = "heading";
-        heading.text = trf("Commands for %s", pick.key.c_str());
+        heading.text = pick.kind == diagram::PickKind::crossing ? std::string(tr("Commands for the level crossing")) : trf("Commands for %s", pick.key.c_str());
         panel.blocks.push_back(std::move(heading));
         Block buttons;
         buttons.kind = "buttons";
@@ -1969,6 +2117,7 @@ void Desk::build_object() {
         note.kind = "text";
         note.dim = true;
         note.text = dead ? tr("The station is not under your control: the commands are not available.")
+                    : pick.kind == diagram::PickKind::crossing ? tr("ЗП is given at once; ОП is confirmed by a second press on it or by RMB on the diagram.")
                          : tr("A button chooses the command; the same button pressed again, or RMB on the diagram, confirms it.");
         panel.blocks.push_back(std::move(note));
     }
@@ -1996,13 +2145,26 @@ void Desk::build(const double time) {
         StretchCells c;
         c.title = trf("Stretch %s (automatic block on each track)", stretch.name.c_str());
         c.right = right;
+        // The way to a works or a depot (StationCut::access) has no direction to change and no consent to give, so no
+        // row (found 2026-12-29: Немцово's «Перегон Немцово — конец линии» listed «п/п Мебельный комбинат» and
+        // «п/п ООО» as tracks III and IV): no arrows over it on the diagram, and no entry signal at either end. An
+        // arrow whose track is not known may be this one's: then every track keeps its row.
+        const bool arrows_known = std::none_of(stubs_.begin(), stubs_.end(), [](const Stub& s) { return s.stretch == sg::StretchId::none; });
+        const auto access = [&](const std::size_t k) {
+            if (!arrows_known || std::any_of(stubs_.begin(), stubs_.end(), [&](const Stub& s) { return s.stretch == id && s.track == k; })) return false;
+            return std::none_of(in.signals.begin(), in.signals.end(), [&](const sg::Signal& s) {
+                return s.kind == sg::SignalKind::entry && s.behind != sg::SectionId::none && in.at(s.behind).stretch == id && in.at(s.behind).stretch_track == k;
+            });
+        };
         for (std::size_t k = stretch.tracks.size(); k-- > 0;) {
+            if (access(k)) continue;
             const auto& t = st.stretches[ix(id)][k];
             StretchTrack row;
             row.track = trf("track %s", stretch.tracks[k].name.c_str());
             row.busy = std::any_of(stretch.tracks[k].sections.begin(), stretch.tracks[k].sections.end(),
                                    [&](const sg::SectionId s) { return st.sections[ix(s)].occupancy != sg::Occupancy::free; });
-            row.dir = t.dir;
+            const auto arrow = std::find_if(stubs_.begin(), stubs_.end(), [&](const Stub& s) { return s.stretch == id && s.track == k; });
+            row.dir = t.dir * (arrow != stubs_.end() ? arrow->odd : +1); // as the arrow over the track
             const auto sender = t.dir > 0 ? stretch.a : stretch.b;
             row.receiving = sender != station_;
             if (t.changing_until != 0) row.pending = "changing";
@@ -2059,10 +2221,20 @@ void Desk::build(const double time) {
                 c.keys.push_back(std::move(staff));
             }
         }
-        console.cells.push_back(std::move(c));
+        if (!c.tracks.empty()) console.cells.push_back(std::move(c));
     };
-    cells(station.left, false);
-    cells(station.right, true);
+    // Each at its own side of the diagram: where that lies turned about to the line, the stretch towards the even
+    // end is the right one. Both at one side (Березовский's): as the line has them.
+    const auto side_of = [&](const sg::StretchId id) {
+        int sum = 0;
+        if (id != sg::StretchId::none)
+            for (const auto& s : stubs_) sum += s.stretch == id ? s.out : 0;
+        return sum;
+    };
+    const int left = side_of(station.left), right = side_of(station.right);
+    const bool turned = left >= 0 && right <= 0 && left != right;
+    cells(turned ? station.right : station.left, false);
+    cells(turned ? station.left : station.right, true);
 }
 
 // ------------------------------------------------------------ the windows
@@ -2179,8 +2351,10 @@ void Desk::menu_popup(const Fonts& fonts) {
             ImGui::CloseCurrentPopup();
         } else {
             Menu menu;
-            const char* kinds[] = {tr("Signal"), tr("Points (an object)"), tr("Section"), tr("Train"), tr("Variant button")};
-            menu.title = trf("%s %s", kinds[static_cast<int>(menu_for_->kind)], menu_for_->key.c_str());
+            const char* kinds[] = {tr("Signal"), tr("Points (an object)"), tr("Section"), tr("Train"), tr("Variant button"), tr("Level crossing")};
+            const auto road = road_of(client_.infra(), *menu_for_);
+            const auto name = menu_for_->kind != diagram::PickKind::crossing ? menu_for_->key : road == sg::RoadId::none ? std::string() : client_.infra().at(road).name;
+            menu.title = trf("%s %s", kinds[static_cast<int>(menu_for_->kind)], name.c_str());
             const bool dead = !commands() || !client_.link;
             if (dead) menu.title += std::string(" · ") + tr("not under your control");
             for (const auto& a : acts(*menu_for_)) {
@@ -2222,6 +2396,7 @@ void Desk::perform(const std::string& action) {
         else if (kind == "section") pick.kind = diagram::PickKind::section;
         else if (kind == "train") pick.kind = diagram::PickKind::train;
         else if (kind == "variant") pick.kind = diagram::PickKind::variant;
+        else if (kind == "crossing") pick.kind = diagram::PickKind::crossing;
         else return std::nullopt;
         pick.key = text.substr(colon + 1);
         return pick;

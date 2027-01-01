@@ -52,6 +52,7 @@ struct AutoExposure::Impl {
     AutoExposureState panel_state;
 
     ~Impl() {
+        if (panel_busy && panel_buffer && !device_lost()) wgpuBufferUnmap(panel_buffer); // its read taken back: the callback writes here
         for (const auto buffer : {params, histogram, state, panel_buffer}) {
             if (buffer) wgpuBufferRelease(buffer);
         }
@@ -193,7 +194,7 @@ void AutoExposure::submitted() {
             owner.panel_busy = false;
             if (status != WGPUMapAsyncStatus_Success) return;
             float values[4]{};
-            if (const auto* bytes = wgpuBufferGetConstMappedRange(owner.panel_buffer, 0, 16)) std::memcpy(values, bytes, sizeof(values));
+            if (const auto* bytes = mapped_bytes(owner.panel_buffer, 0, 16)) std::memcpy(values, bytes, sizeof(values));
             wgpuBufferUnmap(owner.panel_buffer);
             owner.panel_state = {.adapted = values[0], .factor = values[1], .measured = values[2], .valid = values[3] > 0.5f};
         },

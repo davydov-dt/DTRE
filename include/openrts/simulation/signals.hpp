@@ -130,11 +130,14 @@ struct LitLight {
     std::array<std::uint8_t, 4> argb{};
     bool flashing = false;
     float height{}; // its Position's y: lights are listed top first
+    bool stripe = false; // a green stripe: its row of lamps, listed as one
 };
 // The lights of `head`'s draw state as the signal is drawn (the head's
 // draw state's DrawLights, their LightsTab colours), top first; lights of
-// no colour left out. Empty: a dark head, or one whose lights show nothing
-// (an invisible marker's "No Light").
+// no colour left out. A row of three or more green lamps side by side is a
+// green stripe, one light; an indicator's small whitish lamps on a head with
+// lenses (a letter's) are no lights of it. Empty: a dark head, or one whose
+// lights show nothing (an invisible marker's "No Light").
 [[nodiscard]] std::vector<LitLight> head_lights(const SignalHead& head, const formats::SignalConfig& config);
 
 // A signal mast's lamps for the invitation, by its heads' types (null ones passed over). The invitation
@@ -309,6 +312,11 @@ public:
     [[nodiscard]] formats::SignalAspect unit_aspect(std::uint32_t unit) const;
     // The dispatcher chose its aspect (RTS +17): a route does not open it.
     [[nodiscard]] bool unit_pinned(std::uint32_t unit) const;
+    // An aspect is held on it (hold_aspect): no script of it runs.
+    [[nodiscard]] bool unit_held(std::uint32_t unit) const;
+    // The unit whose aspect its scripts read as the next train signal's
+    // (next_sig_lr of NORMAL) as the junctions stand; nothing: none ahead.
+    [[nodiscard]] std::optional<std::uint32_t> unit_next(std::uint32_t unit) const;
     // A mode (the console's "open" / "automatic block", a route, a type's
     // switch): its heads run at once with it (0x40CD40); manual then holds
     // what they give with `enabled` 0. Unpins it. A manual unit that only
@@ -370,6 +378,9 @@ private:
 // geometry alone is read, safe beside a thread changing the junctions.
 [[nodiscard]] std::optional<TrackPoint> rts_moved_place(const TrackNetwork& network, std::uint32_t node_index, const formats::TrackItem& item,
                                                        TrackNetwork* walk_on = nullptr);
+// The places those 20 m may end at by the track's shape alone, past a switch
+// by every branch of it: one within the node, none where the track ends.
+[[nodiscard]] std::vector<TrackPoint> rts_moved_places(const TrackNetwork& network, std::uint32_t node_index, const formats::TrackItem& item);
 
 // rts_server.exe's signal objects (0x402F80; docs/reverse/dispatcher.md,
 // "Signal modes on the server") from the TDB alone, as SignalSystem's units
@@ -402,10 +413,20 @@ struct RtsSignalObject {
 [[nodiscard]] std::vector<std::int32_t> rts_signal_records(const std::vector<RtsSignalObject>& objects,
                                                            const std::vector<std::optional<TrackPoint>>& places,
                                                            const formats::RouteDatabase& database);
+// Those objects with the route database's units on them: by object its
+// place and its unit's index (-1 none): rts_signal_records, then openRTS's
+// own for the named units still without an object (rts_signal_name_items).
+struct RtsObjectUnits {
+    std::vector<RtsSignalObject> objects;
+    std::vector<std::optional<TrackPoint>> places;
+    std::vector<std::int32_t> units;
+};
+[[nodiscard]] RtsObjectUnits rts_object_units(const TrackNetwork& network, const formats::RouteDatabase& database, TrackNetwork* walk_on = nullptr);
 // The signals' names ("литеры") as rts_server.exe's console has them: each
 // named SignalUnit on its object (rts_signal_records), then openRTS's own,
 // a named unit still without one on the nearest object without a unit whose
-// place is within 3 m of its Position (a place computed a little off). By
+// place is within 3 m of its Position (a place computed a little off; a
+// moved object's 20 m running over a switch: by any branch of it). By
 // SignalUnit (the database's index): its object's TDB signal items, the
 // name belonging to every one of them; empty for a unit without a name or
 // an object. Until 2026-12-13 the names went by the TDB items' own places

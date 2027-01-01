@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <openrts/simulation/savpe_timetable.hpp>
@@ -46,11 +47,21 @@ public:
         std::filesystem::path file;               // the route's timetables
         bool stations_by_base = false;            // stations and halts told by the route's station base (savpe_mark_halts)
     };
+    // What the player chose last in this window, for the next timetables:
+    // kept in the viewer's state (testers 2026-12-28); empty: not chosen yet.
+    struct Settings {
+        std::optional<std::string> voice;
+        std::optional<bool> doors_first, arrival_alone, terminus_ahead, strict, express;
+    };
+    void set_settings(Settings settings) { settings_ = std::move(settings); }
+    [[nodiscard]] const Settings& settings() const noexcept { return settings_; }
+    // Changed since asked last.
+    [[nodiscard]] bool settings_changed() noexcept { return std::exchange(settings_changed_, false); }
     // Opened on the path's stops: the timetable the train goes by, if it
-    // is for this path, else a new one. Its voice and its doors' order: as
-    // the player chose them last in this window, till the program ends
-    // (testers 2026-12-27); not chosen yet, that timetable's, else the
-    // usual ones.
+    // is for this path, else a new one. How it is announced (the voice, the
+    // doors' order, arriving, the last stop ahead): as the player chose it last
+    // (`settings`), not chosen yet, that timetable's, else the usual ones.
+    // The driving and the express: that timetable's, else as chosen last.
     void open(Source source, const simulation::SavpeTimetable* current);
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     void close() noexcept { open_ = false; }
@@ -68,13 +79,12 @@ private:
     [[nodiscard]] bool announced() const noexcept { return !source_.passenger || !source_.voices.empty(); }
 
     bool open_ = false;
-    // The voice and the doors' order the player chose here, kept for the
-    // next trains (not in the settings: the next start has the usual ones).
-    struct Choice {
-        std::string voice;
-        bool doors_first = false;
-    };
-    std::optional<Choice> choice_;
+    Settings settings_;
+    bool settings_changed_ = false;
+    template <typename T> void choose(std::optional<T>& setting, const T& value) {
+        setting = value;
+        settings_changed_ = true;
+    }
     Source source_;
     simulation::SavpeTimetable draft_;
     std::array<char, 8> number_{};
@@ -91,8 +101,9 @@ private:
 // The САВПЭ's timetable while driving (Ctrl+F11, the Train window's
 // button; 2026-12-20, testers): the stops the train makes with their
 // arrival and departure, the next one and the way to it, the times it
-// really came and left, late or early. Without a timetable: the path's
-// stops and how to get one.
+// really came and left, late or early; between them the platforms it goes
+// through with their time (testers 2026-12-28). Without a timetable: the
+// path's stops and how to get one.
 class SavpeTimetableWindow {
 public:
     struct Stop {
@@ -101,6 +112,9 @@ public:
         double along{};  // its far end, metres along the route
         double length{}; // its platform's
         double arrival = -1.0, departure = -1.0; // the timetable's, s of the day (-1: none)
+        // Gone through without standing: its time as `departure`, for the
+        // player alone (not the next stop, the train's lateness not by it).
+        bool through = false;
     };
     struct Now {
         std::uint32_t number{};     // the timetable's train, 0: none
@@ -110,7 +124,7 @@ public:
         std::optional<double> place; // the leading end along the route, none: not known
         float speed{};              // m/s
         double clock{};             // the game's time of day, s
-        bool keyed = false;         // driven by ПУСК
+        bool keyed = false;         // driven by ПУСК, an informer by its button
         bool started = false;       // ПУСК pressed since the power came
         bool powered = true;        // its «Сеть»
         bool has_device = true;     // openRTS's САВПЭ runs on the train
@@ -125,6 +139,11 @@ public:
     void follow(const Now& now, float dt);
     // Draws it when open; true: closed by its cross or button.
     bool draw(const Now& now);
+    // When the train went through stop `i` without standing (s of the day), and how late it is, when known.
+    [[nodiscard]] std::optional<double> passed(std::size_t i) const {
+        return i < passed_.size() && passed_[i] >= 0.0 ? std::optional(passed_[i]) : std::nullopt;
+    }
+    [[nodiscard]] std::optional<double> delay() const { return delay_known_ ? std::optional(delay_) : std::nullopt; }
 
 private:
     bool open_ = false;

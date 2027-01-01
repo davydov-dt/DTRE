@@ -24,6 +24,7 @@
 #include <openrts/dllhost/protocol.hpp>
 #include <openrts/formats/cab_description.hpp>
 
+#include "screen_glow.hpp"
 #include "screen_glyphs.hpp"
 
 namespace openrts::viewer {
@@ -41,6 +42,7 @@ struct ScreenBatch {
     bool blend = true; // BlendATex / AddATex (RTS enables blending for shaders 3, 4, 6, 7)
     std::vector<ScreenVertex> vertices;
     std::uint32_t screen{}; // its screen in the build's ScreenPlane list (0 without one)
+    std::shared_ptr<const ScreenImage> image{}; // made here, drawn in the texture's place (set_glow); null: the texture
 };
 
 // A screen drawn: its corners (cab shape coordinates, or scene once placed).
@@ -100,6 +102,11 @@ public:
     CabScreens(const formats::CabDescription& cab, const core::VirtualPath& cab_file, const core::Vfs* vfs = nullptr);
 
     [[nodiscard]] bool empty() const noexcept { return screens_.empty(); }
+    // openRTS: the texts of display `id` in a vacuum fluorescent display's
+    // blue-green with its glow (screen_glow.hpp) instead of their font's own
+    // colour; what else it shows, and the other displays, as the cab has
+    // them. None (and a font that cannot be read): all as the cab has it.
+    void set_glow(const std::optional<std::uint32_t> id) noexcept { glow_ = id; }
     // `state`: the DLL's output for the cab's car; null: the .sd's initial
     // states. `elapsed` drives blinking and the smoothed arrows and bars.
     // `blinked_off`: by display index, the display is in the hidden half of
@@ -163,6 +170,9 @@ private:
     // characters with a stand-in looked up on the font image.
     const std::vector<GlyphPiece>& glyph(const formats::ScreenObject& def, const core::VirtualPath& texture, float u0, float v0,
                                          char32_t c);
+    [[nodiscard]] const GlyphImage* font(const core::VirtualPath& texture);
+    // The label's font as it glows; null: none made.
+    [[nodiscard]] const GlowFont* glow_of(const formats::ScreenObject& def, const core::VirtualPath& texture, float u0, float v0);
 
     const formats::CabDescription* cab_;
     const core::Vfs* vfs_ = nullptr;
@@ -173,6 +183,11 @@ private:
     // The stand-ins worked out: by label, texture, its UV corner and character.
     std::map<std::tuple<const void*, std::string, float, float, char32_t>, std::vector<GlyphPiece>> glyphs_;
     std::vector<GlyphPiece> one_glyph_;
+    std::optional<std::uint32_t> glow_; // the display whose texts glow
+    // The glowing fonts by what they were made of (glow_name), and by the
+    // label, its texture and its UV corner. Null: none could be made.
+    std::unordered_map<std::string, std::shared_ptr<const GlowFont>> glows_;
+    std::map<std::tuple<const void*, std::string, float, float>, std::shared_ptr<const GlowFont>> label_glows_;
 };
 
 } // namespace openrts::viewer

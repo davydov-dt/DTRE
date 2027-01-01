@@ -128,10 +128,18 @@ struct ConsentBeyond { // the ДНЦ's
     bool on = true;
 };
 
+// The directives of a station's level crossing: «ЗП» closes it (after the notice, Settings::crossing_notice) and
+// holds it closed, «ОП» takes that off and opens it. Refused while a train needs it closed: on it, running to it,
+// or with a route over it, which is cancelled first.
+struct CloseCrossing {
+    RoadId road = RoadId::none;
+    bool closed = true;
+};
+
 // New kinds go to the end: a confirmation's hash holds a kind's place here.
 using CommandBody = std::variant<SetRoute, CancelRoute, ArtificialRelease, ThrowSwitch, Block, Invitation, ChangeDirection,
                                  GiveConsent, CloseTrack, SetAutoWorking, Handover, RequestControl, AcceptControl, Reopen,
-                                 ShuntBeyond, ConsentBeyond>;
+                                 ShuntBeyond, ConsentBeyond, CloseCrossing>;
 
 struct Command {
     std::uint64_t id = 0;

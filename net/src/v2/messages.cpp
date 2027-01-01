@@ -42,6 +42,7 @@ std::string_view message_name(const std::uint32_t type) noexcept {
     case MessageType::junctions: return "junctions";
     case MessageType::player_at: return "player_at";
     case MessageType::car_destinations: return "car_destinations";
+    case MessageType::level_crossings: return "level_crossings";
     }
     return {};
 }
@@ -1013,6 +1014,51 @@ std::optional<CarDestinations> decode_car_destinations(const ByteView body) {
             }
             if (!c.ok()) return std::nullopt;
             m.cars.push_back(car);
+            break;
+        }
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// LevelCrossings: 1 whole, 2 a crossing (repeated) { 1 id, 2 state, 3 its
+// items (packed) }.
+Bytes encode(const LevelCrossings& m) {
+    Writer w;
+    if (m.whole) w.boolean(1, true);
+    for (const auto& crossing : m.crossings) {
+        Writer c;
+        c.uint(1, crossing.id);
+        c.uint_if(2, crossing.state);
+        if (!crossing.items.empty()) c.uints(3, std::vector<std::uint64_t>(crossing.items.begin(), crossing.items.end()));
+        w.message(2, c);
+    }
+    return w.take();
+}
+
+std::optional<LevelCrossings> decode_level_crossings(const ByteView body) {
+    LevelCrossings m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.whole = r.boolean(); break;
+        case 2: {
+            LevelCrossingAt crossing;
+            Reader c = r.message();
+            while (c.next()) {
+                switch (c.field()) {
+                case 1: crossing.id = static_cast<std::uint32_t>(c.uint()); break;
+                // A state this openRTS does not know: as closed.
+                case 2: crossing.state = static_cast<std::uint8_t>((std::min)(c.uint(), std::uint64_t{2})); break;
+                case 3:
+                    for (const auto item : c.uints()) crossing.items.push_back(static_cast<std::uint32_t>(item));
+                    break;
+                default: break;
+                }
+            }
+            if (!c.ok()) return std::nullopt;
+            m.crossings.push_back(std::move(crossing));
             break;
         }
         default: break;

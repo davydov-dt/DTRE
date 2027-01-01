@@ -47,6 +47,10 @@ public:
     void update(float elapsed, const std::vector<renderer::StreamedInstance>& visible, std::span<const SceneLists::Entry> entries,
                 const std::vector<const simulation::Train*>& trains, const glm::vec3& listener, audio::VoiceSink* sink,
                 float gain = 1.0f, const simulation::SpeedLimits* limits = nullptr);
+    // The states the server's interlocking gives (simulation::CrossingSystem::set_commands); null: none.
+    void set_commands(const simulation::CrossingSystem::Commands* commands) {
+        if (crossings_sim_) crossings_sim_->set_commands(commands);
+    }
     void stop_sound(audio::VoiceSink& sink);
     // The gates' and lights' frames of a crossing's shape (nullopt: not a crossing).
     [[nodiscard]] std::optional<std::vector<renderer::NodeAdjustment>> adjustments(const renderer::StreamedInstance& instance,
@@ -62,7 +66,7 @@ private:
     using Key = std::tuple<std::int32_t, std::int32_t, std::uint32_t>; // world tile, UiD
     using TileKey = std::pair<std::int32_t, std::int32_t>;
     struct Crossing {
-        formats::WorldObjectPlacement object;
+        formats::WorldObjectPlacement object; // its uid is this view's number: two tiles may have the same one
         glm::vec3 position{};
         bool closed = false;
         bool warned = false;
@@ -82,6 +86,7 @@ private:
     const simulation::TrackNetwork* network_;
     std::unique_ptr<simulation::CrossingSystem> crossings_sim_;
     std::map<Key, Crossing> crossings_;
+    std::uint32_t last_number_ = 0;
     std::map<TileKey, std::future<formats::WorldTile>> loading_;
     std::map<TileKey, formats::WorldTile> tiles_;
     audio::SoundBank bank_;

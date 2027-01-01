@@ -45,6 +45,13 @@ std::vector<bool> car_lights(const formats::WagonDefinition& car, const std::siz
     // STATIC and LOOSE trains show no lights (0x4F07D4, without an activity
     // service record).
     if (kind == TrainKind::static_train || kind == TrainKind::loose) return on;
+    // The tail of a train running reversed is its first car, Unit 4. Most
+    // carriages have only Unit 3 lamps and showed none there (RTS too): they
+    // burn those, at the free end (tail_lamp_turned; testers 2026-12-28).
+    const auto has_unit = [&](const LightUnit unit) {
+        return std::any_of(car.lights.begin(), car.lights.end(), [&](const auto& l) { return l.unit == static_cast<std::uint8_t>(unit); });
+    };
+    const bool tail_by_last = reversed && index == 0 && cars > 1 && !car.engine && !has_unit(LightUnit::first_reversed);
     for (std::size_t j = 0; j < car.lights.size(); ++j) {
         const auto& light = car.lights[j];
         if (light.states.empty()) continue;
@@ -54,9 +61,21 @@ std::vector<bool> car_lights(const formats::WagonDefinition& car, const std::siz
         if (index == 0) lit = lit || light_condition(light, reversed ? LightUnit::first_reversed : LightUnit::first, kind, cold_engine, world);
         if (index + 1 == cars) lit = lit || light_condition(light, reversed ? LightUnit::last_reversed : LightUnit::last, kind, cold_engine, world);
         if (index > 0 && index + 1 < cars) lit = lit || light_condition(light, LightUnit::middle, kind, cold_engine, world);
+        if (tail_by_last && light.unit == static_cast<std::uint8_t>(LightUnit::last))
+            lit = lit || light_condition(light, LightUnit::last, kind, cold_engine, world);
         on[j] = lit;
     }
     return on;
+}
+
+bool tail_lamp_turned(const formats::WagonDefinition& car, const formats::LightDefinition& light, const float forward,
+                      const std::size_t index, const std::size_t cars, const bool flipped) {
+    if (car.engine || cars < 2 || (index != 0 && index + 1 != cars)) return false;
+    if (light.unit != static_cast<std::uint8_t>(LightUnit::last) && light.unit != static_cast<std::uint8_t>(LightUnit::first_reversed)) return false;
+    // Near the middle: a lamp on the roof or the side, at no end.
+    if (std::abs(forward) < 1.0f) return false;
+    const bool at_train_front = (forward > 0.0f) != flipped;
+    return at_train_front != (index == 0);
 }
 
 void LightRunner::step(const formats::LightDefinition& light, const bool on, const float dt) {

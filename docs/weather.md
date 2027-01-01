@@ -303,7 +303,12 @@ on by default).
 - **Which glass.** The blended surfaces of the room he is in
   (`ModelLighting::room`, the cab shape's box) near its walls and facing
   out: the windscreen and the side windows; the gauges' glass inside, and
-  roof lights, stay dry (`rain_on_glass` in the models' shaders).
+  roof lights, stay dry (`rain_on_glass` in the models' shaders). The
+  windscreen no further than 0.6 m from the box's front, a sloping one
+  further, by its slope: the ЭП2Д's goes back by 0.9 m over its 1 m, and
+  until 2026-12-29 snow lay on its lower half alone (testers). Where a
+  model has no glass in an opening (the ЭП2Д's side windows) there is
+  nothing for drops and snow to lie on.
 - **Which glass, more.** Only large primitives (their box's middle extent
   at least 25 cm): a gauge's glass and its needle stay dry even close to
   the windscreen. Nor labels laid over a desk or a wall (a translucent

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <mutex>
 #include <atomic>
 #include <filesystem>
@@ -88,28 +89,26 @@ void on_uncaptured_error(WGPUDevice const*, const WGPUErrorType type, const WGPU
     }
     thread_last_error.size = (std::min)(text.size(), thread_last_error.text.size());
     if (thread_last_error.size > 0) std::memcpy(thread_last_error.text.data(), text.data(), thread_last_error.size);
-    std::fprintf(stderr, "WebGPU error %d: %.*s\n", static_cast<int>(type), static_cast<int>(text.size()), text.data());
-    std::fflush(stderr);
+    // Through std::cerr: the C streams do not reach the game's log window.
+    std::cerr << "WebGPU error " + std::to_string(static_cast<int>(type)) + ": " + std::string(text) + "\n" << std::flush;
+    // Lost by a call that wraps it (a frame's texture, a submit): wgpu-native
+    // takes it for a validation error and calls no lost callback, and the game
+    // stood still on its last picture with this line every frame.
+    if (text.find("device is lost") != std::string_view::npos) note_device_lost(text);
 }
 
 std::atomic<bool> lost_flag{false};
 std::mutex lost_mutex;
 std::string lost_reason;
 
-// The device lost while running (not destroyed by us at the end).
+// The device lost while running. wgpu-native gives the reason Destroyed for
+// every loss, and calls this only from a call the lost device refused, never as
+// we let the device go: Destroyed is no end of our own.
 void on_device_lost(WGPUDevice const*, const WGPUDeviceLostReason reason, const WGPUStringView message, void*, void*) {
-    if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_InstanceDropped
-        || reason == WGPUDeviceLostReason_FailedCreation)
-        return;
+    if (reason == WGPUDeviceLostReason_InstanceDropped || reason == WGPUDeviceLostReason_FailedCreation) return;
     const std::string text(message.data ? message.data : "",
                            message.data ? (message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0);
-    {
-        std::lock_guard lock(lost_mutex);
-        lost_reason = text.empty() ? std::string("unknown") : text;
-    }
-    lost_flag = true;
-    std::fprintf(stderr, "graphics: the device was lost (reason %d): %s\n", static_cast<int>(reason), text.c_str());
-    std::fflush(stderr);
+    note_device_lost(text);
 }
 
 void on_device(const WGPURequestDeviceStatus status, const WGPUDevice device, WGPUStringView,
@@ -799,6 +798,32 @@ std::uint32_t supported_sample_count(const WgpuDeviceContext& context, const std
 bool device_lost() noexcept { return lost_flag.load(); }
 
 void forget_device_lost() noexcept { lost_flag = false; }
+
+const void* mapped_bytes(const WGPUBuffer buffer, const std::size_t offset, const std::size_t size) noexcept {
+    return device_lost() ? nullptr : wgpuBufferGetConstMappedRange(buffer, offset, size);
+}
+
+void finish_reads(const WGPUDevice device) noexcept {
+    if (device && !device_lost()) wgpuDevicePoll(device, true, nullptr);
+}
+
+void note_device_lost(const std::string_view reason) {
+    // One line: an error's has its causes under it.
+    std::string line;
+    for (const char c : reason) {
+        if (c != '\n' && c != '\r' && c != ' ') line += c;
+        else if (!line.empty() && line.back() != ' ') line += ' ';
+    }
+    while (!line.empty() && line.back() == ' ') line.pop_back();
+    if (line.empty()) line = "unknown";
+    {
+        std::lock_guard lock(lost_mutex);
+        if (lost_flag) return;
+        lost_reason = line;
+        lost_flag = true;
+    }
+    std::cerr << "graphics: the device was lost: " + line + "\n" << std::flush;
+}
 
 std::string device_lost_reason() {
     std::lock_guard lock(lost_mutex);

@@ -155,6 +155,23 @@
   - модели сигналов с подобъектами;
   - `ScriptFiles`, `RTS_ShuntingAutoMode`.
 
+  В `ScriptFiles` можно указать скрипты для каждого симулятора:
+
+  ```
+  ScriptFiles (
+      ScriptFile ( sigscr.dat )
+      RTS_ScriptFile ( sigscr_RTS.dat )
+      ORTS_ScriptFile ( sigscr_openRTS.dat )
+  )
+  ```
+
+  openRTS берёт файлы одного вида: `ORTS_ScriptFile`, если они есть, иначе
+  `RTS_ScriptFile`, иначе `ScriptFile`. RTS берёт `RTS_ScriptFile`, иначе
+  `ScriptFile` (`rts1.exe`, `0x486CF0`), а `ORTS_ScriptFile` пропускает,
+  поэтому один `sigcfg.dat` годится для обеих. Файлов одного вида может
+  быть несколько. Если указанного файла нет, это ошибка в журнале; файлы
+  другого вида вместо него не берутся. Язык во всех трёх один и тот же.
+
   Читаются с семантикой RTS: ключевые слова без учёта регистра,
   неизвестные блоки пропускаются и перечисляются в отчёте.
 - **`Signal` мира:** маска `SignalSubObj` и `SignalUnits`. Голова — это номер

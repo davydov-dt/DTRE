@@ -54,6 +54,7 @@ namespace openrts::track {
 struct TrackAttachment;
 struct SignalLink;
 struct SignalHead;
+struct SignalUnit;
 struct TrackSignal;
 struct TrackItemsOwned;
 struct SpeedPostItem;
@@ -66,6 +67,7 @@ struct TrackLevelCrossing;
 void describe(reflect::Type<TrackAttachment>& type);
 void describe(reflect::Type<SignalLink>& type);
 void describe(reflect::Type<SignalHead>& type);
+void describe(reflect::Type<SignalUnit>& type);
 void describe(reflect::Type<TrackSignal>& type);
 void describe(reflect::Type<TrackItemsOwned>& type);
 void describe(reflect::Type<SpeedPostItem>& type);
@@ -133,13 +135,40 @@ struct SignalHead {
     bool operator==(const SignalHead&) const = default;
 };
 
+// What the route database (.rtsdb) says of a signal one way (its
+// SignalUnit; docs/reverse/dispatcher.md): its name (the letter, "М14";
+// "": none), UnitFlags (SignalUnitFlags) and DefaultAspect ("STOP"). Each
+// told alone: one not told is as the project's own .rtsdb has it, with no
+// unit there RTS's own (no name, 0, STOP).
+struct SignalUnit {
+    std::optional<std::string> name;
+    std::optional<std::uint32_t> flags;
+    std::optional<std::string> default_aspect;
+    bool operator==(const SignalUnit&) const = default;
+    [[nodiscard]] bool told() const noexcept { return name || flags || default_aspect; }
+};
+// UnitFlags' bits. `entry`: an entry signal, by the data only (on the
+// installed routes nearly all with it are named Н, Ч, НД, 1Ч and the like,
+// a few such names are without it); the console's map draws it red;
+// `open`, `block`: how the console starts it, opened by itself with the
+// line before it, or as an automatic block signal (both set: open). The
+// other bits are not known.
+namespace signal_unit_flags {
+inline constexpr std::uint32_t entry = 0x1, open = 0x2, block = 0x4, known = entry | open | block;
+}
+
 // An RTS signal: `sub_objects` the SignalSubObj mask (bit n: sub-object n
 // shown), the heads, the world object's StaticFlags and CollideFlags.
+// `unit`: what the route database says of its heads, `unit_back`: of the
+// ones for the trains the other way (`backward`: a mast with both is two
+// signals to RTS, each with its unit).
 struct TrackSignal final : scene::ComponentOf<TrackSignal> {
     std::uint32_t sub_objects = 0;
     std::vector<SignalHead> heads;
     std::uint32_t static_flags = 0;
     std::uint32_t collide_flags = 0;
+    SignalUnit unit;
+    SignalUnit unit_back;
 };
 
 // The kinds of TDB items the scene holds (formats::to_string's: "signal",

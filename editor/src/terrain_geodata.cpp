@@ -6,6 +6,8 @@
 
 #include "terrain_geodata.hpp"
 
+#include "mark_layers.hpp"
+
 #include <openrts/assets/terrain_tile.hpp>
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/core.hpp>
@@ -290,6 +292,17 @@ bool TerrainTools::set_anchor(const std::optional<formats::GeoAnchor>& anchor, s
     g.clip = false;
     g.map_note.clear();
     return true;
+}
+
+bool TerrainTools::tie_start(const formats::GeoPoint& at, std::string& error) {
+    const auto start = start_tile();
+    return set_anchor(formats::GeoAnchor{.tile_x = start.first, .tile_z = start.second, .latitude = at.latitude, .longitude = at.longitude}, error);
+}
+
+std::vector<TerrainKey> TerrainTools::route_tiles() {
+    geodata_see_ground();
+    if (!geo_->project_tiles.empty() || !frame_.project) return geo_->project_tiles;
+    return {start_tile()};
 }
 
 json5::Value TerrainTools::geodata_place() {
@@ -1139,6 +1152,9 @@ void TerrainTools::draw_geodata_map() {
         const auto a = to_screen(g.box->north, g.box->west), b = to_screen(g.box->south, g.box->east);
         list->AddRect(a, b, IM_COL32(255, 220, 60, 255), 0.0f, 0, 2.0f);
     }
+    // The layers of marks and lines.
+    if (frame_.over_map)
+        frame_.over_map(list, MapPicture{.pos = p0, .size = {p1.x - p0.x, p1.y - p0.y}, .middle = {c[0] / world, c[1] / world}, .scale = world * scale});
     // The point the project is tied to (orange); the one being put in its
     // place (white).
     const auto mark = [&](const double latitude, const double longitude, const ImU32 colour) {

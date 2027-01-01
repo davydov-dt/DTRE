@@ -96,6 +96,11 @@ struct SavpeTimetableStop {
     // Worked out with the times (savpe_make_times, not saved): the earliest
     // arrival the limits allow; a hand-set one before it cannot be kept to.
     double earliest = -1.0;
+    // Not ticked, between the first and the last ticked one: when the train
+    // goes through it (its far end, s of the day), for the player alone
+    // (testers 2026-12-28). Saved as a `pass` line after the stop's (older
+    // openRTS skips it).
+    double passing = -1.0;
     [[nodiscard]] bool too_early() const noexcept { return set_arrival >= 0.0 && arrival >= 0.0 && earliest >= 0.0 && arrival + 0.5 < earliest; }
 };
 
@@ -122,6 +127,14 @@ struct SavpeTimetable {
     // lines, only when they are not the usual (older openRTS skips them).
     std::string voice;
     bool doors_first = false;
+    // Arriving, the stop's name alone, no "следующая" (testers 2026-12-28;
+    // off). Saved as an `arrival` line when so (older openRTS skips it).
+    bool arrival_alone = false;
+    // The last stop told of ahead ("перед конечной"), 200 m before its
+    // platform; not: at the platform (testers 2026-12-28; both once more
+    // after the stop, SavpeDevice::terminus_before). Saved as a `terminus`
+    // line when not.
+    bool terminus_ahead = true;
 };
 // The stops between a timetable's first and its last ticked one: made
 // (ticked) and passed (not).
@@ -212,6 +225,10 @@ struct SavpeLimits {
 // `driving.braking`; without, at `driving.acceleration` both ways.
 [[nodiscard]] double savpe_running_time(const SavpeLimits& limits, double from, double to, double train_length, float max_speed,
                                         SavpeDriving driving, const SavpeHauled* hauled = nullptr);
+// The same run's seconds from its start to each place of `through` (metres
+// along the route, rising, between the two), the whole run's last.
+[[nodiscard]] std::vector<double> savpe_running_times(const SavpeLimits& limits, double from, double to, double train_length, float max_speed,
+                                                      SavpeDriving driving, const SavpeHauled* hauled, std::span<const double> through);
 
 // A new timetable of the path's stops: all ticked, standing 30 s at a
 // halt, 60 s at a station.
@@ -223,6 +240,10 @@ struct SavpeLimits {
 // set by hand is kept (the day it falls in: the one nearest the earliest
 // arrival), the times after it go on from there. A passenger train with
 // its traction (`kind`, `hauled`) runs by it, else as a multiple unit.
+// Between them the stops not ticked get their `passing`: the run's time
+// there, the brakes tried before it, the red signal after it, the rest of
+// the way's time to spare (its rounding, an arrival set by hand) spread
+// over the run evenly.
 void savpe_make_times(SavpeTimetable& timetable, const std::vector<double>& along, const SavpeLimits& limits, double train_length,
                       float max_speed);
 // A worked-out arrival on the timetable's 30 s (testers 2026-12-21): down

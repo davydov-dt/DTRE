@@ -2,6 +2,7 @@
 
 #include <openrts/server/signalling_host.hpp>
 #include <openrts/server/signalling_route_host.hpp>
+#include <openrts/signalling/route_corrections.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -249,12 +250,16 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
                             tr("--signalling-route is left out: the consoles have the trainer's line (--signalling-line), one line a server"));
         } else {
             std::string why;
-            s.signalling_route_ = SignallingRouteHost::start(game, route.network(), route.signals(), route.route_database(), settings.route, settings.data, why, lines, &route.line());
+            const auto corrections = signalling::load_route_corrections(route.vfs(), settings.route, &lines);
+            s.signalling_route_ = SignallingRouteHost::start(game, route.network(), route.signals(), route.route_database(), settings.route, settings.data, why, lines, &route.line(), &route.level_crossings(), route.speed_limit(), &corrections);
             if (!s.signalling_route_) lines.push_back(std::string(tr("error: ")) + why + tr("; the server runs without the interlocking"));
+            else if (settings.signalling_compare) lines.push_back(s.signalling_route_->compare(true));
         }
 #else
         lines.push_back(std::string(tr("error: ")) + tr("this build of the server has no interlocking on the route (--signalling-route)"));
 #endif
+    } else if (settings.signalling_compare) {
+        lines.push_back(std::string(tr("error: ")) + tr("--signalling-compare is left out: it compares the interlocking on the route, which is off (--signalling-route)"));
     }
     lines.push_back(trf("listening on port %u", static_cast<unsigned>(s.tcp_->port())));
     return session;

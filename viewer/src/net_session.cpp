@@ -1056,6 +1056,20 @@ void NetSession::v2_messages(const double t) {
                 car_works_changed_ = true;
             }
             break;
+        case MessageType::level_crossings:
+            if (auto told = net::v2::decode_level_crossings(message.body)) {
+                if (told->whole) {
+                    crossing_items_.clear();
+                    level_crossings_.clear();
+                    std::cout << trf("net: the server's interlocking closes and opens %zu level crossings", told->crossings.size()) << std::endl;
+                }
+                for (auto& crossing : told->crossings) {
+                    if (told->whole) crossing_items_[crossing.id] = std::move(crossing.items);
+                    if (const auto it = crossing_items_.find(crossing.id); it != crossing_items_.end())
+                        for (const auto item : it->second) level_crossings_[item] = static_cast<simulation::CrossingState>(crossing.state);
+                }
+            }
+            break;
         case MessageType::mod_event:
         case MessageType::mod_event_latest:
         case MessageType::mod_list:

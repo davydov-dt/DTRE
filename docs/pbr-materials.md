@@ -222,7 +222,11 @@ shape's entries, below), not with a kind of train. How much of it shows
 (`ModelLighting::snow_cover`, 0..1) is the scene's: none in summer, 0.8 in
 winter from the start, all of it after some 4 minutes of a snowfall,
 gone in some 10 minutes after one outside winter. It grows from the
-thickest snow (the alpha's highest) out. Off with "Rain and snow".
+thickest snow (the alpha's highest) out. Off with "Rain and snow", or
+alone with "Snow on the bodies" beside it (2026-12-30; the panel's World
+tab, on by default): the falling snow, the snow on the cab's glass and the
+snow from the wheels stay. The new renderer draws them; RTS's reads only a
+material's base colour.
 
 ### Mask layers (2026-12-20)
 

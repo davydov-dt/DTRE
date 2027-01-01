@@ -97,6 +97,8 @@ enum class TrackBuildIssueKind : std::uint8_t {
     item_off_track,   // an object on the track whose track is not built: its item left off it
     head_way_not_found, // a new or moved head's way (SignalHead::route) not ahead of it: its links left as they were
     span_past_node,   // a platform or siding longer than its track node runs on: its last end at the node's end
+    signal_unit,      // a signal's name or flags the .rtsdb cannot have (project/signal_units.hpp)
+    route_point,      // a route point or station route of the .rtsdb the track has left (the same)
 };
 // `message` English with "%s" for `arguments` (the interface translates it).
 struct TrackBuildIssue {

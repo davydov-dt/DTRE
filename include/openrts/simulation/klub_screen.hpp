@@ -59,6 +59,13 @@ struct KlubScreenInputs {
     // the game: the testers, 2026-11-21, could not see which signal the ЭК
     // took).
     bool objects_line = true;
+    // openRTS's map (testers 2026-12-28): the objects along the entered
+    // track's way, its switches (klub_switch_item) with them, in place of
+    // those on the train's own (`way_known`: the map has the way). `map`:
+    // it is on; "без ЭК" the КЛУБ has no place on it, no objects.
+    bool map = false;
+    bool way_known = false;
+    std::span<const KlubTrackItem> way_items;
     std::span<const std::pair<std::u16string, std::u16string>> station_names;
 };
 

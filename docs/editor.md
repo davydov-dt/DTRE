@@ -896,8 +896,9 @@ TEXTURES with the seasons and night, TERRTEX, ENVFILES, SOUND, MATERIALS.
 - terrain `.t`, `_y.raw`, `_f.raw`, until stage 3;
 - `.tdb`, `.rdb` and the route's `tsection.dat`, until stage 4;
 - `sigcfg.dat` and `sigscr.dat`, which stay (settled, 9);
-- PATHS, ACTIVITIES, `.rtsdb`, electrification, `ttype`, `speedpost`,
-  `carspawn` and the other `.dat` files.
+- PATHS, ACTIVITIES, `.rtsdb` (its signals' part is the track scene's
+  since 2026-12-28: stage 5, part 10), electrification, `ttype`,
+  `speedpost`, `carspawn` and the other `.dat` files.
 
 **Checks:** `route_convert_test` and a script for installed routes.
 - Every `.w` object is accounted for by kind.
@@ -1128,7 +1129,14 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
 - **The gizmo** (ImGuizmo): moving, turning, scaling; Local/World; the
   pivot the active object's, the centre or each one's own; snap steps,
   Ctrl the other way; onto the ground, along its normal or onto the track
-  (`TrackNetwork::locate`); Shift + drag copies.
+  (`TrackNetwork::locate`); Shift + drag copies, one step of the undo with
+  its way. The picture is a button of ImGui's, and ImGuizmo takes a click
+  only where no item is: for its call the button is put aside
+  (`PictureAside`). Until 2026-12-28 it was not, and a drag of an arrow drew
+  the choosing box. The test `openrts.editor_gizmo` drags the arrows, the
+  rings and the handles with the mouse in the whole editor;
+  `OPENRTS_TEST_POINTER=<file>` does it in the game (automated runs: a line
+  a frame, `move <x> <y>`, `down 0`, `up 0`, `wait`).
 - **Commands:** Ctrl+D, Delete, Ctrl+C/V (JSON5 on the clipboard, new ids,
   onto the ground under the cursor), Ctrl+G groups, Ctrl+A chooses all in
   the chosen's scenes (nothing chosen: in the tile under the camera, or in
@@ -1858,7 +1866,8 @@ with it). Before, new tiles came only from a heightmap's import.
 - one's own image (PNG or JPG), tied by its corners' latitude and
   longitude or by 2–3 control points: 2 points give a similarity, 3 an
   affine map;
-- a source of XYZ tiles: a URL template and the largest zoom.
+- a source of XYZ tiles: a URL template and the largest zoom;
+- marks and lines out of a `.gpx` or `.kml` file (at the end of this part).
 
 Each overlay has its own opacity and order.
 
@@ -1955,7 +1964,8 @@ Each overlay has its own opacity and order.
   and what the tiles' loading keeps to; "Add an overlay": a name, an
   image tied by its corners or by pins (a pin's button puts it on the
   ground under the picture's centre) or map tiles.
-- **MCP:** `terrain_overlay` (list, add, set, remove; `list` gives the
+- **MCP:** `terrain_overlay` (list, add, set, remove, and for marks
+  `marks` and `show`, below; `list` gives the
   overlays with their status, the cache's counts, the attributions
   shown, the pictures made).
 - Tests: `editor_overlay` (files written and read back, OSM's
@@ -2008,6 +2018,70 @@ Each overlay has its own opacity and order.
     under that station's tracks in the 700 m view (a route is placed by
     its builders by hand; the overlays follow MSTS's map as the route
     has it, and pins are the way to line an image up with the route).
+
+**Marks and lines out of .gpx and .kml (2026-12-27).** A track recorded on
+the ground, or drawn in a map program, as a layer of its own: kilometre
+posts, signals, the tracks' lines where the satellite pictures and OSM are
+out of date.
+- **Files:** a third `kind` of `Overlays/<name>.overlay.json5`, `marks`:
+  `file` (`Overlays/<name>.gpx`, `.kml` or `.kmz`, the layer's own copy),
+  `colour` (`"#rrggbb"`, what has no colour in the file), `own_colours`
+  (true: the file's colours are kept; false: one colour for all of it),
+  and `shown`, `opacity`, `order` as the others have. The file added is
+  copied into the folder and never changed.
+- **What is read** (`formats/geo_marks.*`, with a small XML reader of its
+  own):
+  - GPX 1.0 and 1.1: `wpt`, `rte`, `trk`; a track's segments stay apart;
+    a colour from Garmin's `DisplayColor`;
+  - KML 2.x: `Placemark` with Point, LineString, LinearRing, Polygon (its
+    outlines), MultiGeometry, `gx:Track`; the names of Folder and Document;
+    the line's and the icon's colour from Style and StyleMap of the same
+    file; a `.kmz`: its first `.kml`;
+  - UTF-8, UTF-16, windows-1251.
+- **What is not:** nothing is loaded from the network: NetworkLink, the
+  icons' addresses, GroundOverlay are counted, and the window says so in
+  one line. DOCTYPE is passed over, its entities are not expanded. At most
+  64 MB, a million points, 100 elements in one another. A file that does
+  not read is refused with the reason and the line. Points with wrong
+  coordinates are left out and counted.
+- **In the picture:** the lines lie on the ground, a little above it, with
+  a point every 8 m near the camera and every 32 m farther, up to 10 km;
+  where there is no ground, at height zero. They are drawn over the frame
+  after the tone curve (`viewer/src/editor_map_lines.*`): two to six pixels
+  wide with a thin dark rim, faint behind a hill or a train. The marks are
+  pins with their names; far ones are dots without a name. No name lies on
+  another: the nearer one stays. The ground's edits move them.
+- **Speed:** the file is read and placed on a thread of its own; only the
+  terrain tiles round the camera are laid on the ground, 1.5 ms a frame at
+  most, and nothing is worked out again while nothing changes.
+- **The place** is the project's own (`formats/route_geo.*`, stage 7): tied
+  to another point of the globe, the marks go there too. A project with no
+  place yet is offered "Tie it by the file's middle": its start tile goes
+  there, one step of the undo.
+- **The window:** "Add marks and lines (.gpx, .kml)" opens the system's
+  dialog (several files at once). A layer says how many marks and lines
+  it has and what was left out; its colour, "The file's own colours",
+  "Show it" (the camera over the file's middle), "The list" with a search
+  by names, folders and descriptions: a click takes the camera there. A
+  layer farther than 10 km from the project's ground says how far it is.
+  The same marks and lines are on the map of the geodata window.
+- **Undo:** adding, removing and changing any overlay, a picture's too, is
+  a step of the undo. A layer of marks is removed with its copy of the
+  file; the undo brings both back.
+- **MCP:** `terrain_overlay`: `add` with `kind` marks and `file`; `marks`
+  (the marks and lines with their places; `query`, `limit`); `show` (the
+  Edit camera over one, by `index` and `line`, or over the file's middle);
+  `list` gives `metres_from_route` for a far one.
+- **Left out on purpose:** the track is not pulled to the lines, and no
+  signals or posts are made of the marks.
+- Tests: `geo_marks` (both formats, folders, colours, gaps, entities,
+  CDATA, encodings, broken files with their lines, depth, DOCTYPE),
+  `editor_marks` (a known latitude and longitude on its tile and metres by
+  both kinds of tie; the lines cut at the tiles' edges; names never over
+  one another; the layer added, undone, done again, read again, changed,
+  removed, placed anew; the lines on the ground and without it; 60 000
+  points and 5000 marks; the window with a mouse; MCP; the built route
+  without the layer).
 
 ### 3.5 The converter: terrain into openRTS's own
 
@@ -3738,6 +3812,70 @@ the ground):**
   built: current under the wire, none past its end; the project's own
   files left alone).
 
+**Built 2026-12-28, part 10 (a signal's RTS values):**
+
+- **What a signal keeps**: its `.rtsdb` unit, `TrackSignal::unit` (and
+  `unit_back`, for its heads that face the other way, which are a signal
+  of their own to RTS): the name (the letter a console and the game
+  show), `UnitFlags`, `DefaultAspect`. The converter takes each unit to
+  its signal the way the game does (docs/reverse/dispatcher.md): Kuban's
+  1405 units and 901 names all land on a signal.
+- **"Not told"**: a field the scene does not have. It is then as the
+  project's own `.rtsdb` (in `Content/`) says for that signal, and with
+  none there no name, 0 and `STOP`. So a project converted before this
+  day opens as before and loses nothing. What the scene tells wins over
+  the file: a unit edited by hand in `Content/` is not seen once the
+  scene tells its field.
+- **The build** writes the units into the built route's `.rtsdb`: a moved
+  signal keeps its name at its new place, a new one gets a unit, a
+  removed one's goes. The rest (route points, station routes, segments,
+  blocks openRTS does not know) stays byte for byte, and with nothing
+  changed the whole file does. With no `.rtsdb` in the project one is
+  written once a signal of the scene says something. Names saved by a
+  console into the built route are not taken into the project: the file
+  is put aside as `Library/<name>.built.rtsdb` and the build says so.
+- **Route points and station routes stay where they are**: they lie on
+  the track, not on signals. Those a changed track has left are told in
+  Problems, not guessed.
+- **The window** (Track objects, a signal chosen): "Letter", "Type"
+  (the sigcfg shape), "Default aspect", the ticks "Entry signal"
+  (`UnitFlags` 1), "Open from the start" (2) and "Automatic block" (4);
+  other bits are kept and shown as a number. 2 and 4 are CONFIRMED
+  (docs/reverse/dispatcher.md); 1 as an entry signal is PROBABLE, by the
+  data: on the installed routes nearly all with it have an entry signal's
+  name (Kuban all 56), a few such names are without it, and the code only
+  marks it red on the console's map. `DefaultAspect` is written, but RTS
+  holds no aspect by it at the route's load (CONFIRMED, the same page).
+  Then each head's type, of those that fit its
+  part, and its way. "Raw RTS values", closed: `UnitFlags` whole,
+  `StaticFlags`, `CollideFlags`, a head's flags and angle; its TDB item
+  is only shown. Several signals at once: a value they differ in is
+  shown as mixed, a change is one step for all.
+- **Placing**: after the click the letter is typed at once. Enter in the
+  empty field takes the name offered there: the next odd number after М
+  and plain numbers, the next number after the others, or the last two
+  names' own step. A click in the picture gives the name typed so far;
+  Esc drops it. A copied signal has no letter.
+- **Letters are drawn** beside the signals' marks (within 350 m) and on
+  the Track map when it is near enough to read them.
+- **Problems**, the kind "Signals' letters": two signals of one station
+  with one name (Kuban has 5 such names of its own), two at one place, a
+  unit with no signal, route points off the track. Worked out in the
+  background: the stations take up to 1.3 s on a big route.
+- **What the installed routes show** (all of them counted): every head
+  has the type its shape names for that part, so a signal's type is
+  chosen as a shape first. A part marked `BACK_FACING` always has its
+  item facing the other way (1724 of 1724 signals facing both ways): a
+  head shown on such a part now governs the trains the other way.
+- **MCP:** `track_signal_values` (one or several; read or set),
+  `track_place_signal` with `letter`, `track_signal_head` with `type`.
+- **Not done**: a head's links and its TDB item by hand (its way sets the
+  links); moving a route point or a station route.
+- Tests: `signal_units` (the converter, the scene's file, the build:
+  the rest byte for byte), `editor_signal` (the window, the undo, MCP,
+  Problems), `track_scene` with a content root (every installed route's
+  units there and back).
+
 ## Before stage 6: a small acceptance run (plan, 2026-12-20)
 
 Stages 1–5 were built in two weeks and checked by tests and captures; no
@@ -5046,7 +5184,8 @@ by stage 3 (when the tools edit):
     `terrain_overlay`; (2026-12-20) `terrain_add_tiles`,
     `terrain_remove_tile`, `terrain_trash`, `terrain_trash_restore`,
     `terrain_trash_delete`, `terrain_new_ground`; (2026-12-21)
-    `terrain_geodata` (stage 7);
+    `terrain_geodata` (stage 7); (2026-12-27) `terrain_overlay` with layers
+    of marks and lines (3.4);
 - stage 4: connectors near a point, a section to a connector, a free
   stretch, a stretch by formulas, a line of several tracks, checking the
   track. Built (2026-12-18): `track_library`, `track_connectors`,
@@ -5055,7 +5194,8 @@ by stage 3 (when the tools edit):
   `track_check`, `track_limits`;
 - stage 5: an object onto the track, a signal's type, making pickets.
   Built (2026-12-18): `track_signal_shapes`, `track_place_signal`,
-  `track_object_attach`, `track_signal_head`, `track_check_signals`;
+  `track_object_attach`, `track_signal_head`, `track_check_signals`,
+  `track_signal_values` (2026-12-28);
   `track_speed_post_models`, `track_place_speed_post`,
   `track_speed_post`, `track_chainage` (part 3); `track_place_platform`,
   `track_platform`, `track_level_crossing_models`,
@@ -5206,6 +5346,8 @@ splines.
   `track/src/catenary.cpp`, `catenary_lay.cpp`, `way.cpp`,
   `renderer/src/catenary_shape.cpp`, `project/src/catenary_power.cpp` and
   `editor/src/catenary_tools.cpp`: the contact line (part 9).
+  `project/src/signal_units.cpp` and
+  `editor/src/track_signal_values.cpp`: a signal's RTS values (part 10).
 - `assets/src/scatter.cpp`, `editor/src/scatter.cpp`,
   `editor/src/fill_row.cpp`, `editor/src/fill_tools.cpp`: the scatter
   brush and the rows of objects (stage 8, parts 1 and 2);

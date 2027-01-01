@@ -61,6 +61,7 @@ struct Changes {
     std::vector<std::pair<SignalId, SignalState>> signals;
     std::vector<std::pair<std::pair<StretchId, std::uint8_t>, StretchTrackState>> stretches;
     std::vector<std::pair<StationId, StationState>> stations;
+    std::vector<std::pair<RoadId, RoadCrossingState>> road_crossings;
     std::vector<RouteInstance> routes;  // new and changed
     std::vector<RouteInstanceId> ended; // gone
     std::optional<std::vector<TrainMark>> trains;
@@ -321,7 +322,12 @@ public:
 //      compound one each by itself, and asks for none;
 //   7  rules 18: the three yellows. An older console has two there;
 //   8  a train's cars and locomotives for its card (train_papers.hpp), asked for by
-//      the console: an older one never asks, nothing of the state is of it.
+//      the console: an older one never asks, nothing of the state is of it. The
+//      cargoes' ЕТСНГ codes came into it later and need no level: they stand
+//      beside the words, and a program that does not know them reads the words;
+//   9  rules 22: the level crossings' states, their directives (CloseCrossing) and
+//      reasons. An older console is told which are closed beside its trains, as before;
+//   10 rules 25: when a trap switch goes back by itself (SwitchState::return_at).
 // To a console of an older level the server writes the nearest of what that
 // console knows, in the state, in its changes and in the hash it checks its
 // copy against: such a console works as it did, without the new words. (A
@@ -329,11 +335,12 @@ public:
 // again without end.) A new word of the wire raises the level. A server says
 // its own in its answer to a seat (Hello::level): of an older one a console
 // asks nothing it has no words for.
-inline constexpr int console_level = 8;
+inline constexpr int console_level = 10;
 // The level the state's words are all known from (the aspects of levels 2 and
-// 7, a route's source of level 4, the compound routes of level 6): a console
-// of it or above gets the state, its changes and its hash as they are.
-inline constexpr int state_level = 7;
+// 7, a route's source of level 4, the compound routes of level 6, the level
+// crossings of level 9, the trap switches' time of level 10): a console of it or
+// above gets the state, its changes and its hash as they are.
+inline constexpr int state_level = 10;
 [[nodiscard]] Aspect for_level(int level, Aspect aspect) noexcept;
 void for_level(int level, State& state);
 void for_level(int level, Changes& changes);

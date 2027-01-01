@@ -171,6 +171,24 @@ struct OverlayPicture {
     std::vector<std::vector<std::uint8_t>> levels;
 };
 
+// The marks' layers' lines round the camera (docs/editor.md 3.4), for the
+// game to draw over the ground: runs of points, metres from tile (tile_x,
+// tile_z)'s centre (x east, y up, z north). A point's colour with an alpha
+// above 0 has a line from it to the next one; before and after a run stands
+// one point more, its end again (the line ends there) or a place straight
+// ahead (cut at a tile's edge, it goes on in another run), so that four
+// points in a row are a line, the one before it and the one after.
+struct MapLines {
+    struct Point {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        std::array<std::uint8_t, 4> colour{}; // straight sRGB, alpha the layer's opacity
+    };
+    std::int32_t tile_x = 0;
+    std::int32_t tile_z = 0;
+    float reach = 10000.0f; // metres from the camera: gone there
+    std::vector<Point> points;
+};
+
 // What the viewer tells the editor each frame.
 struct FrameState {
     ImTextureID game_texture = 0; // the game's picture (the last frame drawn)
@@ -561,6 +579,8 @@ public:
     // The map overlays' pictures of the terrain tiles round the Edit camera
     // (3.4; none while Show > Map overlays is off).
     [[nodiscard]] std::vector<std::shared_ptr<const OverlayPicture>> overlay_pictures() const;
+    // The lines of its layers of marks round the Edit camera (nullptr: none).
+    [[nodiscard]] std::shared_ptr<const MapLines> map_lines() const;
     // The undo stack, while a project is open (the inspector's lamps' steps
     // go on it too); none without one.
     [[nodiscard]] UndoStack* shared_undo() noexcept;

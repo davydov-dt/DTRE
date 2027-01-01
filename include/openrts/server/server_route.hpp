@@ -18,6 +18,7 @@
 #include <openrts/simulation/stock_rules.hpp>
 #include <openrts/formats/route_database.hpp>
 #include <openrts/formats/route_geo.hpp>
+#include <openrts/formats/route_world.hpp>
 #include <openrts/formats/train_path.hpp>
 #include <openrts/industry/load.hpp>
 #include <openrts/net/snapshot.hpp>
@@ -77,6 +78,7 @@ public:
     [[nodiscard]] const core::Vfs& vfs() const noexcept { return vfs_; }
     [[nodiscard]] const core::VirtualPath& route_path() const noexcept { return route_; }
     [[nodiscard]] const std::string& route_id() const noexcept { return route_id_; } // the .trk RouteID
+    [[nodiscard]] float speed_limit() const noexcept { return speed_limit_; }        // the .trk's SpeedLimit, m/s (0: none)
     [[nodiscard]] const formats::RouteGeo& geo() const noexcept { return geo_; }     // where it is on the globe
     [[nodiscard]] const RouteCounts& counts() const noexcept { return counts_; }
     [[nodiscard]] simulation::TrackNetwork& network() noexcept { return *network_; }
@@ -90,6 +92,8 @@ public:
     // a route with nothing but .trk's Electrified, one without a wire): what
     // an engine for this route is chosen by. The one above when there is one.
     [[nodiscard]] const simulation::Electrification& line() const noexcept { return electrification_ ? *electrification_ : *line_; }
+    // The world's LevelCr objects (the consoles' diagrams: signalling/route_crossings.hpp).
+    [[nodiscard]] const std::vector<formats::WorldObjectPlacement>& level_crossings() const noexcept { return level_crossings_; }
     [[nodiscard]] const std::vector<formats::TrainPath>& paths() const noexcept { return paths_; }
     // A path by file stem or TrPathName, case ignored.
     [[nodiscard]] const formats::TrainPath* path(std::string_view name) const;
@@ -228,6 +232,8 @@ private:
     std::unique_ptr<simulation::SignalSystem> signals_;
     std::unique_ptr<simulation::Electrification> electrification_;
     std::unique_ptr<simulation::Electrification> line_; // line(), when that is null
+    std::vector<formats::WorldObjectPlacement> level_crossings_;
+    float speed_limit_ = 0.0f;
     std::vector<formats::TrainPath> paths_;
     std::map<std::string, std::unique_ptr<formats::WagonDefinition>> wagons_; // by folder\name.ext, lower case
     std::vector<std::pair<std::string, std::uint32_t>> signal_names_;           // name, TDB item; by name

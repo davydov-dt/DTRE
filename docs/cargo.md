@@ -21,7 +21,8 @@ grows with its load, so the train feels it.
   several points it pours into a car at each ("Several points").
 - **A rack** (5, 7, 16) fills a tank at a hundredth of its speed, as
   RTS, a tank at each of its points; Ctrl+Num3 drains them (then it is
-  ready again, not filling them by itself).
+  ready again, not filling them by itself), whatever is in them. Without
+  a CargoType it pours, as RTS: 5 water, 7 diesel, 16 oil.
 - **Fuel and sand** (rts1.exe 0x4E59A0): a diesel rack (7) fills a
   diesel locomotive's tank at PickupSpeed l/s up to its `.eng`'s
   MaxDieselLevel (5000 l when none, as RTS's DLL host), a sand box (10)
@@ -31,7 +32,8 @@ grows with its load, so the train feels it.
   reads it as `FuelAmount` and burns it at its `FuelConsuming`.
 - **A trestle** (13) empties a loaded car standing over it at the car's
   DumpSpeed (else the pickup's), below its DumpMaxVelocity; one car at
-  each of its points.
+  each of its points. Any cargo, unless its file names its own ("A
+  trestle for given cargoes").
 - **A crane or a platform** (12, 14, 15), active with a car standing in
   its area, opens the **"Load cargo"** window: the car (of those in its
   area), the loading area, how the load is placed (centre, front, back,
@@ -109,6 +111,45 @@ points and fill twice as fast, or by none):
   stock and state are still each computer's own. From step 3 of protocol
   v2 on (`net-protocol-v2.md`: all motion on the server, cargo with one
   writer), the server computes the pickups and the clients show them.
+
+## A trestle for given cargoes
+
+**openRTS's own** (2026-12-29, a tester's request): an unloading trestle
+(PickupType 13) may take only the cargoes its file names. RTS reads no cargo
+for it and empties any car of bulk; without these lines openRTS does the same.
+
+In the shape's `.sd`, in `ESD_Pickup_Object`, one cargo:
+
+```
+PickupType ( 13 0 )
+CargoType ( SAND )
+```
+
+or several:
+
+```
+PickupType ( 13 0 )
+CargoTable (
+	Item ( PILE SAND SAND )
+	Item ( PILE GRAVEL GRAVEL )
+)
+```
+
+- A cargo is named by its ID, any case: RTS's or openRTS's own
+  (`SUGARBEET`). A name that is no poured cargo is left out and told in the
+  log; with none known left the trestle takes everything.
+- A car with another cargo is not unloaded: "Only this is unloaded here:
+  sand". Of a car with two cargoes only the named one goes.
+- A car loaded by its file whose cargo nobody has named is unloaded.
+- Destinations: a car with another cargo does not go there, by hand neither;
+  the named cargoes count over the track label's words. With a trestle of no
+  list beside it at the same place, the place takes everything, as before.
+- It is the shape's: one for all its copies on the route. Another cargo needs
+  a copy of the shape under another name.
+- Racks and cranes read no such list.
+
+openRTS: `Pickup::takes` (`simulation/src/cargo.cpp`), `Industry::takes_only`;
+`tests/cargo_sim_test.cpp`, `industry_test.cpp`.
 
 ## A car's weight limit
 
@@ -261,7 +302,8 @@ masses**, and the pickups work it:
   from the head that take the cargo, the rest not named. A named one is as any
   cargo of that kind: its name in "Cargo information", the loading window, the
   train sheet and the cargo statistics, its own places to be unloaded. Group
-  by group: the train sheet, its cars chosen and the cargo's name written.
+  by group: the train sheet, its cars chosen and the cargo's name or its ЕТСНГ
+  code written.
 - **A mix is picked once,** where the consist is put, by the train's number
   and the car's place in it (`simulation::name_own_cargoes`): the same train
   gets the same cargoes. The server and the players get each car's kind as if
@@ -315,7 +357,9 @@ reaches, named by the siding's label. «Карьер п.3 (погр. щебня)
 place «Карьер», track 3, which loads; pickups of one station and purpose
 are one place («пути 1–4»). A trestle or a crane names no cargo in its
 file, and a rack's is often not the label's, so the label's word decides
-what is unloaded there. Not places for cars: locomotives' equipping and
+what is unloaded there: «зерно» is RTS's grain and openRTS's wheat, rye, barley,
+corn and peas, «элеватор» these, bran and the two seeds, «комбикорм» the
+cereals, the meal and the bran. Not places for cars: locomotives' equipping and
 fuel, depots, washing, platforms, main tracks. A pickup by a track whose
 label says no work is taken only when nothing surer suits.
 `openrts-industry-check <installation> <route>` prints a route's places.
@@ -398,10 +442,16 @@ to its places on the track.
   `TRAINS/TRAINSET/DEFAULT/openRTSCargo.dat` (its pack
   `PACKS/openrts-cargo.zip`; a mod may hold another): `Cargo ( ID ( ASH )
   Name ( "Ash" ) RussianName ( "Зола" ) Density ( 1000 ) Pile ( 0.3 )
-  LoadingType ( PILE ) Texture ( oRTSCargo_ash ) )`. Twenty-three come with
-  openRTS (the testers' densities): thirteen poured, ash, clay, gypsum,
+  LoadingType ( PILE ) Texture ( oRTSCargo_ash ) )`. Thirty-eight come with
+  openRTS (the testers' densities): twenty-eight poured, ash, clay, gypsum,
   shale, glass shards, wood chips, salt, ore-bearing rock, coke, slag, cast
-  iron, sinter, oilcake; nine liquids (LIQUID, since 2026-12-27), `KEROSENE`,
+  iron, sinter, oilcake and, since 2026-12-29, iron ore pellets `PELLETS`,
+  rubble stone `STONE`, sugar beet `SUGARBEET`, beet pulp `BEETPULP`, limestone
+  `LIMESTONE`, cement clinker `CLINKER`, and nine of grain: `WHEAT`, `RYE`,
+  `BARLEY`, `CORN`, `PEAS`, `OILMEAL` (oilseed meal), `BRAN`, `SUNFLOWER`
+  (its seeds), `RAPESEED`. RTS's own `GRAIN` stays as it was, for the content
+  that names it and for a grain loader with no cargo named. Nine
+  liquids (LIQUID, since 2026-12-27), `KEROSENE`,
   `BITUMEN`, `LIQUIDNITROGEN`, `METHANOL`, `RESIN`, `VEGETABLEOIL`, `SYRUP`,
   `MILK`, `WINE`; and a gas (GAS), `AMMONIA`. The liquid racks (5, 7, 16) fill
   tank cars with a LIQUID or a GAS and drain them. A kind's number is its
@@ -416,9 +466,12 @@ to its places on the track.
 - A bulk cargo's texture: `GLOBAL/TEXTURES/<texture>1.ace`, else without
   the number, else `.png` / `.dds`; RTS's are `RTSCargo_coal1.ace` and
   the like. Without one a bulk cargo is drawn with RTS's gravel.
-  openRTS's thirteen poured ones have theirs in the same pack (by razvalik, 512 x
-  512, `packs/cargo/CREDITS.txt`); one of the same name in the
+  openRTS's own poured ones have theirs in the same pack (512 x 512, from a
+  community pack for gondola cars: `packs/cargo/CREDITS.txt`); one of the same name in the
   installation or a mod replaces it.
+  A second name in `Texture ( oRTSCargo_wheat RTSCargo_grain )` is what is drawn
+  while there is no file of the first: the nine of grain have no textures of
+  their own yet and look like RTS's grain.
 - Cargo objects: `TRAINS/OBJECTS/RTSObjects.dat`, then the route's (one
   with the same ID replaces the global one); their shapes in
   `TRAINS/OBJECTS/CARGO`, `TRAINS/OBJECTS`, `GLOBAL/SHAPES`.
@@ -427,6 +480,92 @@ to its places on the track.
   (with its `.openrts` side file's rates, "Several points"). A pickup's
   stock is its CargoTable's mass of its cargo, else unlimited; its points
   share it.
+
+## Tank cars by what they are for
+
+**openRTS's own** (2026-12-28, a tester's request): in RTS any tank car
+takes any liquid and any gas. Here a tank car may be for one sort of
+cargo, and takes only what suits it:
+
+| For | The word in the files | What it takes |
+|---|---|---|
+| oil products | `TANK_OIL` | oil, mazut, diesel, gasoline, kerosene, bitumen, resin |
+| chemicals | `TANK_CHEMICAL` | chemicals, methanol, alcohol, resin |
+| food | `TANK_FOOD` | vegetable oil, syrup, milk, wine, alcohol, water |
+| water | `TANK_WATER` | water |
+| gas | `TANK_GAS` | gas, ammonia, liquid nitrogen |
+
+- What the installation's tank cars are for is in `openRTSCargo.dat`, the
+  block `TankTypes`: `TankType ( WagonName ( Pattern ( "zdsFr_Tanker*" ) )
+  LoadingType ( TANK_GAS ) )`, by the cars' own lettering and paint. The
+  first that matches counts.
+- **A tank car nothing is said of takes everything**, as in RTS.
+- For a car of your own: a `WagonType` in `RTSCargoCustom.dat` with
+  `LoadingType ( TANK_OIL )` in place of `LIQUID` and `GAS`.
+- A cargo has the words beside its `LIQUID` or `GAS`: `LoadingType ( LIQUID
+  TANK_FOOD )`. A liquid of your own without them goes only into tanks for
+  nothing in particular; RTS's built-in ones openRTS has marked itself, by the
+  table above.
+- It is checked wherever the loading type was: the rack, a consist's cargo
+  from the `.con` and the consist editor, the cargo given when a train is
+  placed, the industries. A cargo a car already has (in a save) stays, and
+  any rack drains it.
+
+Code: `formats/src/cargo.cpp` (`CargoDescriptions::add_tanks`).
+
+## The ЕТСНГ codes
+
+**openRTS's own** (2026-12-27): the railways' cargo classifier, 5019 cargoes
+with codes of six figures in 40 groups, the edition of 17.08.2022 the testers
+gave. The dispatcher's train sheet writes and shows by it
+(`native-signalling-implementation.md`, "The cars' windows"). It is a module
+of its own, `etsng/` (`openrts/etsng/etsng.hpp`), built into the consoles and
+the server: there is no file of it beside the programs.
+
+- **The table** is `etsng/data/etsng.tsv`: the edition, then each group with
+  its codes. A new edition: `python tools/etsng/make_etsng.py <table>
+  <date>` from a text with tabs (the group, the code, the name), then a build.
+  It puts back the zeros a spreadsheet drops before a code, checks the last
+  figure of each by the first five, and writes nothing of a table with an
+  error.
+- **The search**: by the beginning of a code, or by words of the name in any
+  order, whole or not, any case, ё or е. First the cargo called just so, then
+  those that begin so, then the others.
+- **The game's kinds:** 53 of the 62 have a code (`etsng.cpp`, `kind_codes`):
+  coal is 161005, cement 281000. Where the classifier has no item of just that
+  name, it is its "not named elsewhere": grain 018057, gravel 232431,
+  oilseed meal 542224, bran 505032, rapeseed 021083 (the oil seeds').
+  Limestone is the building one, 232130 (for fluxing it has its own, 291035).
+  Without a code are ore (of what metal is not said), ore-bearing rock, resin, and what
+  is no cargo of the classifier: electricity, mail, food, luggage, a message;
+  a container goes by what is in it.
+- A car's code comes from the server with its cargo
+  (`signalling::PaperCar::code`); its group is by the code
+  (`Classifier::group_of`), in the server and in a console alike.
+- What the classifier does not say is not read into it: neither a cargo's
+  danger nor its gauge nor a tariff. The pickups and the destinations do not
+  know the codes.
+
+Checked by `tests/etsng_test.cpp`: each code, the search, each kind's code.
+
+## The stations' ЕСР codes
+
+**openRTS's own** (2026-12-28, the testers' request; for the time being,
+until the editor has a field of its own for it): a station's code is
+written after its name on a platform's marker, in square brackets:
+`Station ( "Берёзово [523108]" )`, four to six figures (1520,
+1524 and 1435 are a gauge, no code). In the map editor it goes into the
+platform's field "The station".
+
+- A player sees the name without it: it is taken off as the track database
+  is read (`formats::take_station_code`) and written back as it was.
+- The wagon list shows it before the destination station, «523108
+  Берёзово», among the cars and in the sums by destination. The station is
+  found by its name, however the dispatcher has written it (case, spaces).
+- No code: what is written stays, a name or a short form.
+- One marker of a station is enough; where several have different ones, the
+  first in the track database counts.
+- The original RTS does not know the brackets and shows the name whole.
 
 ## Drawing
 

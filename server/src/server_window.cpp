@@ -348,6 +348,7 @@ struct StartForm {
     bool derailment = true;          // ServerOptions::derailment (--no-derail: off)
     bool release_delay = true;       // ServerOptions::release_delay (--no-release-delay: off)
     bool signalling_route = false;   // SessionSettings::signalling_route (experimental)
+    bool signalling_compare = false; // SessionSettings::signalling_compare
     bool udp_positions = false; // ServerOptions::udp_positions (experimental)
     bool voice = true; // ServerOptions::voice
     bool record_voice = false; // SessionSettings::record_voice
@@ -408,6 +409,7 @@ struct StartForm {
                 else if (key == "derailment") derailment = value != "0";
                 else if (key == "release_delay") release_delay = value != "0";
                 else if (key == "signalling_route") signalling_route = value == "1";
+                else if (key == "signalling_compare") signalling_compare = value == "1";
                 else if (key == "udp_positions") udp_positions = value == "1";
                 else if (key == "voice") voice = value == "1";
                 else if (key == "record_voice") record_voice = value == "1";
@@ -430,7 +432,7 @@ struct StartForm {
             << "\nold_versions=" << (old_versions ? 1 : 0)
             << "\ndispatcher_password=" << password << "\nplaces=" << places << "\ndiscord_join=" << (discord ? 1 : 0) << "\npublic_address=" << address
             << "\nweather_dynamic=" << (weather_dynamic ? 1 : 0) << "\nfast_positions=" << (fast_positions ? 1 : 0) 
-            << "\nphysical_air=" << (physical_air ? 1 : 0) << "\nderailment=" << (derailment ? 1 : 0) << "\nrelease_delay=" << (release_delay ? 1 : 0) << "\nsignalling_route=" << (signalling_route ? 1 : 0)
+            << "\nphysical_air=" << (physical_air ? 1 : 0) << "\nderailment=" << (derailment ? 1 : 0) << "\nrelease_delay=" << (release_delay ? 1 : 0) << "\nsignalling_route=" << (signalling_route ? 1 : 0) << "\nsignalling_compare=" << (signalling_compare ? 1 : 0)
             << "\nudp_positions=" << (udp_positions ? 1 : 0) << "\nvoice=" << (voice ? 1 : 0)
             << "\nrecord_voice=" << (record_voice ? 1 : 0) << "\npacket_dump=" << (packet_dump ? 1 : 0) << "\nprotocol=" << (protocol2 ? 2 : 1)
             << "\nmods=" << mods << "\nmods_watch=" << (mods_watch ? 1 : 0) << "\nnative_modules=" << (native_modules ? 1 : 0)
@@ -3924,6 +3926,10 @@ bool draw_form(StartForm& form) {
     ImGui::TextWrapped("%s", form.signalling_route
                                  ? tr("The server itself keeps the stations' routes, switches and signals under the players' trains. Needed for the dispatchers' console (АРМ) to show the stations.")
                                  : tr("Off: signals and routes work as in RTS; the dispatchers' console (АРМ) shows no stations."));
+    // As --signalling-compare: it only looks at both, whichever runs the signals.
+    ImGui::BeginDisabled(!form.signalling_route);
+    ui::wrapped_checkbox(tr("Compare the route's signals with openRTS's and keep a journal (for testers)"), &form.signalling_compare);
+    ImGui::EndDisabled();
     ImGui::TextUnformatted(tr("Script mods (their ids, by spaces)"));
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##mods", tr("e.g. station_stats day_clock"), form.mods, sizeof form.mods);
@@ -4036,6 +4042,7 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
         form.derailment = settings.derailment;
         form.release_delay = settings.release_delay;
         form.signalling_route = form.signalling_route || settings.signalling_route;
+        form.signalling_compare = form.signalling_compare || settings.signalling_compare;
         form.udp_positions = settings.udp_positions;
         form.voice = settings.voice;
         form.record_voice = settings.record_voice;
@@ -4196,6 +4203,7 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
                 chosen.derailment = form.derailment;
                 chosen.release_delay = form.release_delay;
                 chosen.signalling_route = form.signalling_route;
+                chosen.signalling_compare = form.signalling_route && form.signalling_compare;
                 chosen.udp_positions = form.udp_positions;
                 chosen.voice = form.voice;
                 chosen.record_voice = form.voice && form.record_voice;

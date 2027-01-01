@@ -42,6 +42,15 @@ std::int32_t amount(const Value* v, const std::int64_t least) {
 
 } // namespace
 
+CarsLoad cars_load(const std::vector<PaperCar>& cars) {
+    CarsLoad out;
+    for (const auto& car : cars) {
+        if (car.traction || car.kind == "passenger" || car.kind == "motor") continue;
+        ++(car.load_kg > 0 ? out.loaded : car.load_kg == 0 ? out.empty : out.unknown);
+    }
+    return out;
+}
+
 std::string car_text(const std::string_view words) {
     std::string text;
     for (const char c : words) text += static_cast<unsigned char>(c) < 0x20 || c == 0x7f ? ' ' : c;
@@ -78,6 +87,7 @@ std::string papers_ask_text(const PapersAsk& ask) {
     canon::put(v, "ids", std::move(ids));
     if (ask.what == What::write_cars) canon::put(v, "field", canon::text(std::string(fields[static_cast<std::size_t>(ask.field)])));
     canon::put(v, "text", canon::text(ask.text));
+    if (!ask.code.empty()) canon::put(v, "code", canon::text(ask.code));
     return core::json5::write(v);
 }
 
@@ -98,6 +108,7 @@ std::string papers_ask_from(const std::string_view text, PapersAsk& out) {
         ask.field = static_cast<CarField>(field - fields.begin());
     }
     ask.text = car_text(canon::string(v.find("text")));
+    if (auto code = canon::string(v.find("code")); code.size() == 6 && code.find_first_not_of("0123456789") == std::string::npos) ask.code = std::move(code);
     ask.from = car_text(canon::string(v.find("from")));
     ask.to = car_text(canon::string(v.find("to")));
     out = std::move(ask);
@@ -135,6 +146,9 @@ std::string papers_text(const TrainPapers& c) {
                          canon::text(car.oversize),
                          canon::text(car.danger),
                          canon::text(car.note)};
+            // An older console passes them over.
+            if (!car.code.empty() || !car.station_code.empty()) row.items.push_back(canon::text(car.code));
+            if (!car.station_code.empty()) row.items.push_back(canon::text(car.station_code));
             rows.items.push_back(std::move(row));
         }
         canon::put(v, "cars", std::move(rows));
@@ -188,7 +202,9 @@ std::string papers_from(const std::string_view text, TrainPapers& out) {
                               .consignee = word(11),
                               .oversize = word(12),
                               .danger = word(13),
-                              .note = word(14)});
+                              .note = word(14),
+                              .code = row.items.size() > 15 ? word(15) : std::string(),
+                              .station_code = row.items.size() > 16 ? word(16) : std::string()});
         }
     if (const Value* rows = v.find("locos"); rows && rows->is_array())
         for (std::size_t i = 0; i < rows->items.size() && i < most_cars; ++i) {

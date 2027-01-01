@@ -77,10 +77,11 @@ public:
     // Its power (the cab's «Сеть», each frame; told in the log when it
     // changes): off, nothing is said (SavpeDevice::set_power).
     void set_power(bool on);
-    // Driven by the cab's ПУСК (SavpeDevice::set_keyed), kept when made anew.
+    // Driven by the cab's ПУСК or its informer's button (SavpeDevice::set_keyed), kept when made anew.
     void set_keyed(bool keyed);
-    // ПУСК taken by the screen (SavpePanel::press): the first one the
-    // welcome; the next stop comes by its timer (SavpeDevice::go).
+    // ПУСК taken by the screen (SavpePanel::press, which counts from it), or
+    // the informer's button: the first one the welcome; the next stop comes
+    // by its timer (SavpeDevice::go).
     void go(const core::Vfs& vfs);
     // The game's clock and ТЕСТ's pause, each frame: the next stop's timer
     // (SavpeDevice::set_departures).
@@ -123,6 +124,15 @@ public:
     // empty: no timetable).
     [[nodiscard]] const std::vector<double>& arrival() const noexcept { return arrival_; }
     [[nodiscard]] const std::vector<double>& departure() const noexcept { return departure_; }
+    // The path's stops the timetable goes through without standing, with a
+    // time for each (SavpeTimetableStop::passing), in the path's order: the
+    // timetable window's alone, nothing is said there.
+    struct Pass {
+        std::size_t before{}; // the device's stop it lies before
+        std::size_t stop{};   // of all_stops
+        double passing{};     // s of the day
+    };
+    [[nodiscard]] const std::vector<Pass>& passes() const noexcept { return passes_; }
     // The device's stops' platform lengths, m.
     [[nodiscard]] std::vector<double> lengths() const {
         std::vector<double> out;
@@ -166,6 +176,7 @@ private:
     std::string train_voices_;
     std::vector<simulation::SavpeStop> all_stops_;
     std::vector<double> all_along_, arrival_, departure_;
+    std::vector<Pass> passes_;
     int line_ = -1;
     int odd_direction_ = 0;
     std::optional<double> place_;

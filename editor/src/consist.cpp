@@ -254,7 +254,7 @@ const formats::WagonCargoDescription* car_loading(const ConsistCargo& cargo, con
 std::vector<const formats::CargoKind*> kinds_for(const ConsistCargo& cargo, const formats::WagonCargoDescription* loading) {
     std::vector<const formats::CargoKind*> kinds;
     if (!loading) return kinds;
-    const auto bits = simulation::CarCargo(loading, {}).loading() & (formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas);
+    const auto bits = simulation::CarCargo(loading, {}).loading() & formats::cargo_poured;
     for (const auto& kind : cargo.kinds.all())
         if (kind.loading & bits) kinds.push_back(&kind);
     return kinds;
@@ -276,7 +276,7 @@ formats::ConsistFreight full_load(const ConsistCargo& cargo, const formats::Cons
     const auto* loading = car_loading(cargo, car);
     const simulation::CarCargo empty(loading, {info.width, info.height, info.length}, info.pair_load);
     formats::ConsistFreight load{.mass = 1000.0f, .cargo_type = kind.id};
-    const bool poured = loading && (empty.loading() & kind.loading) && (kind.loading & (formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas));
+    const bool poured = loading && (empty.loading() & kind.loading) && (kind.loading & formats::cargo_poured);
     if (!poured || kind.density <= 0.0f) return load;
     // Down to a tenth of a tonne and of a cubic metre.
     const float volume = std::floor(empty.space_for(kind) * 10.0f + 0.01f) / 10.0f;

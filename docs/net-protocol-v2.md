@@ -355,6 +355,14 @@ user's PC).
    5 or older gets and sends the older form too. The hello's word on
    whether the server's datagrams come back is the datagrams' own, after
    the token where an older peer does not read, and needs no revision.
+
+   **Revision 7** (2026-12-28): the level crossings the server's interlocking
+   closes and opens (`level_crossings`, 41; `world-objects.md`, "Level
+   crossings"). A joiner is told of all of them, each with its number, its
+   items of the track database and its state (0 open, 1 closing, 2 closed);
+   then the numbers and states of those that changed, 6 bytes each. Told only
+   by a server with the interlocking on and only to a peer of revision 7: an
+   older one closes the crossings by its own rule, as before.
 3. All motion on the server: the driver's client sends its hands, moves
    them at once and draws its own train smoothly from the server's state;
    couplings, contacts, nobody's cars and handovers on the server (6–8). It

@@ -1122,6 +1122,18 @@ std::string axle_load(const TrainFacts& f, const bool told) {
     return out;
 }
 
+// Whether a train is loaded, by its cars; those not known are never taken for empty ones. Empty: none is known.
+std::string load_text(const sg::CarsLoad& cars) {
+    if (cars.loaded + cars.empty == 0) return {};
+    if (cars.unknown == 0 && cars.empty == 0) return tr("loaded (a train)");
+    if (cars.unknown == 0 && cars.loaded == 0) return tr("empty (a train)");
+    std::string text;
+    if (cars.loaded > 0) text = trf("loaded %d (cars)", cars.loaded);
+    if (cars.empty > 0) text += (text.empty() ? "" : ", ") + trf("empty %d (cars)", cars.empty);
+    if (cars.unknown > 0) text += trf(", not known %d", cars.unknown);
+    return text;
+}
+
 std::string driver_of(const TrainSheet& s) {
     if (!s.told || !s.here) return {};
     switch (s.facts.who) {
@@ -1147,7 +1159,10 @@ void GraphDesk::draw_sheet(const Fonts& fonts) {
     const std::string title = trf("Train card %s", sheet_.c_str()) + "###train_sheet";
     if (begin_floating(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         const TrainSheet s = train_sheet(client_, sheet_);
-        if (s.here) client_.want(s.facts.id, sg::TrainPapers::Part::locos, ImGui::GetTime()); // its stations written by hand come with them
+        if (s.here) {
+            client_.want(s.facts.id, sg::TrainPapers::Part::locos, ImGui::GetTime()); // its stations written by hand come with them
+            client_.want(s.facts.id, sg::TrainPapers::Part::cars, ImGui::GetTime());  // which of its cars are loaded
+        }
         const float width = std::min(ImGui::GetFontSize() * 57.0f, ImGui::GetMainViewport()->WorkSize.x - 40.0f);
         const ImU32 red = tone_colour(Tone::error), green = tone_colour(Tone::ok), plain = ImGui::GetColorU32(ImGuiCol_Text);
         struct Cell {
@@ -1220,15 +1235,19 @@ void GraphDesk::draw_sheet(const Fonts& fonts) {
                            {tr("Source (a train card's column)"), source, green}});
         const auto& f = s.facts;
         const int cars = s.told && f.cars > f.engines ? f.cars - f.engines : 0;
+        std::string load;
         std::string passenger = s.kind == 0 ? count(cars) : s.kind == 2 && s.told ? count(f.cars) : std::string();
         // Its cars told one by one: counted, not judged by the train's number.
-        if (const auto* papers = client_.papers(s.facts.id, sg::TrainPapers::Part::cars))
+        if (const auto* papers = client_.papers(s.facts.id, sg::TrainPapers::Part::cars)) {
             passenger = count(static_cast<int>(std::ranges::count_if(papers->cars, [](const sg::PaperCar& c) { return c.kind == "passenger" || c.kind == "motor"; })));
+            load = load_text(sg::cars_load(papers->cars));
+        }
         // A conventional car is 14 m: what the tracks' lengths are counted in.
         columns("##what", {{tr("Mass, t (a train card's column)"), s.told ? count(f.mass_t) : std::string(), red},
                            {tr("Length, conventional cars (a train card's column)"), s.told && f.length_m > 0 ? count((f.length_m + 13) / 14) : std::string(), red},
                            {tr("Cars (a train card's column)"), count(cars), red},
                            {tr("Length, m (a train card's column)"), s.told ? count(f.length_m) : std::string(), red},
+                           {tr("Loaded or empty (a train card's column)"), load, red},
                            {tr("Passenger cars (a train card's column)"), passenger, red},
                            {tr("Axles (a train card's column)"), s.told ? count(f.axles) : std::string(), green},
                            {tr("Tonnes per axle (a train card's column)"), axle_load(f, s.told), green}});

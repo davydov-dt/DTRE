@@ -2022,6 +2022,7 @@ private:
             item.name = s.platform ? s.platform->name : s.siding->name;
             if (s.platform) {
                 item.station = s.platform->station;
+                item.station_code = formats::take_station_code(item.station);
                 item.min_wait = s.platform->min_wait;
                 item.passengers = s.platform->passengers;
             }

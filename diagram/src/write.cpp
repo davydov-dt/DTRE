@@ -83,6 +83,7 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
         if (std::abs(s.stroke_from - 0.32f) > 1e-4f || std::abs(s.stroke_to - 1.0f) > 1e-4f)
             o += ", stroke: [" + num(s.stroke_from) + ", " + num(s.stroke_to) + "]";
         if (s.other_side) o += ", other_side: true";
+        if (s.trap) o += ", trap: true";
         if (source && i < source->switches.size()) {
             const auto& w = source->switches[i];
             o += ", junction: " + std::to_string(w.tdb) + ", place: " + str(std::to_string(w.tile_x) + "," + std::to_string(w.tile_z) + "," + std::to_string(w.uid));
@@ -141,6 +142,17 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
             o += (i ? ", [" : "[") + num(b.a.x) + ", " + num(b.a.y) + ", " + num(b.b.x) + ", " + num(b.b.y) + "]";
         }
         o += "],\n";
+    }
+    if (!layout.level_crossings.empty()) { // such a key too
+        o += "  level_crossings: [\n";
+        for (const auto& c : layout.level_crossings) {
+            o += c.id >= 0 ? "    {id: " + std::to_string(c.id) + ", at: [" : std::string("    {at: [");
+            for (std::size_t i = 0; i < c.at.size(); ++i) o += (i ? ", " : "") + pt(c.at[i]);
+            o += "]";
+            if (!c.text.empty()) o += ", text: " + str(c.text);
+            o += "},\n";
+        }
+        o += "  ],\n";
     }
     o += "  routes: [],\n}\n";
     return o;

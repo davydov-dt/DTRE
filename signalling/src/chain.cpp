@@ -33,10 +33,6 @@ struct Way {
     friend bool operator<(const Way& a, const Way& b) { return std::tie(a.minus, a.mm, a.routes) > std::tie(b.minus, b.mm, b.routes); }
 };
 
-std::uint32_t minus_of(const Route& r) {
-    return static_cast<std::uint32_t>(std::count_if(r.switches.begin(), r.switches.end(), [](const SwitchSetting& w) { return w.minus && !w.flank; }));
-}
-
 std::int64_t length_of(const Infrastructure& in, const Route& r) {
     std::int64_t mm = 0;
     for (const auto e : r.path) mm += in.edges[e].length_mm;
@@ -53,7 +49,7 @@ Way onward(const Infrastructure& in, const Way& way, const RouteId id, const std
     const auto& buttons = in.at(id).buttons;
     for (std::size_t i = 0; i < through.size() && i < 32; ++i)
         if (std::find(buttons.begin(), buttons.end(), through[i]) != buttons.end()) next.over |= 1u << i;
-    next.minus += minus_of(in.at(id));
+    next.minus += in.diverging_of(in.at(id));
     next.mm += length_of(in, in.at(id));
     next.routes.push_back(id);
     return next;

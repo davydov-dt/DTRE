@@ -20,6 +20,7 @@
 #include <openrts/net/snapshot.hpp>
 #include <openrts/net/voice.hpp>
 #include <openrts/net/world.hpp>
+#include <openrts/simulation/crossings.hpp>
 
 namespace openrts::simulation {
 class SignalSystem;
@@ -76,6 +77,8 @@ public:
     // The server's time of day, once after it came.
     [[nodiscard]] std::optional<double> take_time_of_day() { return std::exchange(time_of_day_, std::nullopt); }
     [[nodiscard]] bool down() const noexcept { return down_; }
+    // The level crossings the server's interlocking runs, by their track items; empty: none.
+    [[nodiscard]] const simulation::CrossingSystem::Commands& level_crossings() const noexcept { return level_crossings_; }
     // Why the connection ended: the server's goodbye (protocol v2; none:
     // the link broke, or an older server), and our side's word on it (the
     // server silent too long, TCP stuck while UDP came).
@@ -525,6 +528,8 @@ private:
     std::map<std::uint32_t, net::v2::WorkPlace> work_places_;
     std::map<std::uint64_t, net::v2::CarDestination> car_destinations_;
     bool car_works_changed_ = false;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> crossing_items_; // by the server's number for a crossing
+    simulation::CrossingSystem::Commands level_crossings_;
     double car_works_shown_at_ = -1.0;
     void show_car_works(TrainView& trains, double t);
     [[nodiscard]] net::v2::Stamp stamp(std::uint32_t train) const;

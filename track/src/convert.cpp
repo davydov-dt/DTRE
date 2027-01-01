@@ -127,7 +127,8 @@ void place(scene::Transform& transform, const formats::WorldObjectPlacement& p) 
 
 TrackConversion track_scene_from_msts(const formats::TrackDatabase& tdb, const formats::TrackSectionLibrary& sections,
                                       const std::map<WorldKey, formats::WorldObjectPlacement>& objects,
-                                      const std::map<WorldKey, formats::WorldObjectPlacement>& signals) {
+                                      const std::map<WorldKey, formats::WorldObjectPlacement>& signals,
+                                      const std::map<std::uint32_t, SignalUnit>& units) {
     TrackConversion result;
     result.scene = std::make_unique<scene::Scene>();
     auto& scene = *result.scene;
@@ -580,6 +581,21 @@ TrackConversion track_scene_from_msts(const formats::TrackDatabase& tdb, const f
                 }
                 signal.heads.push_back(std::move(head));
             }
+            // What the route database says of its heads one way and the
+            // other; where two of them differ (heads on several tracks, or
+            // left where the TDB has them) it stays the database's to say.
+            for (const bool back : {false, true}) {
+                const SignalUnit* told = nullptr;
+                bool one = true;
+                for (const auto& head : signal.heads)
+                    if (const auto it = head.backward == back && head.item ? units.find(*head.item) : units.end(); it != units.end()) {
+                        one = one && (!told || *told == it->second);
+                        told = &it->second;
+                    }
+                if (!told || !one) continue;
+                (back ? signal.unit_back : signal.unit) = *told;
+                ++result.signal_units;
+            }
         }
         // The speed posts: each on its first item's track, facing the
         // trains its angle is for; each item on its own track.
@@ -798,7 +814,7 @@ TrackConversion track_scene_from_msts(const formats::TrackDatabase& tdb, const f
             } else {
                 auto& platform = o.add<TrackPlatform>();
                 set(platform);
-                platform.station = first.station;
+                platform.station = first.station + first.station_code;
                 platform.min_wait = first.min_wait;
                 platform.passengers = first.passengers;
                 ++result.platforms;

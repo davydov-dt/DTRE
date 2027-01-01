@@ -39,6 +39,12 @@ struct RouteSearch {
     std::uint32_t variant_slack = 2;    // diverging switches a walk may take over the best way to where it is
     std::uint32_t max_visits = 64;      // of one piece of track from one signal (a guard against a runaway walk)
     std::int64_t max_crossover_mm = 0;  // two switches joined minus to minus by no more track are a crossover; 0: any
+    // A reception onto a track trains leave the other way only (a signal for trains at its near end and none
+    // at its far one), to that far end: where a shunting signal with a red light or a buffer stands, and
+    // elsewhere where the route's database has such a route (Infrastructure::open_tracks). The installed
+    // routes have such tracks, a yard's or a terminus's (a dispatcher among the testers, 2026-12-27: no
+    // route from НМ32 onto tracks 14 to 26). Off for the lines made by hand and in the texts of before.
+    bool open_ends = false;
 };
 
 struct RouteSearchReport {

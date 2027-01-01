@@ -33,7 +33,7 @@ struct Actor {
 };
 
 struct ObjectRef {
-    enum Kind : std::uint8_t { none, section, sw, signal, route, station, stretch, train, instance } kind = none;
+    enum Kind : std::uint8_t { none, section, sw, signal, route, station, stretch, train, instance, road } kind = none;
     std::uint64_t id = 0;
     std::uint8_t track = 0; // a stretch's track
     friend bool operator==(const ObjectRef&, const ObjectRef&) = default;
@@ -43,6 +43,7 @@ struct ObjectRef {
 [[nodiscard]] inline ObjectRef ref(SignalId id) { return {ObjectRef::signal, ix(id), 0}; }
 [[nodiscard]] inline ObjectRef ref(RouteId id) { return {ObjectRef::route, ix(id), 0}; }
 [[nodiscard]] inline ObjectRef ref(StationId id) { return {ObjectRef::station, ix(id), 0}; }
+[[nodiscard]] inline ObjectRef ref(RoadId id) { return {ObjectRef::road, ix(id), 0}; }
 [[nodiscard]] inline ObjectRef ref(StretchId id, std::uint8_t track) { return {ObjectRef::stretch, ix(id), track}; }
 
 enum class ReasonCode : std::uint8_t {
@@ -112,6 +113,11 @@ enum class ReasonCode : std::uint8_t {
     sends_already, // you send on this track already: station %s changes its direction
     // Compound routes (commands.hpp, SetRoute::compound).
     compound_off, // station %s: routes to a far signal are off
+    // Rules 22: the level crossings.
+    crossing_closing,   // level crossing %s is closing: the signal opens when it is closed
+    crossing_in_route,  // route %s is set over the level crossing
+    crossing_train,     // a train is on the level crossing or runs to it
+    crossing_automatic, // a stretch's level crossing: it closes and opens by itself
 };
 
 struct Reason {

@@ -430,6 +430,8 @@ public:
     [[nodiscard]] ModelAnimationInfo animation() const noexcept;
     // Matrices (with names), hierarchy and animations of the shape.
     [[nodiscard]] const assets::Model* rig() const noexcept;
+    // Where a car's shape would carry the shared tail disc (assets/tail_disc.hpp).
+    [[nodiscard]] assets::TailDiscPlaces tail_discs() const noexcept;
     // Choosing it by its mesh: where a ray (in the shape's space; `direction`
     // need not be of length 1, the answer is in its steps) first meets a
     // triangle of the nearest distance level at rest, either face; nullopt

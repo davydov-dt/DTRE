@@ -101,6 +101,7 @@ void draw_sheet_table(const SheetTable& t, const ImVec2 room) {
         ImGui::TableNextRow();
         const bool sum = t.total && r + 1 == t.rows.size();
         if (sum) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, ImGui::GetColorU32(ImGuiCol_TableHeaderBg));
+        else if (std::find(t.heads.begin(), t.heads.end(), r) != t.heads.end()) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, ImGui::GetColorU32(ImGuiCol_Header, 0.6f));
         for (std::size_t c = 0; c < t.rows[r].size() && c < m.columns.size(); ++c) {
             ImGui::TableNextColumn();
             if (c == 0 && t.click) {

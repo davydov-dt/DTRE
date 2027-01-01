@@ -62,11 +62,12 @@ public:
     Emitter(std::vector<ScreenBatch>& out, const glm::vec3& tl, const glm::vec3& tr, const glm::vec3& br, const std::uint32_t screen)
         : out_(out), first_(out.size()), origin_(tl), across_(tr - tl), down_(br - tr), screen_(screen) {}
 
-    void use(const core::VirtualPath& texture, const bool blend, const std::uint32_t colour) {
+    void use(const core::VirtualPath& texture, const bool blend, const std::uint32_t colour,
+             const std::shared_ptr<const ScreenImage>& image = nullptr) {
         colour_ = colour;
         // A batch of this screen's only: each screen may become an image of its own.
-        if (out_.size() > first_ && out_.back().texture == texture && out_.back().blend == blend) return;
-        out_.push_back({texture, blend, {}, screen_});
+        if (out_.size() > first_ && out_.back().texture == texture && out_.back().blend == blend && out_.back().image == image) return;
+        out_.push_back({texture, blend, {}, screen_, image});
     }
     [[nodiscard]] glm::vec3 at(const float u, const float v) const { return origin_ + across_ * u + down_ * v; }
     void vertex(const float x, const float y, const float u, const float v) {
@@ -80,6 +81,22 @@ public:
         vertex(r.x0, r.y0, t.x0, t.y0);
         vertex(r.x1, r.y1, t.x1, t.y1);
         vertex(r.x1, r.y0, t.x1, t.y0);
+    }
+    // The part of it on the screen: light past its edge is not seen. A screen
+    // turned about by its objects' parent (the САВПЭ of the ЭД4М's cab: 1 1 0 0)
+    // has its rects from the far edge to the near one.
+    void quad_within(Rect r, Rect t) {
+        if (r.x1 < r.x0) std::swap(r.x0, r.x1), std::swap(t.x0, t.x1);
+        if (r.y1 < r.y0) std::swap(r.y0, r.y1), std::swap(t.y0, t.y1);
+        const auto cut = [](float& a, float& b, float& from, float& to) {
+            const float per = (to - from) / (b - a);
+            if (a < 0.0f) from -= a * per, a = 0.0f;
+            if (b > 1.0f) to -= (b - 1.0f) * per, b = 1.0f;
+        };
+        if (!(r.x1 > r.x0 && r.y1 > r.y0) || r.x1 <= 0.0f || r.y1 <= 0.0f || r.x0 >= 1.0f || r.y0 >= 1.0f) return;
+        cut(r.x0, r.x1, t.x0, t.x1);
+        cut(r.y0, r.y1, t.y0, t.y1);
+        quad(r, t);
     }
     // Four corners (screen, texture) in order.
     void quad(const glm::vec2 (&p)[4], const glm::vec2 (&t)[4]) {
@@ -123,6 +140,18 @@ void apply_frames(const ScreenObject& def, const Live& live, std::array<float, 4
         if (frame->has & 4) uv = frame->uv;
         if (frame->has & 8) texture = frame->texture;
     }
+}
+
+// Where a label's glyphs are on its texture, their cells from (u0, v0) on.
+[[nodiscard]] GlyphGrid grid_of(const ScreenObject& def, const float u0, const float v0) {
+    return {.alphabet = def.alphabet,
+            .per_row = def.chars_per_row,
+            .origin_u = u0,
+            .origin_v = v0,
+            .width = def.char_width[1],
+            .height = def.char_height[1],
+            .step_u = def.char_width[1] + def.char_spacing[1],
+            .step_v = def.char_height[1] + def.line_spacing[1]};
 }
 
 // sub_46B5D4: characters of the line starting at `at` (past the line break there).
@@ -205,25 +234,37 @@ const std::vector<GlyphPiece>& CabScreens::glyph(const formats::ScreenObject& de
     const std::string file(texture.key());
     auto key = std::make_tuple(static_cast<const void*>(&def), file, u0, v0, c);
     if (const auto it = glyphs_.find(key); it != glyphs_.end()) return it->second;
-    auto font = fonts_.find(file);
-    if (font == fonts_.end()) {
-        std::shared_ptr<const GlyphImage> image;
-        if (vfs_) {
-            const auto decoded = assets::load_texture_image(*vfs_, texture);
-            if (decoded.ok())
-                image = std::make_shared<const GlyphImage>(glyph_image(decoded.image->width, decoded.image->height, decoded.image->pixels));
-        }
-        font = fonts_.emplace(file, std::move(image)).first;
+    return glyphs_.emplace(std::move(key), glyph_pieces(c, grid_of(def, u0, v0), font(texture))).first->second;
+}
+
+const GlyphImage* CabScreens::font(const core::VirtualPath& texture) {
+    std::string file(texture.key());
+    if (const auto it = fonts_.find(file); it != fonts_.end()) return it->second.get();
+    std::shared_ptr<const GlyphImage> image;
+    if (vfs_) {
+        const auto decoded = assets::load_texture_image(*vfs_, texture);
+        if (decoded.ok())
+            image = std::make_shared<const GlyphImage>(glyph_image(decoded.image->width, decoded.image->height, decoded.image->pixels));
     }
-    const GlyphGrid grid{.alphabet = def.alphabet,
-                         .per_row = def.chars_per_row,
-                         .origin_u = u0,
-                         .origin_v = v0,
-                         .width = def.char_width[1],
-                         .height = def.char_height[1],
-                         .step_u = def.char_width[1] + def.char_spacing[1],
-                         .step_v = def.char_height[1] + def.line_spacing[1]};
-    return glyphs_.emplace(std::move(key), glyph_pieces(c, grid, font->second.get())).first->second;
+    return fonts_.emplace(std::move(file), std::move(image)).first->second.get();
+}
+
+const GlowFont* CabScreens::glow_of(const formats::ScreenObject& def, const core::VirtualPath& texture, const float u0, const float v0) {
+    const std::string file(texture.key());
+    auto key = std::make_tuple(static_cast<const void*>(&def), file, u0, v0);
+    if (const auto it = label_glows_.find(key); it != label_glows_.end()) return it->second.get();
+    // The labels of a screen share a font: made once.
+    const auto grid = grid_of(def, u0, v0);
+    auto name = glow_name(grid, file);
+    auto made = glows_.find(name);
+    if (made == glows_.end()) {
+        std::shared_ptr<const GlowFont> glow;
+        if (const auto* image = font(texture)) {
+            if (auto one = glow_font(grid, *image, file)) glow = std::make_shared<const GlowFont>(std::move(*one));
+        }
+        made = glows_.emplace(std::move(name), std::move(glow)).first;
+    }
+    return label_glows_.emplace(std::move(key), made->second).first->second.get();
 }
 
 void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std::vector<ScreenBatch>& out,
@@ -315,6 +356,14 @@ void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std
             planes->push_back({screen.top_left, screen.top_right, screen.bottom_right});
         }
         Emitter emit(out, screen.top_left, screen.top_right, screen.bottom_right, plane);
+        // Texts that glow (set_glow): the light of all of them first, their
+        // dots over it, before the next object that is not such a text.
+        std::vector<ScreenBatch> lit;
+        Emitter dots(lit, screen.top_left, screen.top_right, screen.bottom_right, plane);
+        const auto draw_lit = [&] {
+            for (auto& batch : lit) out.push_back(std::move(batch));
+            lit.clear();
+        };
         for (std::size_t k = 0; k < n; ++k) {
             const auto& def = defs[k];
             auto& o = screen.objects[k];
@@ -337,8 +386,18 @@ void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std
             const float level = o.level * screen.level;
             const std::uint32_t colour =
                 faded((def.flags & formats::screen_has_colour) ? rgba(def.colour) : 0xFFFFFFFFu, level);
-            emit.use(o.textures[o.texture], blended(def.shader) || level < 0.999f, colour);
             const Rect t{o.uv[0], o.uv[1], o.uv[2], o.uv[3]};
+            const GlowFont* glow = nullptr;
+            if (label_text && glow_ && *glow_ == source_id) glow = glow_of(def, o.textures[o.texture], t.x0, t.y0);
+            if (glow) {
+                // Their own colour; the label's may still make them fainter.
+                const std::uint32_t faint = colour | 0x00FFFFFFu;
+                emit.use(o.textures[o.texture], true, faint, glow->halo);
+                dots.use(o.textures[o.texture], true, faint, glow->dots);
+            } else {
+                if (def.type != ScreenObjectType::label || label_text) draw_lit();
+                emit.use(o.textures[o.texture], blended(def.shader) || level < 0.999f, colour);
+            }
             switch (def.type) {
             case ScreenObjectType::frame:
                 emit.quad(r, t);
@@ -440,8 +499,29 @@ void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std
                         const float v = static_cast<float>(piece.glyph / def.chars_per_row) * (def.char_height[1] + def.line_spacing[1]) + t.y0;
                         const float w = cw * scale.x, h = ch * scale.y;
                         const float gw = def.char_width[1], gh = def.char_height[1];
-                        emit.quad(Rect{x + piece.to[0] * w, y + piece.to[1] * h, x + piece.to[2] * w, y + piece.to[3] * h},
-                                  Rect{u + piece.from[0] * gw, v + piece.from[1] * gh, u + piece.from[2] * gw, v + piece.from[3] * gh});
+                        const Rect box{x + piece.to[0] * w, y + piece.to[1] * h, x + piece.to[2] * w, y + piece.to[3] * h};
+                        const Rect cell{u + piece.from[0] * gw, v + piece.from[1] * gh, u + piece.from[2] * gw, v + piece.from[3] * gh};
+                        if (!glow) {
+                            emit.quad(box, cell);
+                            continue;
+                        }
+                        dots.quad(box, cell);
+                        // The light of the glyph's part drawn: past the
+                        // character's box only where the glyph's own edge is
+                        // (a stand-in cut out of a glyph has no light of the
+                        // rest of it).
+                        const auto uv = glow->halo_uv(piece.glyph);
+                        const auto along = [](const float from, const float to, const float reach) {
+                            return std::array<float, 2>{from <= 0.0f ? -reach : from, to >= 1.0f ? 1.0f + reach : to};
+                        };
+                        const auto fx = along(piece.from[0], piece.from[2], glow->reach_x), fy = along(piece.from[1], piece.from[3], glow->reach_y);
+                        const float per_x = (box.x1 - box.x0) / (piece.from[2] - piece.from[0]);
+                        const float per_y = (box.y1 - box.y0) / (piece.from[3] - piece.from[1]);
+                        const auto to_u = [&](const float f) { return uv[0] + (f + glow->reach_x) / (1.0f + 2.0f * glow->reach_x) * (uv[2] - uv[0]); };
+                        const auto to_v = [&](const float f) { return uv[1] + (f + glow->reach_y) / (1.0f + 2.0f * glow->reach_y) * (uv[3] - uv[1]); };
+                        emit.quad_within(Rect{box.x0 + (fx[0] - piece.from[0]) * per_x, box.y0 + (fy[0] - piece.from[1]) * per_y,
+                                              box.x0 + (fx[1] - piece.from[0]) * per_x, box.y0 + (fy[1] - piece.from[1]) * per_y},
+                                         Rect{to_u(fx[0]), to_v(fy[0]), to_u(fx[1]), to_v(fy[1])});
                     }
                     x += (cw + sp) * scale.x;
                 }
@@ -545,7 +625,9 @@ void CabScreens::build(const dllhost::CarOutput* state, const float elapsed, std
                 break;
             }
             if (!out.empty() && out.back().vertices.empty()) out.pop_back();
+            if (!lit.empty() && lit.back().vertices.empty()) lit.pop_back();
         }
+        draw_lit();
     }
 }
 

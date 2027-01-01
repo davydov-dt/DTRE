@@ -1,0 +1,13 @@
+// The interlocking's corrections for Pavlovsk_RTS (docs/native-signalling-implementation.md,
+// "Trap switches"), from the testers' notes of 2026-12-29. A switch listed stands
+// normally into its short dead end and goes back there a minute after it was
+// thrown or its route was released. By its junction's object in the world
+// ("tile x,tile z,uid").
+{
+  trap_switches: {
+    // No. 3: the dead end up from track 4А, before the station's throat.
+    "Немцово": ["-6159,14840,26"],
+    // No. 6, of crossover 6/10: the catch dead end left of М6; 6 and 10 go back together.
+    "Березовский": ["-6151,14890,1368"],
+  },
+}

@@ -911,7 +911,8 @@ struct TerrainRenderer::Impl {
     std::vector<SeenSphere> seen_patches; // render()'s, kept between frames
     // openRTS's grass: the blades near the eye, their buffer, its pipelines
     // ([experimental] as the terrain's; the RTS path draws none).
-    detail::GrassField grass;
+    detail::GrassGrower grass;
+    std::chrono::steady_clock::time_point grass_updated{}; // the last update_grass
     WGPUBuffer grass_buffer = nullptr;
     std::uint64_t grass_capacity = 0; // blades it holds
     std::uint32_t grass_count = 0;
@@ -2086,7 +2087,10 @@ void TerrainRenderer::update(const formats::RoutePosition& camera) {
             if (rebuilt) ++stats.rebuilds;
         }
     } grass_timed{grass_from};
-    if (impl.grass.update(camera, impl.season, impl.weather, grass_reach(), grass_on ? grass_density() : 0.0f)) {
+    const auto grass_last = std::exchange(impl.grass_updated, grass_from);
+    const double grass_seconds =
+        grass_last.time_since_epoch().count() != 0 ? std::chrono::duration<double>(grass_from - grass_last).count() : 0.0;
+    if (impl.grass.update(camera, impl.season, impl.weather, grass_reach(), grass_on ? grass_density() : 0.0f, grass_seconds)) {
         grass_timed.rebuilt = true;
         const auto& blades = impl.grass.instances();
         impl.grass_count = static_cast<std::uint32_t>(blades.size());

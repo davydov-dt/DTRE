@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include <glm/vec4.hpp>
-#include <webgpu/wgpu.h> // wgpuDevicePoll
+#include <openrts/renderer/webgpu_context.hpp>
 #include "shader_code.hpp"
 
 namespace openrts::renderer {
@@ -49,7 +49,7 @@ struct OcclusionProbe::Impl {
         if (status != WGPUMapAsyncStatus_Success) return;
         self.result.assign(slot.count, true);
         if (const auto* data = static_cast<const std::uint64_t*>(
-                wgpuBufferGetConstMappedRange(slot.readback, 0, slot.count * sizeof(std::uint64_t)))) {
+                mapped_bytes(slot.readback, 0, slot.count * sizeof(std::uint64_t)))) {
             for (std::uint32_t i = 0; i < slot.count; ++i) self.result[i] = data[i] != 0;
         }
         wgpuBufferUnmap(slot.readback);
@@ -59,7 +59,7 @@ struct OcclusionProbe::Impl {
 
     ~Impl() {
         const bool pending = std::any_of(slots.begin(), slots.end(), [](const Slot& s) { return s.busy; });
-        if (pending && device) wgpuDevicePoll(device, true, nullptr);
+        if (pending) finish_reads(device);
         for (auto& slot : slots) {
             if (slot.readback) wgpuBufferRelease(slot.readback);
         }

@@ -39,6 +39,8 @@ class HeightField;
 
 namespace openrts::editor {
 
+struct MapPicture;
+
 // What the host tells it each frame.
 struct TerrainFrame {
     const FrameState* frame = nullptr;
@@ -57,6 +59,8 @@ struct TerrainFrame {
     std::function<bool(std::string&)> save_build_open;
     // What the Fill tool planted on a tile (it is in no scene).
     std::function<std::size_t(std::int32_t tile_x, std::int32_t tile_z)> planted;
+    // The layers of marks over the geodata window's map (mark_layers.hpp).
+    std::function<void(ImDrawList*, const MapPicture&)> over_map;
 };
 
 // The Ground window's modes: the brushes; "Add ground" (tiles made where
@@ -175,6 +179,10 @@ public:
     // tile's: a project made here (not of an RTS route) whose tiles all lie
     // off MSTS's map, as a new one's at 0, 0 do.
     [[nodiscard]] bool place_open();
+    // Its start tile tied to that point: the project's first place.
+    bool tie_start(const formats::GeoPoint& at, std::string& error);
+    // The project's tiles with ground (saved or not), its start tile without any.
+    [[nodiscard]] std::vector<TerrainKey> route_tiles();
     // The project tied to a point (none: MSTS's map), one step of the undo.
     // The ground already there stays on its tiles.
     bool set_anchor(const std::optional<formats::GeoAnchor>& anchor, std::string& error);

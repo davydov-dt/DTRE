@@ -46,6 +46,7 @@
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/track_sections.hpp>
 #include <openrts/scene/scene.hpp>
+#include <openrts/track/items.hpp>
 
 namespace openrts::track {
 
@@ -83,6 +84,8 @@ struct TrackConversion {
     // reach it along the TDB within 10 km: the link stays as RTS's while the
     // head is not moved, the build works none out from its way).
     std::size_t signals = 0, signal_heads = 0, signal_heads_kept = 0, signal_ways = 0, signal_links_not_ahead = 0;
+    // Of the signals (each way its own), those given what `units` says of them.
+    std::size_t signal_units = 0;
     // The speed posts made, their items on the track, kept as the TDB has
     // them, with values of their own (not the post's).
     std::size_t speed_posts = 0, speed_post_items = 0, speed_post_items_kept = 0, speed_post_items_own = 0;
@@ -98,10 +101,12 @@ struct TrackConversion {
 // `objects`: the route's TrackObj and Dyntrack placements by their world
 // file's tile and UiD; `signals` its Signal, Speedpost and LevelCr
 // placements likewise (none: they stay in their tiles, the TDB's items with
-// them, platforms and sidings too).
+// them, platforms and sidings too). `units`: what the route database says of
+// the signals, by TDB item (project::RouteSignalUnits::by_item).
 [[nodiscard]] TrackConversion track_scene_from_msts(const formats::TrackDatabase& tdb, const formats::TrackSectionLibrary& sections,
                                                     const std::map<WorldKey, formats::WorldObjectPlacement>& objects,
-                                                    const std::map<WorldKey, formats::WorldObjectPlacement>& signals = {});
+                                                    const std::map<WorldKey, formats::WorldObjectPlacement>& signals = {},
+                                                    const std::map<std::uint32_t, SignalUnit>& units = {});
 
 // A placement's Transform in the route's metres (the rotation the file's
 // QDirection conjugated, as the tiles' scenes have it).

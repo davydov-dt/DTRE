@@ -179,6 +179,7 @@ private:
         std::size_t track_off = 0;  // TDB sections made alignments: object missing, shape unknown, off it
         std::size_t track_left = 0; // TDB links not joined
         std::size_t track_signals = 0, track_signal_heads = 0, track_signal_heads_kept = 0, track_signal_links_not_ahead = 0;
+        std::size_t track_units = 0, track_units_matched = 0, track_units_named = 0, track_units_named_matched = 0; // the .rtsdb's
         std::size_t track_speed_posts = 0, track_speed_post_items = 0, track_speed_post_items_kept = 0;
         std::size_t track_platforms = 0, track_sidings = 0, track_spans_kept = 0;
         std::size_t track_crossings = 0, track_crossing_items = 0, track_crossing_items_kept = 0;

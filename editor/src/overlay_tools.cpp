@@ -6,6 +6,7 @@
 #include <openrts/core/json5.hpp>
 #include <openrts/core/user_data.hpp>
 #include <openrts/formats/png_file.hpp>
+#include <openrts/project/build.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
@@ -66,6 +67,25 @@ void label_line(const char* label) {
     return true;
 }
 
+[[nodiscard]] std::optional<std::string> read_file(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return std::nullopt;
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+[[nodiscard]] bool same_file(const fs::path& file, const std::string& bytes) {
+    std::error_code ec;
+    if (fs::file_size(file, ec) != bytes.size() || ec) return false;
+    const auto there = read_file(file);
+    return there && *there == bytes;
+}
+
+bool write_file(const fs::path& file, const std::string& bytes, std::string& error) {
+    if (project::write_file_atomically(file, bytes)) return true;
+    error = "cannot write " + utf8(file);
+    return false;
+}
+
 [[nodiscard]] json5::Value overlay_json(const Overlay& o) {
     auto parsed = json5::parse(write_overlay(o));
     return parsed.ok() ? std::move(*parsed.value) : json5::Value{};
@@ -94,7 +114,7 @@ struct OverlayTools::AddUi {
 OverlayTools::OverlayTools(fs::path cache_folder, TileCache::Fetch fetch, const bool threaded)
     : cache_(std::make_unique<TileCache>(cache_folder.empty() ? default_cache_folder() : std::move(cache_folder), std::move(fetch), TileCache::Clock{},
                                          threaded)),
-      threaded_(threaded), add_(std::make_unique<AddUi>()) {
+      threaded_(threaded), add_(std::make_unique<AddUi>()), marks_(threaded) {
     if (threaded_) worker_ = std::thread([this] { work(); });
 }
 
@@ -112,16 +132,25 @@ fs::path OverlayTools::image_path(const std::string& image) const {
     return path.is_absolute() ? path : root_ / path;
 }
 
-void OverlayTools::read() {
+void OverlayTools::read(const bool pictures) {
     read_errors_.clear();
     overlays_ = folder_.empty() ? std::vector<Overlay>{} : read_overlays(folder_, read_errors_);
-    publish();
+    kept_ = overlays_;
+    if (pictures) publish();
+    tell_marks();
+}
+
+void OverlayTools::tell_marks() {
+    std::vector<std::pair<Overlay, fs::path>> layers;
+    for (const auto& o : overlays_)
+        if (o.kind == OverlayKind::marks) layers.emplace_back(o, path_of(o).lexically_normal());
+    marks_.set(std::move(layers), geo_);
 }
 
 void OverlayTools::publish() {
     auto snapshot = std::make_shared<Snapshot>();
     for (const auto& o : overlays_)
-        if (o.shown) snapshot->overlays.push_back(o);
+        if (o.shown && o.kind != OverlayKind::marks) snapshot->overlays.push_back(o);
     snapshot->root = root_;
     snapshot->geo = geo_;
     {
@@ -152,7 +181,7 @@ void OverlayTools::update(const OverlayFrame& frame) {
         folder_ = root.empty() ? fs::path{} : root / "Overlays";
         last_read_ = now;
         read();
-    } else if (!folder_.empty() && now - last_read_ > 2.0) {
+    } else if (!folder_.empty() && now - last_read_ > 2.0 && !(ImGui::GetCurrentContext() && ImGui::IsAnyItemActive())) {
         // Changed by hand meanwhile: read again (the pictures only when they differ).
         last_read_ = now;
         std::vector<std::string> errors;
@@ -162,11 +191,15 @@ void OverlayTools::update(const OverlayFrame& frame) {
             same = again[i].name == overlays_[i].name && write_overlay(again[i]) == write_overlay(overlays_[i]);
         if (!same) {
             overlays_ = std::move(again);
+            kept_ = overlays_;
             read_errors_ = std::move(errors);
             publish();
+            tell_marks();
         }
+        marks_.look_again();
     }
-    const bool any = std::any_of(overlays_.begin(), overlays_.end(), [](const Overlay& o) { return o.shown; });
+    marks_.update({.frame = frame.frame, .bridge = frame.bridge, .shown = frame.shown, .geo = geo_, .ground_version = frame.ground_version});
+    const bool any = std::any_of(overlays_.begin(), overlays_.end(), [](const Overlay& o) { return o.shown && o.kind != OverlayKind::marks; });
     if (!frame.frame || !frame.frame->edit_camera.valid || !any || !frame.shown) return;
     const auto& camera = frame.frame->edit_camera;
     const auto origin = route_point(camera.origin);
@@ -354,7 +387,8 @@ std::vector<std::string> OverlayTools::attributions() const {
     return out;
 }
 
-void OverlayTools::draw_in_picture(const ImVec2 pos, const ImVec2 size) const {
+void OverlayTools::draw_in_picture(const ImVec2 pos, const ImVec2 size) {
+    marks_.draw_in_picture(pos, size);
     const auto lines = attributions();
     if (lines.empty() || size.x < 40.0f || size.y < 20.0f) return;
     std::string text;
@@ -368,26 +402,98 @@ void OverlayTools::draw_in_picture(const ImVec2 pos, const ImVec2 size) const {
     draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {lo.x + pad, lo.y + pad}, IM_COL32(20, 20, 20, 255), text.c_str(), nullptr, wrap);
 }
 
-std::string OverlayTools::put(const Overlay& overlay) {
+const Overlay* OverlayTools::kept(const std::string& name) const {
+    const auto found = std::find_if(kept_.begin(), kept_.end(), [&](const Overlay& o) { return o.name == name; });
+    return found == kept_.end() ? nullptr : &*found;
+}
+
+// The step's files, then its overlays; what it takes away last. A file
+// changed since by another hand is left there.
+bool OverlayTools::apply(const Step& step, const bool forward, std::string& error) {
+    if (step.folder != folder_) {
+        error = "another project is open";
+        return false;
+    }
+    for (const auto& change : step.files) {
+        const auto& to = forward ? change.after : change.before;
+        if (to && !same_file(change.file, *to) && !write_file(change.file, *to, error)) return false;
+    }
+    for (const auto& change : step.overlays) {
+        const auto& to = forward ? change.after : change.before;
+        if (to && !save_overlay(folder_, *to, error)) return false;
+        std::string gone_already;
+        if (!to) (void)delete_overlay(folder_, change.name, gone_already);
+    }
+    for (const auto& change : step.files) {
+        const auto& to = forward ? change.after : change.before;
+        const auto& from = forward ? change.before : change.after;
+        std::error_code ec;
+        if (!to && from && same_file(change.file, *from)) fs::remove(change.file, ec);
+    }
+    const auto picture = [](const std::optional<Overlay>& o) { return o && o->kind != OverlayKind::marks; };
+    read(std::any_of(step.overlays.begin(), step.overlays.end(), [&](const Change& c) { return picture(c.before) || picture(c.after); }));
+    return true;
+}
+
+std::string OverlayTools::commit(const std::string& name, Step step, const bool by_tool) {
+    step.folder = folder_;
+    std::string error;
+    if (!apply(step, true, error)) {
+        read();
+        return error;
+    }
+    last_error_.clear();
+    if (!frame_.undo) return {};
+    std::size_t bytes = 1024;
+    for (const auto& file : step.files) bytes += (file.before ? file.before->size() : 0) + (file.after ? file.after->size() : 0);
+    const auto shared = std::make_shared<const Step>(std::move(step));
+    const auto way = [this, shared](const bool forward) {
+        return [this, shared, forward] {
+            std::string why;
+            if (apply(*shared, forward, why)) return true;
+            last_error_ = why;
+            return false;
+        };
+    };
+    frame_.undo->push({.name = (by_tool ? "MCP: " : "") + name, .bytes = bytes, .try_undo = way(false), .try_redo = way(true)});
+    return {};
+}
+
+std::string OverlayTools::put(const Overlay& overlay, const bool by_tool) {
     if (folder_.empty()) return "no project is open";
+    if (!overlay_name_ok(overlay.name)) return "a name of letters, digits, '-', '_' and spaces";
     // Checked as it would be read back.
     std::string error;
     auto checked = read_overlay(write_overlay(overlay), overlay.name, error);
     if (!checked) return error;
-    if (!save_overlay(folder_, *checked, error)) return error;
-    read();
-    return {};
+    Step step;
+    step.overlays.push_back({.name = overlay.name, .before = {}, .after = std::move(checked)});
+    if (const auto* before = kept(overlay.name)) step.overlays.back().before = *before;
+    const bool made = !step.overlays.back().before;
+    return commit(made ? trf("Add the overlay %s", overlay.name.c_str()) : trf("Change the overlay %s", overlay.name.c_str()), std::move(step), by_tool);
 }
 
-std::string OverlayTools::remove(const std::string& name) {
+std::string OverlayTools::remove(const std::string& name, const bool by_tool) {
     if (folder_.empty()) return "no project is open";
-    std::string error;
-    if (!delete_overlay(folder_, name, error)) return error;
-    read();
-    return {};
+    const auto* before = kept(name);
+    if (!before) return "no overlay " + name;
+    Step step;
+    step.overlays.push_back({.name = name, .before = *before, .after = {}});
+    // A layer of marks goes with its copy of the file, unless another shows it.
+    if (before->kind == OverlayKind::marks) {
+        const auto file = path_of(*before).lexically_normal();
+        const bool ours = file.parent_path() == folder_.lexically_normal();
+        const bool shared = std::any_of(kept_.begin(), kept_.end(), [&](const Overlay& o) {
+            return o.name != name && o.kind == OverlayKind::marks && path_of(o).lexically_normal() == file;
+        });
+        if (ours && !shared)
+            if (auto bytes = read_file(file)) step.files.push_back({.file = file, .before = std::make_shared<const std::string>(std::move(*bytes)), .after = {}});
+    }
+    return commit(trf("Delete the overlay %s", name.c_str()), std::move(step), by_tool);
 }
 
 std::string OverlayTools::status_line(const Overlay& o) {
+    if (o.kind == OverlayKind::marks) return marks_status(o);
     if (o.kind == OverlayKind::tiles) return trf("Map tiles from %s, zoom up to %d.", o.url.c_str(), o.max_zoom);
     std::string error;
     const auto image = image_of(image_path(o.image), error);
@@ -456,7 +562,8 @@ void OverlayTools::add_ui() {
     }
     label_line(tr("Opacity"));
     ImGui::SliderFloat("##overlay_opacity", &a.opacity, 0.05f, 1.0f, "%.2f");
-    if (ImGui::Button(tr("Add the overlay"))) {
+    // In Russian it reads as the header above it: an id of its own, else the click is the header's.
+    if (ImGui::Button((std::string(tr("Add the overlay")) + "###add_overlay").c_str())) {
         Overlay o;
         o.name = a.name;
         o.kind = a.kind == 0 ? OverlayKind::image : OverlayKind::tiles;
@@ -500,12 +607,14 @@ void OverlayTools::draw_window() {
         ImGui::End();
         return;
     }
-    ui::wrapped_hint(tr("Pictures over the ground, seen in the editor only."));
+    ui::wrapped_hint(tr("Pictures, marks and lines over the ground, seen in the editor only."));
     if (!frame_.shown) ui::wrapped_hint(tr("Hidden: Show > Map overlays shows them."));
     if (overlays_.empty()) ui::wrapped_text(tr("No overlays yet."));
     bool changed = false;
     for (std::size_t i = 0; i < overlays_.size(); ++i) {
         auto& o = overlays_[i];
+        const bool marks = o.kind == OverlayKind::marks;
+        std::vector<Overlay> beside; // changed with it: the order's
         ImGui::PushID(o.name.c_str());
         ImGui::Separator();
         bool shown = o.shown;
@@ -518,15 +627,18 @@ void OverlayTools::draw_window() {
         ui::wrapped_text(status_line(o).c_str());
         label_line(tr("Opacity"));
         float opacity = static_cast<float>(o.opacity);
-        if (ImGui::SliderFloat("##opacity", &opacity, 0.05f, 1.0f, "%.2f")) o.opacity = opacity;
+        if (ImGui::SliderFloat("##opacity", &opacity, 0.05f, 1.0f, "%.2f")) {
+            o.opacity = opacity;
+            if (marks) tell_marks();
+        }
         if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
+        if (marks && marks_ui(o)) changed = true;
         // The order: drawn over the ones above it in the list.
         ImGui::BeginDisabled(i == 0);
         if (ImGui::Button(tr("Lower (drawn under)")) && i > 0) {
             std::swap(o.order, overlays_[i - 1].order);
             if (o.order == overlays_[i - 1].order) --o.order;
-            std::string error;
-            (void)save_overlay(folder_, overlays_[i - 1], error);
+            beside.push_back(overlays_[i - 1]);
             changed = true;
         }
         ImGui::EndDisabled();
@@ -535,15 +647,16 @@ void OverlayTools::draw_window() {
         if (ImGui::Button(tr("Higher (drawn over)")) && i + 1 < overlays_.size()) {
             std::swap(o.order, overlays_[i + 1].order);
             if (o.order == overlays_[i + 1].order) ++o.order;
-            std::string error;
-            (void)save_overlay(folder_, overlays_[i + 1], error);
+            beside.push_back(overlays_[i + 1]);
             changed = true;
         }
         ImGui::EndDisabled();
         ui::same_line_for(tr("Delete"));
         if (ImGui::Button(tr("Delete"))) ImGui::OpenPopup("##delete");
         if (ImGui::BeginPopup("##delete")) {
-            ui::wrapped_text(trf("Delete the overlay %s (its file; the image stays)?", o.name.c_str()).c_str());
+            ui::wrapped_text((marks ? trf("Delete the layer %s with its copy of the file?", o.name.c_str())
+                                    : trf("Delete the overlay %s (its file; the image stays)?", o.name.c_str()))
+                                 .c_str());
             if (ImGui::Button(tr("Delete"))) {
                 const auto name = o.name;
                 ImGui::CloseCurrentPopup();
@@ -557,14 +670,19 @@ void OverlayTools::draw_window() {
             if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
-        if (changed) {
-            std::string error;
-            if (!save_overlay(folder_, o, error)) last_error_ = error;
-        }
         ImGui::PopID();
-        if (changed) break;
+        if (changed) {
+            beside.push_back(o);
+            Step step;
+            for (auto& after : beside) {
+                const auto* before = kept(after.name);
+                step.overlays.push_back({.name = after.name, .before = before ? std::optional(*before) : std::nullopt, .after = std::move(after)});
+            }
+            const auto name = step.overlays.back().name;
+            last_error_ = commit(trf("Change the overlay %s", name.c_str()), std::move(step));
+            break;
+        }
     }
-    if (changed) read();
     for (const auto& error : read_errors_) ui::wrapped_hint(trf("Not read: %s", error.c_str()).c_str());
     if (!last_error_.empty()) ui::wrapped_hint(last_error_.c_str());
 
@@ -584,6 +702,7 @@ void OverlayTools::draw_window() {
             ui::wrapped_text(trf("A mistake on the map: report it at %s", osm_fix_the_map).c_str());
     }
     ImGui::Spacing();
+    add_marks_ui();
     if (ImGui::CollapsingHeader(tr("Add an overlay"))) add_ui();
     ImGui::End();
 }
@@ -603,10 +722,20 @@ void OverlayTools::add_tools(mcp::Endpoint& endpoint) {
             "project or a full path) tied by corners {north, south, west, east} (degrees, projection mercator or degrees) or by "
             "pins [{u, v, tile_x, tile_z, x, z}] (2 or 3: an image pixel on a route place); kind tiles: url ({z} {x} {y}, https; "
             "OpenStreetMap's by default), max_zoom, attribution); set: the given fields of one (shown, opacity 0..1, order, ...); "
-            "remove: one. Map tiles load only for what the Edit view shows.",
-        .input_schema = object_schema({{"action", enum_schema({"list", "add", "set", "remove"}, "What to do.")},
+            "remove: one. Map tiles load only for what the Edit view shows. kind marks: marks and lines out of a .gpx, .kml or .kmz "
+            "file, copied into the project; colour #rrggbb of what has none in the file (own_colours false: of all). marks: such a "
+            "layer's marks and lines (query: words of their name, folder or description; limit); show: the Edit camera over its "
+            "mark or line (index as marks gives it, line true for a line), or over the file's middle. Each change is a step of the undo.",
+        .input_schema = object_schema({{"action", enum_schema({"list", "add", "set", "remove", "marks", "show"}, "What to do.")},
                                        {"name", typed_schema("string", "The overlay (its file's name).")},
-                                       {"kind", enum_schema({"image", "tiles"}, "add: an image or map tiles.")},
+                                       {"kind", enum_schema({"image", "tiles", "marks"}, "add: an image, map tiles, or marks and lines.")},
+                                       {"file", typed_schema("string", "The .gpx, .kml or .kmz: a full path, or in the project.")},
+                                       {"colour", typed_schema("string", "The layer's colour, #rrggbb.")},
+                                       {"own_colours", typed_schema("boolean", "The colours the file gives are kept.")},
+                                       {"query", typed_schema("string", "marks: only those with these words.")},
+                                       {"limit", typed_schema("number", "marks: at most so many (50).")},
+                                       {"index", typed_schema("number", "show: which mark or line.")},
+                                       {"line", typed_schema("boolean", "show: a line, not a mark.")},
                                        {"shown", typed_schema("boolean", "Drawn.")},
                                        {"opacity", typed_schema("number", "0..1.")},
                                        {"order", typed_schema("number", "Larger drawn over smaller.")},
@@ -631,6 +760,8 @@ void OverlayTools::add_tools(mcp::Endpoint& endpoint) {
                         auto item = overlay_json(o);
                         mcp::set_member(item, "name", mcp::string_value(o.name));
                         mcp::set_member(item, "status", mcp::string_value(status_line(o)));
+                        if (o.kind == OverlayKind::marks)
+                            if (const auto far = marks_far(o.name)) mcp::set_member(item, "metres_from_route", mcp::number_value(std::round(*far)));
                         list.items.push_back(std::move(item));
                     }
                     const auto s = cache_->status();
@@ -655,10 +786,29 @@ void OverlayTools::add_tools(mcp::Endpoint& endpoint) {
                 }
                 if (folder_.empty()) return reply(mcp::text_result("no project is open", true));
                 if (action == "remove") {
-                    const auto error = remove(name);
+                    const auto error = remove(name, true);
                     return reply(error.empty() ? mcp::text_result("removed " + name) : mcp::text_result(error, true));
                 }
-                if (action != "add" && action != "set") return reply(mcp::text_result("action: list, add, set or remove", true));
+                const auto number = [&](const char* key) -> std::optional<std::size_t> {
+                    const auto* value = args.find(key);
+                    if (!value || !value->is_number() || !(value->number >= 0.0 && value->number < 1e9)) return std::nullopt;
+                    return static_cast<std::size_t>(value->number);
+                };
+                if (action == "marks" || action == "show") {
+                    const auto found = std::find_if(overlays_.begin(), overlays_.end(), [&](const Overlay& o) { return o.name == name; });
+                    if (found == overlays_.end() || found->kind != OverlayKind::marks) return reply(mcp::text_result("no layer of marks " + name, true));
+                    const auto* file = marks_.file(name);
+                    if (!file || !file->placed) return reply(mcp::text_result(file && file->waiting ? "the file is still being read" : status_line(*found), true));
+                    if (action == "marks") {
+                        const auto* query = args.find("query");
+                        return reply(mcp::text_result(json5::write(
+                            marks_json(*found, query && query->is_string() ? query->string : std::string(), number("limit").value_or(50)), {.strict = true})));
+                    }
+                    const auto* line = args.find("line");
+                    const auto error = show_marks(name, number("index"), line && line->is_boolean() && line->boolean);
+                    return reply(error.empty() ? mcp::text_result("shown") : mcp::text_result(error, true));
+                }
+                if (action != "add" && action != "set") return reply(mcp::text_result("action: list, add, set, remove, marks or show", true));
                 const auto existing = std::find_if(overlays_.begin(), overlays_.end(), [&](const Overlay& o) { return o.name == name; });
                 if (action == "add" && existing != overlays_.end()) return reply(mcp::text_result("an overlay " + name + " is there already", true));
                 if (action == "set" && existing == overlays_.end()) return reply(mcp::text_result("no overlay " + name, true));
@@ -670,11 +820,18 @@ void OverlayTools::add_tools(mcp::Endpoint& endpoint) {
                     base.order = overlays_.empty() ? 0 : overlays_.back().order + 1;
                     base.attribution = osm_attribution;
                 }
-                if (const auto* kind = args.find("kind"); kind && kind->is_string()) base.kind = kind->string == "tiles" ? OverlayKind::tiles : OverlayKind::image;
+                if (const auto* kind = args.find("kind"); kind && kind->is_string())
+                    base.kind = kind->string == "tiles" ? OverlayKind::tiles : kind->string == "marks" ? OverlayKind::marks : OverlayKind::image;
+                // A new layer of marks: its look, then its file, read and copied.
+                const bool new_marks = action == "add" && base.kind == OverlayKind::marks;
+                if (new_marks) {
+                    base = next_marks();
+                    base.file = "x";
+                }
                 auto merged = overlay_json(base);
                 if (base.kind == OverlayKind::image && !merged.find("image")) mcp::set_member(merged, "image", mcp::string_value(""));
                 for (const auto& [key, value] : args.members) {
-                    if (key == "action" || key == "name") continue;
+                    if (key == "action" || key == "name" || (new_marks && key == "file")) continue;
                     if (key == "corners") {
                         // Corners given: the pins dropped (and the other way round).
                         std::erase_if(merged.members, [](const auto& m) { return m.first == "pins"; });
@@ -686,7 +843,14 @@ void OverlayTools::add_tools(mcp::Endpoint& endpoint) {
                 std::string error;
                 auto overlay = read_overlay(json5::write(merged), name, error);
                 if (!overlay) return reply(mcp::text_result("not kept: " + error, true));
-                error = put(*overlay);
+                if (new_marks) {
+                    const auto* file = args.find("file");
+                    if (!file || !file->is_string() || file->string.empty()) return reply(mcp::text_result("file: a .gpx, .kml or .kmz", true));
+                    std::string added;
+                    error = add_marks(core::utf8_path(file->string), *overlay, true, &added);
+                    return reply(error.empty() ? mcp::text_result("added " + added) : mcp::text_result("not added: " + error, true));
+                }
+                error = put(*overlay, true);
                 if (!error.empty()) return reply(mcp::text_result("not kept: " + error, true));
                 return reply(mcp::text_result((action == "add" ? "added " : "changed ") + name));
             },

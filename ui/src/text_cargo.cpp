@@ -27,6 +27,7 @@ constexpr TextPair texts[] = {
     {"The server is asked to change the train's destination", "Серверу отправлена смена назначения поезда"},
     // The game.
     {"cargo: %zu places where cars are loaded and unloaded", "груз: мест, где грузят и выгружают вагоны: %zu"},
+    {"access tracks: %zu switches are thrown on foot", "подъездные пути: стрелок, которые переводят пешком: %zu"},
     // The server's log and answers.
     {"%zu places where cars are loaded and unloaded (%zu pickups)", "мест погрузки и выгрузки: %zu (пунктов погрузки: %zu)"},
     {"the route has no places where cars are loaded or unloaded", "на маршруте нет мест, где грузят и выгружают вагоны"},

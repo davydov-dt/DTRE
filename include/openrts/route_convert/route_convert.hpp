@@ -55,6 +55,10 @@ struct Report {
     // The signals put on the track scene's objects (docs/editor.md stage
     // 5), their heads there and those kept as the TDB has them.
     std::size_t track_signals = 0, track_signal_heads = 0, track_signal_heads_kept = 0, track_signal_ways = 0, track_signal_links_not_ahead = 0;
+    // The route database's SignalUnits: those on a signal, the named ones,
+    // and the signals (each way its own) given theirs; why it did not read.
+    std::size_t track_units = 0, track_units_matched = 0, track_units_named = 0, track_units_named_matched = 0, track_signal_units = 0;
+    std::string track_units_error;
     std::size_t track_speed_posts = 0, track_speed_post_items = 0, track_speed_post_items_kept = 0;
     // The platforms, sidings (those kept as the TDB has them) and level
     // crossings (their items there, kept) of the track scene.

@@ -299,6 +299,7 @@ std::optional<diagram::Pick> pick_from(const Value* v) {
     else if (kind == "section") pick.kind = diagram::PickKind::section;
     else if (kind == "train") pick.kind = diagram::PickKind::train;
     else if (kind == "variant") pick.kind = diagram::PickKind::variant;
+    else if (kind == "crossing") pick.kind = diagram::PickKind::crossing;
     else return std::nullopt;
     return pick;
 }

@@ -24,6 +24,10 @@
 #include <string_view>
 #include <vector>
 
+namespace openrts::etsng {
+struct Cargo; // etsng/etsng.hpp
+}
+
 namespace openrts::dispatch {
 
 // The windows' names ("label###id").
@@ -138,6 +142,9 @@ private:
     // train_papers.cpp: the windows of its cars and locomotives.
     [[nodiscard]] const signalling::TrainPapers* told_of(const TrainSheet& sheet, signalling::TrainPapers::Part part);
     void ask(signalling::PapersAsk what);
+    // What is typed, for the cars marked: a cargo by its code where it is one.
+    void write_cars(signalling::CarField field, std::string text);
+    void draw_cargo_choice(float height, bool may);
     void draw_consist(const TrainSheet& sheet);
     void draw_destinations(const TrainSheet& sheet, ImVec2 room);
     void draw_cargo(const TrainSheet& sheet, ImVec2 room);
@@ -230,6 +237,9 @@ private:
         std::array<char, 241> text{}; // car_text_limit characters of four bytes
         std::array<char, 241> from{}, to{};
         bool ends_changed = false; // typed and not yet written
+        // The classifier's cargoes for the words typed (etsng/etsng.hpp).
+        std::string found_for;
+        std::vector<const etsng::Cargo*> found;
     };
     Papers papers_;
     bool fit_consist_ = false;    // its window takes its cars' size once they have come

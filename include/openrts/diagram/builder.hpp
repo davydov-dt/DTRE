@@ -58,8 +58,14 @@ struct Slice {
         // A cut: the entry signal standing there (signals, -1 none), the station past it.
         int signal = -1;
         std::string beyond;
+        // A cut: no stretch past it but a way to a works or a depot (StationCut::access): drawn with no arrows.
+        bool access = false;
+        std::uint32_t left_out = 0; // a cut: the switch on foot right past it (signalling::StationCut::left_out), its TDB node
         // A switch: its park's junction out on the line (DerivedStation::line_junctions).
         bool line_junction = false;
+        // A trap switch: which of its ways, 1 or 2 of `edges`, is the dead end it normally stands into
+        // (signalling::RouteTrack::Node::trap). The drawing's shape goes by `edges`, its plus is that way.
+        std::uint8_t trap = 0;
     };
     struct Edge {
         std::uint32_t a = 0, b = 0;
@@ -105,6 +111,17 @@ struct Slice {
         std::vector<Span> spans;
         std::size_t mark = 0; // its RouteTrack mark
     };
+    // A level crossing's road: where it meets the tracks of the route (those not of this station are passed
+    // over). On a console it is drawn across them in one column where the diagram takes that (a tester,
+    // 2026-12-28, on Немцово's four pieces of a road: «переезд должен быть в одну линию»). slice() leaves
+    // these empty; signalling/route_crossings.hpp has them.
+    struct Road {
+        struct Place {
+            std::uint32_t tdb = 0; // a TDB vector node
+            double metres = 0.0;   // along it
+        };
+        std::vector<Place> places;
+    };
     std::string station;
     std::vector<Node> nodes;
     std::vector<Edge> edges;
@@ -112,6 +129,7 @@ struct Slice {
     std::vector<Track> tracks;
     std::vector<std::string> parks;
     std::vector<Platform> platforms;
+    std::vector<Road> roads;
 };
 
 // A station of the route's derivation cut out at its entry signals.
@@ -293,6 +311,90 @@ struct Report {
         std::vector<SpacingGap> gaps; // the ones left, each with why (BuildOptions::explain)
     };
     NearGaps near_gaps;
+    // The main tracks straight over the switches they pass and on one row through the station where
+    // that can be (a dispatcher among the testers, 2026-12-27: «Сверху 1 и 2 главные пути изломаны…
+    // Это нормально… а вот стрелками и по стрелкам ломать нельзя!!!»; main_lines.cpp, near_rows.cpp's
+    // straighten_mains, rows.cpp's choose_drawing): the lines through the station found, the rows they stepped on the drawing
+    // before and step on this one, its rows before and now, the drawings tried, what decided the last.
+    struct MainLines {
+        enum class Result {
+            none,       // no such line, or they step nowhere
+            kept,
+            more_faults, // its drawing has more extra crossings, bad switches or overlaps
+            no_straighter,
+        };
+        Result result = Result::none;
+        std::size_t lines = 0, steps = 0, steps_left = 0, tries = 0;
+        std::size_t turns = 0; // the places where one turns at a switch it passes: none, but where there is no room
+        std::vector<std::string> turns_at; // those switches
+        int rows = 0, rows_now = 0;
+        std::size_t labels = 0, labels_now = 0; // a console's: its labels over one another in its window
+        std::vector<std::vector<std::string>> tracks; // each line's tracks, by number, in order
+    };
+    MainLines main_lines;
+    // The ways that climbed higher than they had to (a dispatcher among the testers, 2026-12-27, on
+    // Околицы's 67-73: «зачем такое корыто»; near_rows.cpp, close_climbs): the rows climbed over one, over
+    // all the ways between the lines, on the drawing before and on this one; the drawings tried, what
+    // decided the last.
+    struct Climbs {
+        enum class Result {
+            none, // no such way, or nothing to move
+            kept,
+            more_faults,   // its drawing has more extra crossings, bad switches or overlaps
+            more_labels,   // a console's: its drawing has more labels over one another in its window
+            wider_islands, // more of its islands over one row
+            farther,       // more metres of near neighbours with an empty row between them
+            no_lower,
+        };
+        Result result = Result::none;
+        std::size_t rows = 0, rows_left = 0, tries = 0;
+        std::size_t humps = 0; // of a line that goes up and comes back by its straight ways, or down
+    };
+    Climbs climbs;
+    // The ladders of switches, each sending a track off to one side, three switches or more (testers
+    // 2026-12-28, Краснодар-1's tracks 7-12 «ёлочкой», «как у 13–18»; streets.cpp, near_rows.cpp's
+    // straighten_streets): the ones found on the rows drawn before, of them already one slanting line, the
+    // ones on this drawing; the drawings tried, what decided the last.
+    struct Streets {
+        enum class Result {
+            none,          // no ladder, or all of them drawn so already
+            kept,
+            no_room,       // what is above what leaves none for one
+            more_faults,   // its drawing has more extra crossings, bad switches or overlaps, a main line's step or turn more
+            more_labels,   // a console's: its drawing has more labels over one another in its window, or over lamps
+            wider_islands, // more of its islands over one row
+            dearer,        // its rows cost more (near_rows.cpp, rows_cost)
+        };
+        Result result = Result::none;
+        std::size_t found = 0, before = 0, straight = 0, tries = 0;
+        struct Ladder {
+            std::string switches; // their numbers, «37-39-45»
+            std::size_t count = 0, on_line = 0; // of them, on one line up to its last one
+        };
+        std::vector<Ladder> ladders;
+    };
+    Streets streets;
+    // The double slips and which of their two lines is level (a dispatcher among the testers, 2026-12-28,
+    // on Околицы's 24/26/32/34: held by track 65 it took the way from 42 up four rows; build.cpp): `better`
+    // of them would have their rows cost less turned, the drawings tried so, the slips turned on this one.
+    struct Slips {
+        std::size_t found = 0, better = 0, tries = 0, turned = 0;
+    };
+    Slips slips;
+    // A console's: the level crossings over two tracks and more (Slice::roads), those whose road is one
+    // straight line over all of them, whether the drawing with those columns was kept (columns.cpp).
+    struct Roads {
+        std::size_t found = 0, straight = 0;
+        bool kept = false;
+    };
+    Roads roads;
+    // A console's: the groups of signals that stand abreast before a throat, those drawn in one column, before
+    // the rule and with it, whether the drawing with those columns was kept (columns.cpp).
+    struct Abreast {
+        std::size_t found = 0, before = 0, straight = 0;
+        bool kept = false;
+    };
+    Abreast abreast;
 };
 
 // What each drawn thing stands for: the keys stage 1 joins its sections,

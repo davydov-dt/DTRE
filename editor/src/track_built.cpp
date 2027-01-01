@@ -10,7 +10,10 @@ namespace openrts::editor {
 void TrackBuilt::reset() {
     project_.clear();
     inputs_.reset();
-    ids_stamp_ = {};
+    ids_stamp_ = units_stamp_ = {};
+    units_.reset();
+    units_read_ = false;
+    stale_ = false;
     revision_ = 0;
     built_.reset();
     network_.reset();
@@ -24,12 +27,12 @@ void TrackBuilt::reset() {
     ++generation_;
 }
 
-const track::BuiltTrack* TrackBuilt::get(const TrackFrame& frame) {
+bool TrackBuilt::read_inputs(const TrackFrame& frame) {
     namespace fs = std::filesystem;
     if (!frame.project || !frame.world || !frame.world->active()) {
         if (!project_.empty()) reset();
         error_ = "no project open";
-        return nullptr;
+        return false;
     }
     // The project and where its inputs come from.
     const auto root = core::path_text(frame.project->root) + "|" + core::path_text(frame.installation) + "|" + core::path_text(frame.output);
@@ -39,15 +42,27 @@ const track::BuiltTrack* TrackBuilt::get(const TrackFrame& frame) {
     }
     // The inputs again when a build wrote the numbers.
     std::error_code ec;
-    const auto ids = frame.project->scenes() / track::track_ids_file_name;
-    const auto stamp = fs::exists(ids, ec) ? fs::last_write_time(ids, ec) : fs::file_time_type{};
-    bool stale = frame.world->track_revision() != revision_;
-    if (!inputs_ || stamp != ids_stamp_) {
-        inputs_ = project::read_track_inputs(*frame.project, frame.installation, frame.output);
-        ids_stamp_ = stamp;
-        stale = true;
-    }
-    if (!stale) return built_ ? &*built_ : nullptr;
+    const auto written = [&](const fs::path& file) { return fs::exists(file, ec) ? fs::last_write_time(file, ec) : fs::file_time_type{}; };
+    const auto units = [&] {
+        if (!inputs_ || !inputs_->signal_database.there) return fs::file_time_type{};
+        const auto& name = inputs_->signal_database.name;
+        return written(frame.project->content() / fs::path(std::u8string(name.begin(), name.end())));
+    };
+    const auto stamp = written(frame.project->scenes() / track::track_ids_file_name);
+    if (inputs_ && stamp == ids_stamp_ && units() == units_stamp_) return true;
+    inputs_ = project::read_track_inputs(*frame.project, frame.installation, frame.output);
+    ids_stamp_ = stamp;
+    units_stamp_ = units();
+    units_.reset();
+    units_read_ = false;
+    stale_ = true;
+    return true;
+}
+
+const track::BuiltTrack* TrackBuilt::get(const TrackFrame& frame) {
+    if (!read_inputs(frame)) return nullptr;
+    if (!stale_ && frame.world->track_revision() == revision_) return built_ ? &*built_ : nullptr;
+    stale_ = false;
     revision_ = frame.world->track_revision();
     built_.reset();
     network_.reset();
@@ -76,6 +91,19 @@ const track::BuiltTrack* TrackBuilt::get(const TrackFrame& frame) {
     }
     built_ = std::move(built);
     return &*built_;
+}
+
+const project::TrackInputs* TrackBuilt::inputs(const TrackFrame& frame) {
+    return read_inputs(frame) ? &*inputs_ : nullptr;
+}
+
+std::shared_ptr<const project::RouteSignalUnits> TrackBuilt::signal_units(const TrackFrame& frame) {
+    const auto* from = inputs(frame);
+    if (from && !units_read_) {
+        units_read_ = true;
+        units_ = project::original_signal_units(*from);
+    }
+    return units_;
 }
 
 std::shared_ptr<simulation::TrackNetwork> TrackBuilt::network(const TrackFrame& frame) {

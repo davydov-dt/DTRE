@@ -1,5 +1,6 @@
 #include "route_source.hpp"
 
+#include <openrts/assets/route_content.hpp>
 #include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/vfs.hpp>
@@ -9,6 +10,7 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/signalling/route_line.hpp>
 #include <openrts/signalling/route_profile.hpp>
+#include <openrts/signalling/sim/simulator.hpp>
 #include <openrts/signalling/sim/timetable_line.hpp>
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/track_network.hpp>
@@ -18,6 +20,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <memory>
 
 namespace openrts::arm {
 
@@ -56,7 +59,7 @@ sim::LineResult open_route(const fs::path& root, const std::string& route, std::
     vfs.build_index();
     const auto path = core::VirtualPath::parse("ROUTES/" + route);
     std::string error;
-    const auto network = path ? simulation::TrackNetwork::load(vfs, *path, &error) : nullptr;
+    const std::shared_ptr<simulation::TrackNetwork> network = path ? simulation::TrackNetwork::load(vfs, *path, &error) : nullptr;
     if (!network) {
         out.error = trf("route «%s»: its track does not load: %s", route.c_str(), error.c_str());
         return out;
@@ -65,7 +68,10 @@ sim::LineResult open_route(const fs::path& root, const std::string& route, std::
     // The route's sigcfg for the masts' white lenses, as the server's line has them.
     const auto lamps = formats::load_signal_config(vfs, *path);
     const auto electrification = simulation::Electrification::load(vfs, *path, *network);
-    auto built = sg::build_route_line(*network, database, {}, {}, lamps.ok() ? &lamps : nullptr, electrification.get());
+    const auto crossings = assets::level_crossing_objects(vfs, *path, network->database());
+    const auto definition = formats::load_route_definition(vfs, *path);
+    auto built = sg::build_route_line(*network, database, {}, {}, lamps.ok() ? &lamps : nullptr, electrification.get(), &crossings,
+                                      definition.ok() ? definition.speed_limit : 0.0f, sg::load_route_corrections(vfs, route));
     if (!built.ok()) {
         out.error = trf("the interlocking on the route: %s", built.error.c_str());
         return out;
@@ -91,7 +97,6 @@ sim::LineResult open_route(const fs::path& root, const std::string& route, std::
     line->scenario = {};
     const auto& in = *line->infra;
     // Its speeds and grades, from the track database the way the game's trains read them.
-    const auto definition = formats::load_route_definition(vfs, *path);
     sg::RouteProfileReport report;
     line->profile = std::make_shared<const sg::LineProfile>(sg::route_profile(*network, *built.line, definition.ok() ? definition.speed_limit : 0.0f, &report));
     // The tracks with a platform, by the derivation's stations.

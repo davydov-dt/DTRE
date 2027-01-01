@@ -155,6 +155,7 @@ private:
     // The gizmo's drag: each object's matrix at its start (scene space).
     std::unique_ptr<Gesture> gesture_;
     bool gizmo_cancelled_ = false; // Esc: ignored till the button is let go
+    bool gizmo_over_ = false;      // the pointer is over its handles, or drags one
     // A model or a prefab dragged from the Assets window: the object made
     // for it.
     std::optional<ObjectKey> ghost_;
@@ -170,7 +171,8 @@ private:
     // The tile the Edit camera is over.
     [[nodiscard]] std::pair<std::int32_t, std::int32_t> camera_tile() const;
     bool focus_on(std::span<const ObjectKey> keys);
-    void draw_gizmo(ImVec2 pos, ImVec2 size);
+    // `picture`: the item its picture is.
+    void draw_gizmo(ImVec2 pos, ImVec2 size, ImGuiID picture);
     void choose_picked(const PickResult& result, ChooseMode mode, bool box);
     void tree_node(const SceneKey& scene, scene::Object& object, const std::string& filter);
     void object_menu(const SceneKey& scene, scene::Object* object);

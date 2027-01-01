@@ -33,6 +33,9 @@
 //    its own scripts light it; the shunting white and the invitation held),
 //    one it closes is closed.
 //
+// The level crossings on the consoles' diagrams close by the trains' places
+// as they do in the game (signalling/crossing_watch.hpp): shown, no more.
+//
 // The dispatchers' consoles (part 3): the line goes to them as texts (the
 // infrastructure and each station's diagram under its names, route_line.hpp,
 // console_files), a room keeps their seats and sessions as on a trainer's
@@ -53,8 +56,10 @@ class TrackNetwork;
 } // namespace openrts::simulation
 namespace openrts::formats {
 struct RouteDatabase;
+struct WorldObjectPlacement;
 }
 namespace openrts::signalling {
+struct RouteCorrections;
 class World;
 struct RouteLine;
 namespace sim {
@@ -65,18 +70,24 @@ class Room;
 namespace openrts::server {
 
 class GameServer;
+class SignallingCompare;
 
 class SignallingRouteHost {
 public:
     // Null and `error` when the route gives no line (no station with a
     // track): the server runs on without the interlocking. `wire`: the
     // route's electrification, for the consoles' tracks with no overhead
-    // wire; null: they say nothing of it.
+    // wire; null: they say nothing of it. `world`: the world's LevelCr
+    // objects, for the crossings on their diagrams; null: none there.
+    // `route_limit`: the route's own speed limit, m/s: the trains close the
+    // crossings from as far as in the game.
     [[nodiscard]] static std::unique_ptr<SignallingRouteHost> start(GameServer& game, simulation::TrackNetwork& network,
                                                                    simulation::SignalSystem* signals, const formats::RouteDatabase& database,
                                                                    const std::string& route, const std::filesystem::path& data,
                                                                    std::string& error, std::vector<std::string>& lines,
-                                                                   const simulation::Electrification* wire = nullptr);
+                                                                   const simulation::Electrification* wire = nullptr,
+                                                                   const std::vector<formats::WorldObjectPlacement>* world = nullptr, float route_limit = 0.0f,
+                                                                   const signalling::RouteCorrections* corrections = nullptr);
     ~SignallingRouteHost();
     SignallingRouteHost(const SignallingRouteHost&) = delete;
     SignallingRouteHost& operator=(const SignallingRouteHost&) = delete;
@@ -134,6 +145,11 @@ public:
     void detach_console(std::uint32_t user);
     [[nodiscard]] std::size_t switches_bound() const noexcept;
     [[nodiscard]] std::size_t signals_bound() const noexcept;
+    // The route's own signals compared with the interlocking's (signalling_compare.hpp;
+    // --signalling-compare, console: signalling compare): off until asked for, and it only looks.
+    // The answer is for the console.
+    std::string compare(bool on);
+    [[nodiscard]] const SignallingCompare* comparison() const noexcept; // null: off
     // A step's time: the mean and the longest, ms.
     [[nodiscard]] std::pair<double, double> step_ms() const noexcept;
 

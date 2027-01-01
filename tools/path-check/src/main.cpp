@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
     bool mileposts = false; // --mileposts: Engine::CurrentMilepost every 10 s
     std::string savpe_voice;       // --savpe-voice <folder>: another voice of the route's
     bool savpe_doors_first = false; // --savpe-doors-first: "двери закрываются" before the next stop
+    bool savpe_arrival_alone = false; // --savpe-arrival-alone: arriving, the stop's name without the next one's
     std::vector<std::filesystem::path> mounts; // --mount <folder | zip>: a mod's (as the viewer's --mount)
     for (int i = 4; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -125,6 +126,8 @@ int main(int argc, char** argv) {
             savpe_voice = argv[++i];
         } else if (arg == "--savpe-doors-first") {
             savpe_doors_first = true;
+        } else if (arg == "--savpe-arrival-alone") {
+            savpe_arrival_alone = true;
         } else if (arg == "--together") {
             together = true;
         } else if (arg == "--following" && i + 1 < argc) {
@@ -489,9 +492,9 @@ int main(int argc, char** argv) {
     }
     // --ek-order <station|*>: a train standing on each of the station's
     // tracks (a quarter, half and three quarters along it, facing either
-    // way), each of the station's numbers entered after each other one: the
-    // ЭК's target must be the one the number entered first gives. "@<file>"
-    // as for --station-routes.
+    // way), each of the station's numbers entered after each other one, and
+    // again after that one (or itself): the ЭК's target must be the one the
+    // number entered first gives. "@<file>" as for --station-routes.
     for (int a = 4; a + 1 < argc; ++a) {
         if (std::string(argv[a]) != "--ek-order") continue;
         std::string station = argv[a + 1];
@@ -541,6 +544,22 @@ int main(int argc, char** argv) {
                             ++other;
                             std::printf("'%s' track %s, %.0f of %u %s: %u after %u: %s, entered first: %s\n", t.station.c_str(), t.name.c_str(), at, span.node,
                                         forward ? "+" : "-", n, before, shown(then).c_str(), shown(was).c_str());
+                        }
+                    // The number entered again, the КЛУБ making it afresh (LegacyConsist::klub_after).
+                    for (const auto n : entered)
+                        for (const auto between : entered) {
+                            auto state = states[n];
+                            if (between != n) (void)map.update(state, *network, span.node, at, forward, between, {});
+                            state.number = ~0u;
+                            const auto again = map.update(state, *network, span.node, at, forward, n, {});
+                            const auto& was = first[n];
+                            ++asked;
+                            if (again.matched == was.matched && again.has_target == was.has_target && again.object == was.object
+                                && std::abs(again.distance - was.distance) < 1.0)
+                                continue;
+                            ++other;
+                            std::printf("'%s' track %s, %.0f of %u %s: %u again after %u: %s, entered first: %s\n", t.station.c_str(), t.name.c_str(), at,
+                                        span.node, forward ? "+" : "-", n, between, shown(again).c_str(), shown(was).c_str());
                         }
                 }
         }
@@ -844,9 +863,9 @@ int main(int argc, char** argv) {
     }
     // --savpe: each path's stops as openRTS's САВПЭ sees them (simulation/
     // savpe.hpp): the platforms in order, their kind, km and the voice of
-    // their name found in the installed САВПЭ's script. With --savpe-voice or
-    // --savpe-doors-first (a train's choice in the timetable maker) every
-    // announcement is printed.
+    // their name found in the installed САВПЭ's script. With --savpe-voice,
+    // --savpe-doors-first or --savpe-arrival-alone (a train's choice in the
+    // timetable maker) every announcement is printed.
     if (std::find(argv + 4, argv + argc, std::string("--savpe")) != argv + argc) {
         const auto script_path = core::VirtualPath::parse("TRAINS/TRAINSET/mdd_Libraries/Usavp/Usavp.sms");
         const auto script = script_path && vfs.exists(*script_path) ? formats::load_sound_script(vfs, *script_path) : formats::SoundScript{};
@@ -920,6 +939,7 @@ int main(int argc, char** argv) {
                 for (const auto& s : stops) along.push_back((s.leg < leg_start.size() ? leg_start[s.leg] : 0.0) + s.far);
                 simulation::SavpeDevice device(stops, along, voicing.phrases);
                 device.set_doors_first(savpe_doors_first);
+                device.set_arrival_alone(savpe_arrival_alone);
                 std::size_t said = 0, silent = 0, missing = 0;
                 std::string first_words;
                 const auto hear = [&](const std::vector<simulation::SavpeAnnouncement>& heard) {
@@ -940,8 +960,8 @@ int main(int argc, char** argv) {
                             words += (words.empty() ? "" : " + ") + base(f);
                         }
                         if (first_words.empty()) first_words = words;
-                        if (!savpe_voice.empty() || savpe_doors_first) {
-                            static constexpr const char* kinds[] = {"welcome", "leaving for", "arriving at", "last stop ahead"};
+                        if (!savpe_voice.empty() || savpe_doors_first || savpe_arrival_alone) {
+                            static constexpr const char* kinds[] = {"welcome", "leaving for", "arriving at", "last stop ahead", "stopped at the last"};
                             std::printf("  САВПЭ says, %s %s: %s\n", kinds[static_cast<std::size_t>(a.kind)], stops[a.stop].name.c_str(), words.c_str());
                         }
                     }

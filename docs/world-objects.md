@@ -117,6 +117,11 @@ below): turned its 113 degrees it lies beside the line. Its forests 20 and
 `CrashProbability`, `LevelCrData ( flags tracks )`, `LevelCrTiming ( initial
 serious anim )` (60, 60, 5 s), and `TrItemId ( 0 n )` for its track items,
 `( 1 n )` for its road items (only items of kind 5, level crossing, are kept).
+The dispatchers' station diagrams show the crossings by the same objects
+(`signalling/route_crossings.hpp`) and their state by the same rule as the
+game's, the approach sections below, for the trains' places on the server
+(`signalling/crossing_watch.hpp`; docs/native-signalling-implementation.md,
+"The diagram").
 
 - **The trains (`0x508520`, each train's step):** from the front, the level
   crossing items up to 2000 m ahead get the distance and the time to arrive
@@ -180,6 +185,19 @@ openRTS: `simulation/src/crossings.cpp` (the state), `viewer/src/crossing_view.c
   longer than the closing one, so RTS has both anyway), and the road item's
   state follows the mode, so the cars stop differently (below).
 
+- **By the server's interlocking (2026-12-28):** on a server that runs the
+  signals by its interlocking (`--signalling-route`) neither mode counts for
+  the crossings it has: they close and open as it says
+  (`docs/native-signalling-implementation.md`, "Level crossings in the
+  interlocking"), by the dispatcher's directives too, the same for every
+  player and on the consoles (`CrossingSystem::set_commands`, by the
+  crossing's rail items). Closing: the lights and the bell at once, the
+  barriers after the 14 s; a train on the crossing keeps it closed whatever
+  is told. Depot gates stay the mode's.
+- **Two crossings of one UiD (fixed 2026-12-28):** a UiD is a tile's own, and
+  the later of two crossings with the same one took the other's place
+  (Novokuznetsk 6, Lviv 2, Chernyshevsk 1); each has the view's own number
+  now.
 - **Gates by any name (openRTS, 2026-11-09):** a crossing's shape with
   neither `gate*` nor `signal*` nodes swings every animated node as its
   gates, as MSTS and Open Rails do. Pavlovsk uses `LevelCr` for depot gates,

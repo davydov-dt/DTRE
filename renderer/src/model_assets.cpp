@@ -700,6 +700,7 @@ StreamedModelAsset load_model_asset_unguarded(const core::Vfs& vfs,
     }
     result.model.description = std::move(about);
     result.original_light = assets::apply_override(result.model, own);
+    if (!result.model.wheels.empty() && shape.key().starts_with("trains/")) result.tail_discs = assets::tail_disc_places(result.model);
 
     result.texture_key = texture_variant_key(result.model.description.alternative_texture, variant);
 

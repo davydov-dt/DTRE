@@ -3298,7 +3298,8 @@ void Host::begin_frame(const FrameState& state) {
                          .save_build_open = [&impl](std::string& error) { return impl.save_build_open(error); },
                          .planted = [&impl](const std::int32_t tile_x, const std::int32_t tile_z) {
                              return impl.fill.field().standing(tile_x, tile_z);
-                         }});
+                         },
+                         .over_map = [&impl](ImDrawList* list, const MapPicture& map) { impl.overlays.draw_on_map(list, map); }});
     impl.track.update({.frame = &impl.frame,
                        .bridge = &impl.bridge,
                        .project = impl.project.project() ? &*impl.project.project() : nullptr,
@@ -3345,7 +3346,12 @@ void Host::begin_frame(const FrameState& state) {
                           .bridge = &impl.bridge,
                           .project = impl.project.project() ? &*impl.project.project() : nullptr,
                           .shown = impl.show.overlays,
-                          .geo = impl.terrain.route_geo()});
+                          .geo = impl.terrain.route_geo(),
+                          .undo = impl.objects.active() ? &impl.objects.world().undo() : nullptr,
+                          .ground_version = [&impl](const TerrainKey& tile) { return impl.terrain.tiles().version(tile); },
+                          .route_tiles = [&impl] { return impl.terrain.route_tiles(); },
+                          .place_open = [&impl] { return impl.terrain.place_open(); },
+                          .tie = [&impl](const formats::GeoPoint& at, std::string& error) { return impl.terrain.tie_start(at, error); }});
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     impl.menu_bar();
     impl.toolbar(viewport);
@@ -3698,6 +3704,10 @@ BrushMark Host::brush_mark() const {
 
 std::vector<std::shared_ptr<const OverlayPicture>> Host::overlay_pictures() const {
     return impl_->overlays.pictures();
+}
+
+std::shared_ptr<const MapLines> Host::map_lines() const {
+    return impl_->overlays.lines();
 }
 
 bool Host::unsaved_objects() const {

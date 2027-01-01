@@ -73,6 +73,13 @@ if(TARGET openrts_viewer_core)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:openrts_game>" "$<TARGET_FILE_DIR:openrts_game>/DTRE.exe"
         COMMENT "Copying the game as DTRE.exe")
+    if(OPENRTS_WIN81)
+        # The Windows 7/8.1 flavor's own name beside the modern DTRE.exe.
+        add_custom_command(TARGET openrts_game POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:openrts_game>" "$<TARGET_FILE_DIR:openrts_game>/DTRE_legacy.exe"
+            COMMENT "Copying the game as DTRE_legacy.exe")
+    endif()
 else()
     add_executable(openrts_game src/main.cpp)
     openrts_configure_target(openrts_game)
@@ -87,8 +94,10 @@ endif()
 if(WIN32 AND TARGET openrts_game AND TARGET openrts_server_app)
     set(openrts_game_server_rc "${CMAKE_BINARY_DIR}/openrts_game_server.rc")
     set(openrts_game_server_rc_script "${CMAKE_BINARY_DIR}/openrts_game_server_rc.cmake")
+    # Relative to the build tree: rc.exe does not take the Cyrillic (or
+    # otherwise non-ASCII) characters a user profile path may hold.
     file(GENERATE OUTPUT "${openrts_game_server_rc_script}"
-         CONTENT "file(WRITE \"${openrts_game_server_rc}\" \"103 RCDATA \\\"$<TARGET_FILE:openrts_server_app>\\\"\\n\")\n")
+         CONTENT "file(RELATIVE_PATH openrts_server_exe \"${CMAKE_BINARY_DIR}\" \"$<TARGET_FILE:openrts_server_app>\")\nfile(WRITE \"${openrts_game_server_rc}\" \"103 RCDATA \\\"\${openrts_server_exe}\\\"\\n\")\n")
     add_custom_command(
         OUTPUT "${openrts_game_server_rc}"
         COMMAND ${CMAKE_COMMAND} -P "${openrts_game_server_rc_script}"

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
 #include <tuple>
 #include <cstdlib>
@@ -219,7 +220,196 @@ namespace {
     return out;
 }
 
+[[nodiscard]] std::string aspect_text(const RouteSignalUnit& unit) { return unit.default_aspect.empty() ? std::string("STOP") : unit.default_aspect; }
+
+[[nodiscard]] std::string position_text(const RoutePosition& p) {
+    char line[192];
+    std::snprintf(line, sizeof line, "%d %d %.4f %.4f %.4f", p.tile_x, p.tile_z, p.x, p.y, p.z);
+    return line;
+}
+
+[[nodiscard]] std::string flags_text(const std::uint32_t flags) {
+    char line[16];
+    std::snprintf(line, sizeof line, "%08x", flags);
+    return line;
+}
+
+// A SignalUnit as rts_server.exe writes it (0x448914).
+[[nodiscard]] std::string unit_text(const RouteSignalUnit& unit) {
+    std::string out = "\tSignalUnit ( \r\n\t\tPosition ( " + position_text(unit.position) + " )\r\n\t\tNumSigItems ( " + std::to_string(unit.items) + " )\r\n";
+    if (!unit.name.empty()) out += "\t\tName ( \"" + unit.name + "\")\r\n";
+    return out + "\t\tUnitFlags ( " + flags_text(unit.flags) + " )\r\n\t\tDefaultAspect ( " + aspect_text(unit) + " )\r\n\t)\r\n";
+}
+
 } // namespace
+
+std::string signal_unit_name(const std::string_view text) {
+    std::string out;
+    for (const char c : text)
+        if (static_cast<unsigned char>(c) >= 0x20 && c != '"' && c != 0x7F) out.push_back(c);
+    const auto first = out.find_first_not_of(' ');
+    if (first == std::string::npos) return {};
+    return out.substr(first, out.find_last_not_of(' ') - first + 1);
+}
+
+std::string edit_signal_units(const std::string_view original, const std::span<const SignalUnitEdit> units, std::string& error) {
+    // The file's characters (UTF-16's units, or bytes), so that what is not
+    // touched goes back as it was; `t`, the same with a byte each for the
+    // keywords (all of them ASCII).
+    const bool wide = original.empty() || original.starts_with("\xFF\xFE");
+    std::u16string text;
+    if (original.empty()) {
+        text = u"SIMISA@@@@@@@@@@JINX1R0t______\r\n\r\n";
+    } else if (wide) {
+        if (original.size() % 2 != 0) {
+            error = "UTF-16LE file has an odd byte count.";
+            return {};
+        }
+        for (std::size_t i = 2; i < original.size(); i += 2)
+            text.push_back(static_cast<char16_t>(static_cast<unsigned char>(original[i]) | (static_cast<unsigned char>(original[i + 1]) << 8)));
+    } else {
+        for (const char c : original) text.push_back(static_cast<unsigned char>(c));
+    }
+    std::string t;
+    t.reserve(text.size());
+    for (const auto c : text) t.push_back(c < 0x80 ? static_cast<char>(std::tolower(static_cast<int>(c))) : '\x7F');
+    const auto widened = [](const std::string& utf8) {
+        const auto bytes = utf16_file(utf8);
+        std::u16string out;
+        for (std::size_t i = 2; i + 1 < bytes.size(); i += 2)
+            out.push_back(static_cast<char16_t>(static_cast<unsigned char>(bytes[i]) | (static_cast<unsigned char>(bytes[i + 1]) << 8)));
+        return out;
+    };
+
+    const auto old = parse_route_database(original);
+    if (!old.ok()) {
+        error = old.error;
+        return {};
+    }
+    const auto whole = block_extent(t, "signalunits", 0);
+    std::u16string before, after; // the units go between
+    std::vector<std::u16string> kept;
+    if (!whole) {
+        if (units.empty()) return std::string(original);
+        before = text;
+        if (!before.empty() && before.back() != u'\n') before += u"\r\n";
+        before += widened("SignalUnits ( " + std::to_string(units.size()) + " \r\n");
+        after = u")";
+    } else {
+        // Each unit with its own line's start; what stands after one goes with it.
+        const auto inner = *rts_find(t, "signalunits");
+        std::vector<std::size_t> starts;
+        std::size_t last_end = inner.begin;
+        for (TextRange from = inner; const auto block = block_extent(std::string_view(t).substr(0, inner.end), "signalunit", from.begin);) {
+            auto begin = block->begin;
+            while (begin > last_end && (t[begin - 1] == ' ' || t[begin - 1] == '\t')) --begin;
+            starts.push_back(begin);
+            from.begin = last_end = block->end;
+            if (from.begin >= inner.end) break;
+        }
+        if (starts.size() != old.signal_units.size()) {
+            error = "SignalUnits not read whole";
+            return {};
+        }
+        // The end: past the last unit's line, else the closing bracket's line.
+        const auto close = whole->end > 0 && t[whole->end - 1] == ')' ? whole->end - 1 : whole->end;
+        auto end = starts.empty() ? close : last_end;
+        if (starts.empty()) {
+            while (end > inner.begin && (t[end - 1] == ' ' || t[end - 1] == '\t')) --end;
+        } else {
+            while (end < close && (t[end] == ' ' || t[end] == '\t')) ++end;
+            if (end < close && t[end] == '\r') ++end;
+            if (end < close && t[end] == '\n') ++end;
+        }
+        for (std::size_t i = 0; i < starts.size(); ++i) kept.push_back(text.substr(starts[i], (i + 1 < starts.size() ? starts[i + 1] : end) - starts[i]));
+        // Their count, where the file has one.
+        const auto head_end = starts.empty() ? end : starts.front();
+        auto number_end = inner.begin;
+        while (number_end < head_end && std::isdigit(static_cast<unsigned char>(t[number_end]))) ++number_end;
+        before = text.substr(0, inner.begin);
+        if (number_end > inner.begin && units.size() != old.signal_units.size()) before += widened(std::to_string(units.size()));
+        else before += text.substr(inner.begin, number_end - inner.begin);
+        before += text.substr(number_end, head_end - number_end);
+        if (!units.empty() && !before.empty() && before.back() != u'\n') before += u"\r\n";
+        after = text.substr(end);
+    }
+
+    std::u16string out = before;
+    // A new name in a file of bytes: its code page is not known.
+    const auto fits = [&](const std::string& name) {
+        if (wide || std::all_of(name.begin(), name.end(), [](const char c) { return static_cast<unsigned char>(c) < 0x80; })) return true;
+        error = "the file is not UTF-16: a name does not fit its characters";
+        return false;
+    };
+    for (const auto& edit : units) {
+        if (edit.from < 0 || static_cast<std::size_t>(edit.from) >= kept.size()) {
+            auto unit = edit.unit;
+            unit.name = signal_unit_name(unit.name);
+            if (!fits(unit.name)) return {};
+            out += widened(unit_text(unit));
+            continue;
+        }
+        const auto& was = old.signal_units[static_cast<std::size_t>(edit.from)];
+        const auto& now = edit.unit;
+        auto block = kept[static_cast<std::size_t>(edit.from)];
+        // A value in its place: its block's content, else a line after `anchor`'s.
+        const auto set = [&](const std::string_view keyword, const char* written, const std::string& value, const std::initializer_list<std::string_view> anchors) {
+            std::string b;
+            for (const auto c : block) b.push_back(c < 0x80 ? static_cast<char>(std::tolower(static_cast<int>(c))) : '\x7F');
+            const auto unit = rts_find(b, "signalunit");
+            if (!unit) return;
+            if (const auto there = rts_find(b, keyword, *unit)) {
+                block.replace(there->begin, there->end - there->begin, widened(value));
+                return;
+            }
+            std::size_t at = unit->begin;
+            bool found = false;
+            for (const auto anchor : anchors)
+                if (const auto a = found ? std::nullopt : rts_find(b, anchor, *unit)) {
+                    at = b.find(')', a->end) + 1;
+                    found = true;
+                }
+            const auto line = "\t\t" + std::string(written) + " ( " + value + (value.ends_with('"') ? ")" : " )");
+            block.insert(at, widened(found ? "\r\n" + line : line + "\r\n"));
+        };
+        if (now.position.tile_x != was.position.tile_x || now.position.tile_z != was.position.tile_z || now.position.x != was.position.x
+            || now.position.y != was.position.y || now.position.z != was.position.z)
+            set("position", "Position", position_text(now.position), {});
+        if (now.items != was.items) set("numsigitems", "NumSigItems", std::to_string(now.items), {"position"});
+        if (now.name != was.name) {
+            if (const auto name = signal_unit_name(now.name); !name.empty()) {
+                if (!fits(name)) return {};
+                set("name", "Name", "\"" + name + "\"", {"numsigitems", "position"});
+            } else {
+                // Its line out.
+                std::string b;
+                for (const auto c : block) b.push_back(c < 0x80 ? static_cast<char>(std::tolower(static_cast<int>(c))) : '\x7F');
+                const auto unit = rts_find(b, "signalunit");
+                if (const auto there = unit ? rts_find(b, "name", *unit) : std::nullopt) {
+                    auto begin = b.rfind("name", there->begin);
+                    while (begin > 0 && (b[begin - 1] == ' ' || b[begin - 1] == '\t')) --begin;
+                    if (begin > 0 && b[begin - 1] == '\n') --begin;
+                    if (begin > 0 && b[begin - 1] == '\r') --begin;
+                    block.erase(begin, b.find(')', there->end) + 1 - begin);
+                }
+            }
+        }
+        if (now.flags != was.flags) set("unitflags", "UnitFlags", flags_text(now.flags), {"name", "numsigitems", "position"});
+        if (now.default_aspect != was.default_aspect) set("defaultaspect", "DefaultAspect", aspect_text(now), {"unitflags", "name", "numsigitems", "position"});
+        if (block.empty() || block.back() != u'\n') block += u"\r\n";
+        out += block;
+    }
+    out += after;
+    if (out == text && !original.empty()) return std::string(original);
+
+    std::string bytes = wide ? std::string("\xFF\xFE", 2) : std::string();
+    bytes.reserve(out.size() * 2 + 2);
+    for (const auto c : out) {
+        bytes.push_back(static_cast<char>(c & 0xFF));
+        if (wide) bytes.push_back(static_cast<char>((c >> 8) & 0xFF));
+    }
+    return bytes;
+}
 
 std::string write_route_database(const std::string_view original, const RouteDatabase& database, std::string& error) {
     std::string text;
@@ -247,19 +437,7 @@ std::string write_route_database(const std::string_view original, const RouteDat
     char line[256];
     std::snprintf(line, sizeof line, "SignalUnits ( %zu \r\n", database.signal_units.size());
     units += line;
-    for (const auto& unit : database.signal_units) {
-        units += "\tSignalUnit ( \r\n";
-        std::snprintf(line, sizeof line, "\t\tPosition ( %d %d %.4f %.4f %.4f )\r\n", unit.position.tile_x, unit.position.tile_z,
-                      unit.position.x, unit.position.y, unit.position.z);
-        units += line;
-        std::snprintf(line, sizeof line, "\t\tNumSigItems ( %u )\r\n", unit.items);
-        units += line;
-        if (!unit.name.empty()) units += "\t\tName ( \"" + unit.name + "\")\r\n";
-        std::snprintf(line, sizeof line, "\t\tUnitFlags ( %08x )\r\n", unit.flags);
-        units += line;
-        units += "\t\tDefaultAspect ( " + (unit.default_aspect.empty() ? std::string("STOP") : unit.default_aspect) + " )\r\n";
-        units += "\t)\r\n";
-    }
+    for (const auto& unit : database.signal_units) units += unit_text(unit);
     units += ")";
     if (const auto old = block_extent(lowered(text), "signalunits", 0)) {
         text.replace(old->begin, old->end - old->begin, units);

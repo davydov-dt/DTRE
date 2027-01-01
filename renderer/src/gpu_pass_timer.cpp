@@ -114,7 +114,7 @@ GpuPassTimer::~GpuPassTimer() {
     // Pending map callbacks point at the slots: let them finish first.
     bool pending = false;
     for (const auto& slot : slots_) pending = pending || slot.busy;
-    if (pending) wgpuDevicePoll(device_, true, nullptr);
+    if (pending) finish_reads(device_);
     for (auto& slot : slots_)
         if (slot.buffer) wgpuBufferRelease(slot.buffer);
     if (resolve_) wgpuBufferRelease(resolve_);
@@ -272,7 +272,7 @@ void GpuPassTimer::on_mapped(const WGPUMapAsyncStatus status, WGPUStringView, vo
     const std::uint64_t mapped = slot.stats > 0   ? (max_pairs * 2 + max_marks + slot.stats) * sizeof(std::uint64_t)
                                  : slot.marks > 0 ? (max_pairs * 2 + slot.marks) * sizeof(std::uint64_t)
                                                   : bytes;
-    if (const auto* data = static_cast<const std::uint8_t*>(wgpuBufferGetConstMappedRange(slot.buffer, 0, mapped))) {
+    if (const auto* data = static_cast<const std::uint8_t*>(mapped_bytes(slot.buffer, 0, mapped))) {
         std::memcpy(ticks.data(), data, bytes);
         if (slot.marks > 0) std::memcpy(mark_ticks.data(), data + max_pairs * 2 * sizeof(std::uint64_t), slot.marks * sizeof(std::uint64_t));
         if (slot.stats > 0)

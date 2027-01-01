@@ -13,6 +13,7 @@
 
 #include <openrts/core/core.hpp>
 #include <openrts/core/json5.hpp>
+#include <openrts/editor/map_marks.hpp>
 #include <openrts/formats/png_file.hpp>
 
 namespace openrts::editor {
@@ -136,6 +137,23 @@ bool overlay_name_ok(const std::string_view name) {
     });
 }
 
+std::string overlay_name_of(const std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        const bool good = std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || static_cast<unsigned char>(c) >= 0x80;
+        if (good) out += c;
+        else if (!out.empty() && out.back() != ' ') out += ' ';
+    }
+    // 60 bytes, whole characters (room for a number after it).
+    if (out.size() > 60) {
+        std::size_t end = 60;
+        while (end > 0 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80) --end;
+        out.resize(end);
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out.empty() ? std::string("marks") : out;
+}
+
 std::optional<Overlay> read_overlay(const std::string_view text, const std::string& name, std::string& error) {
     const auto parsed = json5::parse(text);
     if (!parsed.ok() || !parsed.value->is_object()) {
@@ -148,8 +166,9 @@ std::optional<Overlay> read_overlay(const std::string_view text, const std::stri
     const auto* kind = v.find("kind");
     const std::string kind_text = kind && kind->is_string() ? kind->string : std::string("image");
     if (kind_text == "tiles") o.kind = OverlayKind::tiles;
+    else if (kind_text == "marks") o.kind = OverlayKind::marks;
     else if (kind_text != "image") {
-        error = "kind: image or tiles";
+        error = "kind: image, tiles or marks";
         return std::nullopt;
     }
     if (const auto* shown = v.find("shown"); shown && shown->is_boolean()) o.shown = shown->boolean;
@@ -190,6 +209,21 @@ std::optional<Overlay> read_overlay(const std::string_view text, const std::stri
                 return std::nullopt;
             }
         }
+    } else if (o.kind == OverlayKind::marks) {
+        if (const auto* file = v.find("file"); file && file->is_string()) o.file = file->string;
+        if (o.file.empty()) {
+            error = "file: a .gpx, .kml or .kmz";
+            return std::nullopt;
+        }
+        if (const auto* colour = v.find("colour"); colour && colour->is_string()) {
+            const auto value = colour_of(colour->string);
+            if (!value) {
+                error = "colour: \"#rrggbb\"";
+                return std::nullopt;
+            }
+            o.colour = *value;
+        }
+        if (const auto* own = v.find("own_colours"); own && own->is_boolean()) o.own_colours = own->boolean;
     } else {
         if (const auto* url = v.find("url"); url && url->is_string()) o.url = url->string;
         if (!tile_url_ok(o.url, error)) return std::nullopt;
@@ -202,7 +236,7 @@ std::optional<Overlay> read_overlay(const std::string_view text, const std::stri
 std::string write_overlay(const Overlay& o) {
     std::ostringstream out;
     out << "// openRTS map editor overlay (docs/editor.md 3.4): the editor's only, never built into a route.\n{\n";
-    out << "  kind: " << json5::quote(o.kind == OverlayKind::tiles ? "tiles" : "image") << ",\n";
+    out << "  kind: " << json5::quote(o.kind == OverlayKind::tiles ? "tiles" : o.kind == OverlayKind::marks ? "marks" : "image") << ",\n";
     out << "  shown: " << (o.shown ? "true" : "false") << ",\n";
     out << "  opacity: " << json5::number(o.opacity) << ",\n";
     out << "  order: " << o.order << ",\n";
@@ -223,6 +257,10 @@ std::string write_overlay(const Overlay& o) {
             }
             out << "  ],\n";
         }
+    } else if (o.kind == OverlayKind::marks) {
+        out << "  file: " << json5::quote(o.file) << ",\n";
+        out << "  colour: " << json5::quote(colour_text(o.colour)) << ",\n";
+        out << "  own_colours: " << (o.own_colours ? "true" : "false") << ",\n";
     } else {
         out << "  url: " << json5::quote(o.url) << ",\n";
         out << "  max_zoom: " << o.max_zoom << ",\n";

@@ -33,8 +33,24 @@ struct PaperCar {
     std::string cargo, destination, tracks;
     std::uint8_t action = 0;
     std::string consignee, oversize, danger, note; // written only
+    // The cargo's code in the ЕТСНГ classifier (etsng/etsng.hpp), of several cargoes theirs in turn, by
+    // ", " (one that has none: a dash); empty: none, or a server of 0.80.1 or older. What a dispatcher
+    // wrote by a code has `cargo` as the beginning of its name there, car_text_limit characters of it,
+    // for the consoles that know no codes: the others show the classifier's name.
+    std::string code;
+    // The destination station's ЕСР code, where the route's author has written it on its platform's marker
+    // (formats::take_station_code). Empty: not written, or a server of 0.80.1 or older.
+    std::string station_code;
     friend bool operator==(const PaperCar&, const PaperCar&) = default;
 };
+
+// Which of a train's cars are loaded, by what each is told to carry. Neither its locomotives nor what
+// carries passengers are among them.
+struct CarsLoad {
+    int loaded = 0, empty = 0, unknown = 0;
+    friend bool operator==(const CarsLoad&, const CarsLoad&) = default;
+};
+[[nodiscard]] CarsLoad cars_load(const std::vector<PaperCar>& cars);
 
 // A locomotive's run in one train under one number.
 struct LocoTrip {
@@ -75,6 +91,9 @@ struct PapersAsk {
     CarField field = CarField::destination;
     std::string text;                 // write_cars, write_depot; empty: taken off
     std::string from, to;             // write_ends
+    // write_cars of a cargo: its ЕТСНГ code, with the beginning of its name in `text` for a server of
+    // 0.80.1 or older, which keeps that. Empty: the dispatcher's own words.
+    std::string code;
     [[nodiscard]] bool writes() const noexcept { return what != What::cars && what != What::locos; }
 };
 

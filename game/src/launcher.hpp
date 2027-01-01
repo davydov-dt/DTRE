@@ -107,7 +107,9 @@ public:
     void show_home();
     // The full settings page, drawn on top of a running (paused) session.
     // Returns true when its back button or Esc asks to return to the pause menu.
+    void open_embedded_settings();
     bool draw_embedded_settings();
+    [[nodiscard]] float embedded_volume() const noexcept;
     // The Discord profile: "in the menu"; nothing while the game runs (the
     // game says its own).
     [[nodiscard]] std::optional<viewer::ScenePresence> presence() const override;

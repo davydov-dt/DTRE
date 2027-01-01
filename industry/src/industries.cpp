@@ -20,9 +20,6 @@ namespace openrts::industry {
 namespace {
 
 using formats::cargo_container;
-using formats::cargo_gas;
-using formats::cargo_liquid;
-using formats::cargo_pile;
 
 constexpr double group_reach = 500.0;     // m between spots: one industry's tracks of one purpose
 constexpr double unlabelled_reach = 150.0; // the same for pickups by no label
@@ -79,7 +76,10 @@ struct NamedCargo {
 
 // The beginnings of the words that name RTS's own kinds, Russian and
 // Ukrainian («ё» written «е»). openRTS's kinds are known by their
-// RussianName, the cargo objects by their names.
+// RussianName, the cargo objects by their names. The grain kinds of openRTS
+// are here too: by RussianName «горох» would be the «городской склад», and
+// «зерно», «элеватор» mean all of them. RTS's own grain is any cereal: the
+// loaders of the maps pour it whatever their labels say.
 struct Word {
     std::string_view beginning;
     std::vector<std::string_view> kinds;
@@ -103,11 +103,25 @@ const std::vector<Word>& words() {
         {"гравій", {"gravel"}},
         {"гальк", {"gravel"}},
         {"балласт", {"gravel"}},
-        {"зерн", {"grain"}},
-        {"пшениц", {"grain"}},
-        {"элеватор", {"grain"}},
-        {"елеватор", {"grain"}},
-        {"комбикорм", {"grain"}},
+        {"зерн", {"grain", "WHEAT", "RYE", "BARLEY", "CORN", "PEAS"}},
+        {"элеватор", {"grain", "WHEAT", "RYE", "BARLEY", "CORN", "PEAS", "BRAN", "SUNFLOWER", "RAPESEED"}},
+        {"елеватор", {"grain", "WHEAT", "RYE", "BARLEY", "CORN", "PEAS", "BRAN", "SUNFLOWER", "RAPESEED"}},
+        {"комбикорм", {"grain", "WHEAT", "RYE", "BARLEY", "CORN", "PEAS", "OILMEAL", "BRAN"}},
+        {"пшениц", {"grain", "WHEAT"}},
+        {"рожь", {"grain", "RYE"}},
+        {"ржи", {"grain", "RYE"}},
+        {"ячмен", {"grain", "BARLEY"}},
+        {"ячмін", {"grain", "BARLEY"}},
+        {"кукуруз", {"grain", "CORN"}},
+        {"кукурудз", {"grain", "CORN"}},
+        {"горох", {"grain", "PEAS"}},
+        {"шрот", {"OILMEAL"}},
+        {"отруб", {"BRAN"}},
+        {"висівк", {"BRAN"}},
+        {"подсолнечник", {"SUNFLOWER"}},
+        {"соняшник", {"SUNFLOWER"}},
+        {"рапс", {"RAPESEED"}},
+        {"ріпак", {"RAPESEED"}},
         {"цемент", {"cement"}},
         {"руд", {"ore", "iron_ore"}},
         {"удобрен", {"fertilizer"}},
@@ -144,6 +158,17 @@ const std::vector<Word>& words() {
     return list;
 }
 
+// Whether the table names the kind: then its RussianName is not looked at.
+bool in_words(const formats::CargoKind& kind) {
+    static const auto listed = [] {
+        std::vector<std::string_view> ids;
+        for (const auto& word : words())
+            for (const auto id : word.kinds) add_once(ids, id);
+        return ids;
+    }();
+    return std::find(listed.begin(), listed.end(), kind.id) != listed.end();
+}
+
 // What a word of a bulk loader's or a rack's label turned out to be on this
 // route: «погр. торфа» pours ore, so «выгр. торфа» takes it.
 using Learned = std::vector<std::pair<std::string, std::uint16_t>>;
@@ -162,7 +187,7 @@ NamedCargo named_cargo(const std::vector<std::string>& said, const std::uint32_t
             out.loading |= word.loading & loading;
         }
         for (const auto& kind : kinds.all()) {
-            if (kind.own && !kind.russian_name.empty() && same_word(w, lower(kind.russian_name))) take(&kind, out.kinds);
+            if (kind.own && !kind.russian_name.empty() && !in_words(kind) && same_word(w, lower(kind.russian_name))) take(&kind, out.kinds);
         }
         for (const auto& [name, kind] : learned)
             if (same_word(w, name)) take(kinds.find(kind), out.as_loaded);
@@ -272,7 +297,16 @@ Industries::Industries(const simulation::TrackNetwork& network, std::vector<Plac
         for (const auto& span : tracks[i].spans) on_node.emplace(span.node, std::pair{i, span});
     }
     std::vector<const formats::CargoKind*> poured(pickups_.size());
-    for (std::size_t i = 0; i < pickups_.size(); ++i) poured[i] = simulation::Pickup(pickups_[i].description, kinds).cargo();
+    std::vector<std::vector<std::uint16_t>> limited(pickups_.size()); // a trestle for given cargoes: theirs
+    for (std::size_t i = 0; i < pickups_.size(); ++i) {
+        const simulation::Pickup pickup(pickups_[i].description, kinds);
+        // A rack for loading and unloading (16) that names no cargo pours oil, as RTS: that says nothing
+        // of the place (Pavlovsk's stand at «слив керосина», «ГАЗ»).
+        const auto& file = pickups_[i].description;
+        poured[i] = file.type == 16 && file.cargo.empty() ? nullptr : pickup.cargo();
+        limited[i] = pickup.takes();
+        std::sort(limited[i].begin(), limited[i].end());
+    }
 
     // Each pickup to the labels it serves: of the tracks it reaches, those
     // whose labels mark a place of work best.
@@ -354,10 +388,14 @@ Industries::Industries(const simulation::TrackNetwork& network, std::vector<Plac
         const auto& p = pickups_[a.pickups.front()].description;
         const auto& q = pickups_[b.pickups.front()].description;
         if (a.text.empty() != b.text.empty()) return false;
-        if (a.text.empty()) return p.type == q.type && poured[a.pickups.front()] == poured[b.pickups.front()] && between(a, b) <= unlabelled_reach;
+        if (a.text.empty())
+            return p.type == q.type && poured[a.pickups.front()] == poured[b.pickups.front()] && limited[a.pickups.front()] == limited[b.pickups.front()]
+                   && between(a, b) <= unlabelled_reach;
         if (lower(a.label.name) != lower(b.label.name) || lower(a.label.purpose) != lower(b.label.purpose)) return false;
         // Tracks with a number only: of one work.
-        if (a.label.kind == LabelKind::plain && (p.type != q.type || poured[a.pickups.front()] != poured[b.pickups.front()])) return false;
+        if (a.label.kind == LabelKind::plain
+            && (p.type != q.type || poured[a.pickups.front()] != poured[b.pickups.front()] || limited[a.pickups.front()] != limited[b.pickups.front()]))
+            return false;
         return between(a, b) <= group_reach;
     };
     for (std::size_t i = 0; i < parts.size(); ++i)
@@ -417,7 +455,7 @@ Industries::Industries(const simulation::TrackNetwork& network, std::vector<Plac
             const auto any = named_cargo(said, ~std::uint32_t{0}, directed, kinds, objects, {});
             const bool bulk = !any.kinds.empty() && any.loading == 0 && any.objects.empty() && std::all_of(any.kinds.begin(), any.kinds.end(), [&](const auto code) {
                                   const auto* k = kinds.find(code);
-                                  return k && (k->loading & ~std::uint32_t{cargo_pile | cargo_liquid | cargo_gas}) == 0;
+                                  return k && (k->loading & ~formats::cargo_poured) == 0;
                               });
             if (bulk && others) {
                 std::erase_if(own, [&](const auto i) { return ability(pickups_[i].description.type).crane; });
@@ -432,6 +470,7 @@ Industries::Industries(const simulation::TrackNetwork& network, std::vector<Plac
         // Each pickup in the label's direction, where it can work in it.
         std::uint32_t crane_loading = 0;
         std::vector<std::uint16_t> racks;
+        bool any_poured = false; // something here takes any poured cargo off
         for (const auto i : own) {
             const auto can = ability(pickups_[i].description.type);
             const bool agrees = (label_loads && can.loads) || (label_unloads && can.unloads);
@@ -440,6 +479,10 @@ Industries::Industries(const simulation::TrackNetwork& network, std::vector<Plac
             if (loads && can.crane) crane_loading |= can.loading;
             if (loads && !can.crane && poured[i]) add_once(it.gives, poured[i]->code);
             if (unloads) it.takes_loading |= can.loading;
+            if (unloads && (can.loading & formats::cargo_pile)) {
+                any_poured = any_poured || limited[i].empty();
+                for (const auto code : limited[i]) add_once(it.takes_only, code);
+            }
             if (unloads && !can.crane && poured[i]) add_once(racks, poured[i]->code);
         }
         std::sort(it.gives.begin(), it.gives.end());
@@ -463,6 +506,19 @@ Industries::Industries(const simulation::TrackNetwork& network, std::vector<Plac
             for (const auto code : racks) add_once(it.takes, code);
             std::sort(it.takes.begin(), it.takes.end());
             std::erase_if(it.takes_as_loaded, [&](const auto code) { return std::binary_search(it.takes.begin(), it.takes.end(), code); });
+        }
+        if (any_poured) it.takes_only.clear();
+        if (!it.takes_only.empty()) {
+            std::sort(it.takes_only.begin(), it.takes_only.end());
+            const auto other = [&](const std::uint16_t code) {
+                const auto* kind = kinds.find(code);
+                return kind && (kind->loading & formats::cargo_pile) && !std::binary_search(it.takes_only.begin(), it.takes_only.end(), code);
+            };
+            std::erase_if(it.takes, other);
+            for (const auto code : it.takes_only) add_once(it.takes, code);
+            std::sort(it.takes.begin(), it.takes.end());
+            std::erase_if(it.takes_as_loaded, [&](const auto code) { return other(code) || std::binary_search(it.takes.begin(), it.takes.end(), code); });
+            it.names_unknown = false;
         }
         it.loads = it.gives_all_loading != 0;
         it.unloads = it.takes_loading != 0;
@@ -627,6 +683,7 @@ std::optional<Fit> Industries::suits(const std::size_t industry, const CarSpec& 
         // Kinds say nothing of cargo objects (they have none of their own),
         // objects nothing of bulk.
         const bool bulk = load.object.empty();
+        if (bulk && !it.takes_only.empty() && (load.loading & formats::cargo_pile) && !std::binary_search(it.takes_only.begin(), it.takes_only.end(), load.kind)) continue;
         const bool named = bulk ? !it.names_bulk() || std::binary_search(it.takes.begin(), it.takes.end(), load.kind)
                                 : !it.names_objects() || (load.loading & it.takes_named)
                                       || std::binary_search(it.takes_objects.begin(), it.takes_objects.end(), load.object);

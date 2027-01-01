@@ -145,8 +145,50 @@ namespace openrts::signalling {
 // database marks the way so and the signal at its end is a route signal
 // (infrastructure.hpp, Infrastructure::three_yellows): a line without such
 // marks, the made-up one among them, ends as before.
+// Rules 19 (2026-12-27): a signal opens with the lights its mast has. With two
+// yellows and no green: two yellows, the upper one flashing with the next
+// signal open, over a minus or straight, from a side track too (rules 1 to 18:
+// the green or one yellow, so a console lit nothing or half of it while the
+// game's own signal showed two yellows); with a green and no yellow: the green;
+// with one yellow and no green: the yellow, flashing with the next signal open,
+// or for a departure with the lunar white where the mast has it for the wrong
+// track. A mast
+// with a green and a yellow, or with its lenses not written (the made-up line's
+// are whole), shows what it did.
+// Rules 20 (2026-12-27): a stretch's block ends where the game's own does, at a
+// head of SIGFN_NORMAL facing the train (rules 1 to 19: at every joint of the
+// stretch, a switch's or a barrier signal's too). A departure waits for the
+// whole block, and the signals look past the places where none ends
+// (Infrastructure::through), which show nothing. A line without the route's
+// sigcfg, the made-up one among them, has no such places and ends as before.
+// Rules 21 (2026-12-28): a train route leads up to a signal that stands right
+// behind a switch too, that switch's section let go when the train has left it
+// (rules 1 to 20: no route, so nothing past the signal could be reached from
+// before it); a green and red mast that lets trains onto a depot's dead-end track
+// shows its green for a shunting route onto that track, its own or one that comes
+// past it (Signal::inward; rules 1 to 20: the white it has not, for its own only);
+// and a shunting route leads onto a way to a works or a depot, a border of two
+// places with no entry signal, whether a signal there brings the move back or not.
+// A shunting route that begins on a throat's part with no switch (Section::plain, on real routes only)
+// needs the switch's section behind it free too.
+// Rules 22 (2026-12-28): the level crossings (road_crossings.cpp). A stretch's
+// closes by itself with a train on the block before it; a station's by the ДСП's
+// directives and with a route over it, whose signal waits a minute, till the
+// crossing is closed, where a train stands before it already (rules 1 to 21: the
+// interlocking knew of none). A line without them, the made-up one, ends as before.
+// Rules 23 (2026-12-29): a route runs over the point of a wye or a loop where the odd
+// direction turns (Node::turns), its way called the other one from there (rules 1 to 22:
+// no route passed it, so one side of the switch by it was shut to all of them). A track a
+// signal could then lead onto from both its ends is led onto from the nearer one. A line
+// with no such point, the made-up one among them, ends as before.
+// Rules 24 (2026-12-29): the tracks of a works past a station's access cut are a block of no stretch
+// (Section::access), its switches none of the interlocking's; trains and shunting moves go out onto it (rules 1 to 23:
+// a station of its own, or false tracks of a stretch to the line's end). A line with none, the made-up one among them,
+// ends as before.
+// Rules 25 (2026-12-29): the trap switches (Switch::trap): the normal position into the dead end, no route there, back to
+// it by themselves (rules 1 to 24: switches like any other). A line with none, the made-up one among them, ends as before.
 inline constexpr int format_version = 3;
-inline constexpr int rules_version = 18;
+inline constexpr int rules_version = 25;
 
 [[nodiscard]] core::json5::Value state_value(const State& state, const Infrastructure& infra);
 // Empty on success, else what is wrong.

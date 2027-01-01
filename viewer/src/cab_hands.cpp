@@ -330,6 +330,12 @@ namespace {
 
 } // namespace
 
+float state_between(const CabControl& c, const float exact) {
+    if (c.positions.empty()) return 0.0f;
+    const float way = c.positions.size() > 1 && c.positions[1].state < c.positions[0].state ? -1.0f : 1.0f;
+    return static_cast<float>(c.positions.front().state) + exact * way;
+}
+
 CabControlState LegacyHands::state(const std::size_t control) const {
     CabControlState s;
     if (control >= controls_.size()) return s;
@@ -402,9 +408,7 @@ bool NativeHands::step(const std::size_t control, const int position) {
 bool NativeHands::slide(const std::size_t control, const float exact) {
     if (control >= controls_.size() || controls_[control].positions.size() < 2) return false;
     const auto& c = controls_[control];
-    const float first = static_cast<float>(c.positions[0].state);
-    const float way = c.positions[1].state < c.positions[0].state ? -1.0f : 1.0f;
-    return engine_.operate(static_cast<OrtsHandle>(c.id), first + exact * way);
+    return engine_.operate(static_cast<OrtsHandle>(c.id), state_between(c, exact));
 }
 
 void NativeHands::let_go(const std::size_t control) {

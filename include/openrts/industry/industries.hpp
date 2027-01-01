@@ -84,6 +84,10 @@ struct Industry {
     // clay among the kinds): any too, but the least sure.
     bool names_unknown = false;
     std::vector<std::uint16_t> takes;
+    // Its trestles' own word (simulation::Pickup::takes), all of them
+    // limited: no other poured kind is taken off here, by hand neither, and
+    // `takes` has these whatever the label calls them.
+    std::vector<std::uint16_t> takes_only;
     // And the kinds its cargo is only on this route (Fit::unsure): peat has
     // no kind of its own, its loader pours ore, so «выгр. торфа» takes ore.
     std::vector<std::uint16_t> takes_as_loaded;

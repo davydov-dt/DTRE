@@ -19,6 +19,7 @@ Changes make_changes(const State& state, const ChangeLog& log, Tick prev) {
     for (const auto id : log.signals) c.signals.emplace_back(id, state.signals[ix(id)]);
     for (const auto& id : log.stretches) c.stretches.emplace_back(id, state.stretches[ix(id.first)][id.second]);
     for (const auto id : log.stations) c.stations.emplace_back(id, state.stations[ix(id)]);
+    for (const auto id : log.road_crossings) c.road_crossings.emplace_back(id, state.road_crossings[ix(id)]);
     for (const auto id : log.routes) {
         if (const auto* inst = state.instance(id)) c.routes.push_back(*inst);
         else c.ended.push_back(id);
@@ -48,8 +49,17 @@ static void unchained(RouteInstance& r) {
     r.why.route = RouteId::none;
 }
 
+// Why a route's signal waits for a level crossing: a console below level 9 has no word for it, its route just waits.
+static void uncrossed(RouteInstance& r) {
+    if (r.why.code == ReasonCode::crossing_closing) r.why = {};
+}
+
 void for_level(const int level, State& state) {
     if (level >= state_level) return;
+    for (auto& s : state.switches) s.return_at = 0;
+    if (level >= 9) return;
+    state.road_crossings.clear();
+    for (auto& r : state.routes) uncrossed(r);
     for (auto& s : state.signals) s.shown = for_level(level, s.shown);
     if (level < 4)
         for (auto& r : state.routes) r.source.clear();
@@ -60,6 +70,10 @@ void for_level(const int level, State& state) {
 
 void for_level(const int level, Changes& changes) {
     if (level >= state_level) return;
+    for (auto& [id, s] : changes.switches) s.return_at = 0;
+    if (level >= 9) return;
+    changes.road_crossings.clear();
+    for (auto& r : changes.routes) uncrossed(r);
     for (auto& [id, s] : changes.signals) s.shown = for_level(level, s.shown);
     if (level < 4)
         for (auto& r : changes.routes) r.source.clear();
@@ -69,6 +83,9 @@ void for_level(const int level, Changes& changes) {
 }
 
 void for_level(const int level, std::vector<Reason>& reasons) {
+    if (level < 9)
+        for (auto& r : reasons)
+            if (r.code >= ReasonCode::crossing_closing && r.code <= ReasonCode::crossing_automatic) r = Reason{ReasonCode::not_built, {}, {}, -1, false};
     if (level >= 6) return;
     // "This is not possible here": the nearest an older console can say.
     for (auto& r : reasons) {
@@ -106,6 +123,8 @@ bool Mirror::apply(const Changes& c) {
         if (ix(id.first) < state.stretches.size() && id.second < state.stretches[ix(id.first)].size()) state.stretches[ix(id.first)][id.second] = s;
     for (const auto& [id, s] : c.stations)
         if (ix(id) < state.stations.size()) state.stations[ix(id)] = s;
+    for (const auto& [id, s] : c.road_crossings)
+        if (ix(id) < state.road_crossings.size()) state.road_crossings[ix(id)] = s;
     for (const auto id : c.ended) std::erase_if(state.routes, [&](const RouteInstance& r) { return r.id == id; });
     for (const auto& inst : c.routes) {
         const auto at = std::lower_bound(state.routes.begin(), state.routes.end(), inst.id,

@@ -75,6 +75,13 @@ private:
     std::optional<std::pair<double, double>> pending_centre_;
     std::string attached_;
     std::string note_;
+    // The signals' letters where they stand (the scene's, with its build).
+    struct Letter {
+        double x = 0.0, z = 0.0;
+        std::string text;
+    };
+    std::vector<Letter> letters_;
+    void draw_letters(ImDrawList* draw) const;
 
     void refresh();
     void choose(scene::ObjectId object, const glm::dvec3& at);

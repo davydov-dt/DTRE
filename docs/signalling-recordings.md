@@ -471,6 +471,62 @@ states of rules 17 and keep their files. The rule's own check is
 `test_three_yellows` in `tests/signalling_test.cpp`,
 `tests/signalling_net_test.cpp` and `tests/signalling_route_test.cpp`.
 
+### Rules 19 and these recordings
+
+Rules 19 change what a mast without a green or a yellow lens shows
+(`native-signalling.md`, "A mast opens with the lights it has"). Every mast of
+the made-up line has both, so the recordings end in their states of rules 18
+and keep their files. The rule's own checks are in `tests/signalling_test.cpp`
+(the same line with other lenses) and `masts_shown` in
+`tests/signalling_route_test.cpp`.
+
+### Rules 20 and these recordings
+
+Rules 20 end a stretch's block where the game's own ends
+(`native-signalling.md`, "A block ends where the game's does"). The made-up line
+has a signal of its own at every joint, so the recordings end in their states of
+rules 19 and keep their files. The rule's own checks are `test_blocks` and
+`blocks_on_route` in `tests/signalling_route_test.cpp`.
+
+### Rules 21 and these recordings
+
+Rules 21 add receptions up to a signal right behind a switch, the green of a signal
+onto a depot's track and shunting routes onto an access track
+(`native-signalling-implementation.md`). The made-up line has none of the three, so
+the recordings end in their states of rules 20 and keep their files. The rules' own
+checks are `test_signal_behind_a_switch`, `test_depot_signals` and
+`test_access_track` in `tests/signalling_route_test.cpp`.
+
+### Rules 22 and these recordings
+
+Rules 22 add the level crossings (`native-signalling-implementation.md`). The
+made-up line has none, so the recordings end in their states of rules 21 and keep
+their files. The rules' own check is `test_crossings` in
+`tests/signalling_test.cpp`, on that line with two crossings added.
+
+### Rules 23 and these recordings
+
+Rules 23 let a route run over the place where a wye or a loop turns the odd way
+(`native-signalling-implementation.md`, "Where the odd way turns"). The made-up
+line has no wye, so the recordings end in their states of rules 22 and keep their
+files. The rules' own checks are `test_wye`, `test_wye_by_names` and
+`triangles_on_route` in `tests/signalling_route_test.cpp`.
+
+### Rules 24 and these recordings
+
+Rules 24 take the works with no signals of their own off the interlocking
+(`native-signalling-implementation.md`, "A works with no signals of its own is
+no station"). The made-up line has none, so the recordings end in their states
+of rules 23 and keep their files. The rules' own checks are `test_access_track`
+and `test_works_by_two_tracks` in `tests/signalling_route_test.cpp`.
+
+### Rules 25 and these recordings
+
+Rules 25 add the trap switches (`native-signalling-implementation.md`). The
+made-up line has none, so the recordings end in their states of rules 24 and keep
+their files. The rules' own check is `test_trap_switches` in
+`tests/signalling_route_test.cpp`.
+
 ## Pictures of a moment
 
 For the documents and for a bug report a still picture of a recording's

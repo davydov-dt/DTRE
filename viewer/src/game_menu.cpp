@@ -87,12 +87,14 @@ constexpr ImVec4 rgb(const int r, const int g, const int b) {
     return {static_cast<float>(r) / 255.0f, static_cast<float>(g) / 255.0f, static_cast<float>(b) / 255.0f, 1.0f};
 }
 
-constexpr ImVec4 green = rgb(41, 133, 80), green_hovered = rgb(51, 158, 96), green_active = rgb(36, 115, 69);
-constexpr ImVec4 plain = rgb(34, 50, 74), plain_hovered = rgb(44, 64, 94), plain_active = rgb(52, 76, 110);
-constexpr ImVec4 dim = rgb(154, 161, 171), bright = rgb(240, 242, 246), warn = rgb(255, 112, 100), amber = rgb(232, 172, 92);
-constexpr ImVec4 blue = rgb(63, 143, 232), track_bg = rgb(38, 48, 61);
-constexpr ImVec4 menu_bg = rgb(19, 22, 27), row_bg = rgb(25, 29, 36), row_focus = rgb(31, 46, 70);
-constexpr ImVec4 tile_bg = rgb(29, 34, 43), tile_hovered = rgb(38, 46, 58), chosen_bg = rgb(32, 62, 104);
+// Use the DTRE home screen's dark cards, hairline borders and white accents.
+constexpr ImVec4 selected = rgb(46, 49, 56), selected_hovered = rgb(57, 60, 67), selected_active = rgb(63, 66, 73);
+constexpr ImVec4 plain = rgb(30, 32, 38), plain_hovered = rgb(41, 43, 49), plain_active = rgb(50, 52, 58);
+constexpr ImVec4 dim = rgb(158, 164, 176), bright = rgb(245, 247, 250), warn = rgb(255, 112, 100), amber = rgb(232, 172, 92);
+constexpr ImVec4 accent = rgb(245, 247, 250), track_bg = rgb(53, 56, 63);
+constexpr ImVec4 menu_bg = rgb(10, 12, 16), row_bg = rgb(23, 24, 28), row_focus = rgb(39, 42, 48);
+constexpr ImVec4 tile_bg = rgb(23, 24, 28), tile_hovered = rgb(30, 32, 38), chosen_bg = rgb(43, 45, 50);
+constexpr ImVec4 card_border{1.0f, 1.0f, 1.0f, 0.12f};
 constexpr ImVec4 clear{0.0f, 0.0f, 0.0f, 0.0f};
 
 [[nodiscard]] ImU32 colour(const ImVec4& c) { return ImGui::GetColorU32(c); }
@@ -109,12 +111,12 @@ void dim_text(const std::string& text) {
     ImGui::PopStyleColor();
 }
 
-ImFont* large_or_default() { return large_font() ? large_font() : ImGui::GetFont(); }
+ImFont* large_or_default() { return ui::button_font() ? ui::button_font() : large_font() ? large_font() : ImGui::GetFont(); }
 
 float font_size(ImFont* font) { return font == ImGui::GetFont() ? ImGui::GetFontSize() : font->FontSize; }
 
 void large_text(const char* text, const ImVec4& tint = bright) {
-    ImFont* font = large_font();
+    ImFont* font = ui::heading_font() ? ui::heading_font() : large_font();
     if (font) ImGui::PushFont(font);
     ImGui::TextColored(tint, "%s", text);
     if (font) ImGui::PopFont();
@@ -144,14 +146,14 @@ void text_beside_frame(ImFont* font, const char* text, const ImVec4& tint) {
     ImGui::Dummy({font->CalcTextSizeA(font_size(font), FLT_MAX, 0.0f, text).x, ImGui::GetFrameHeight()});
 }
 
-// Choices side by side, the chosen one green: the one clicked, else -1.
+// Choices side by side, the selected one highlighted: the one clicked, else -1.
 int choices(const char* id, const std::vector<std::string>& labels, const int chosen) {
     int clicked = -1;
     ImGui::PushID(id);
     for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
         if (i > 0) ImGui::SameLine(0.0f, 2.0f);
         if (i == chosen) {
-            push_buttons(green, green_hovered, green_active);
+            push_buttons(selected, selected_hovered, selected_active);
         } else {
             push_buttons(plain, plain_hovered, plain_active);
         }
@@ -172,17 +174,18 @@ bool menu_item(const char* text, const char* hint, const float width, const Item
     const bool clicked = ImGui::InvisibleButton(text, {width, height});
     const bool hovered = ImGui::IsItemHovered();
     ImVec4 back = kind == Item::quiet ? rgb(24, 28, 34) : tile_bg;
-    if (kind == Item::primary) back = hovered ? green_hovered : green;
+    if (kind == Item::primary) back = hovered ? selected_hovered : selected;
     else if (hovered) back = tile_hovered;
     auto* list = ImGui::GetWindowDrawList();
-    list->AddRectFilled(at, {at.x + width, at.y + height}, colour(back), 4.0f);
+    list->AddRectFilled(at, {at.x + width, at.y + height}, colour(back), 12.0f);
+    list->AddRect(at, {at.x + width, at.y + height}, colour(card_border), 12.0f);
     ImFont* font = height >= 40.0f ? large_or_default() : ImGui::GetFont();
     const ImVec4 tint = kind == Item::danger ? warn : kind == Item::quiet ? rgb(200, 205, 212) : bright;
     const float middle = at.y + height * 0.5f;
     text_on_middle(list, font, {at.x + 16.0f, middle}, colour(tint), text);
     if (hint && *hint) {
         const float hint_width = ImGui::CalcTextSize(hint).x;
-        text_on_middle(list, ImGui::GetFont(), {at.x + width - 16.0f - hint_width, middle}, colour(kind == Item::primary ? rgb(214, 240, 222) : dim),
+        text_on_middle(list, ImGui::GetFont(), {at.x + width - 16.0f - hint_width, middle}, colour(kind == Item::primary ? bright : dim),
                        hint);
     }
     return clicked;
@@ -209,7 +212,7 @@ bool arrows(int& level, const std::vector<std::string>& names) {
     const float h = ImGui::GetFrameHeight();
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::PushStyleColor(ImGuiCol_Button, clear);
-    ImGui::PushStyleColor(ImGuiCol_Text, blue);
+    ImGui::PushStyleColor(ImGuiCol_Text, accent);
     ImGui::BeginDisabled(level <= 0);
     if (ImGui::ArrowButton("##less", ImGuiDir_Left)) {
         --level;
@@ -251,7 +254,7 @@ bool slider(float& value, const float from, const float to, const float step, co
     const float h = ImGui::GetFrameHeight();
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::PushStyleColor(ImGuiCol_Button, clear);
-    ImGui::PushStyleColor(ImGuiCol_Text, blue);
+    ImGui::PushStyleColor(ImGuiCol_Text, accent);
     ImGui::BeginDisabled(value <= from);
     if (ImGui::ArrowButton("##less", ImGuiDir_Left)) {
         value = snapped(value - step, from, to, step);
@@ -277,7 +280,7 @@ bool slider(float& value, const float from, const float to, const float step, co
     const float y = std::floor(at.y + h * 0.5f);
     const float part = to > from ? std::clamp((value - from) / (to - from), 0.0f, 1.0f) : 0.0f;
     list->AddRectFilled({x0, y - 3.0f}, {x0 + bar, y + 3.0f}, colour(track_bg), 3.0f);
-    if (part > 0.0f) list->AddRectFilled({x0, y - 3.0f}, {x0 + bar * part, y + 3.0f}, colour(blue), 3.0f);
+    if (part > 0.0f) list->AddRectFilled({x0, y - 3.0f}, {x0 + bar * part, y + 3.0f}, colour(accent), 3.0f);
     list->AddCircleFilled({x0 + bar * part, y}, 6.5f, colour(bright));
     const ImVec2 size = ImGui::CalcTextSize(text);
     list->AddText({std::floor(at.x + middle - 4.0f - size.x), std::floor(at.y + (h - size.y) * 0.5f)}, colour(bright), text);
@@ -343,13 +346,14 @@ Row value_row(std::string label, const float value, const float from, const floa
 
 // What the row shown does, in a box under the rows.
 void about_box(const Row& row, const float height) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, rgb(14, 20, 30));
-    ImGui::PushStyleColor(ImGuiCol_Border, rgb(44, 58, 79));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, tile_bg);
+    ImGui::PushStyleColor(ImGuiCol_Border, card_border);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.0f, 10.0f});
     ImGui::BeginChild("##about", {0.0f, height}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
-    if (bold_font()) ImGui::PushFont(bold_font());
+    ImFont* bold = ui::bold_text_font() ? ui::bold_text_font() : bold_font();
+    if (bold) ImGui::PushFont(bold);
     ImGui::TextWrapped("%s: %s", row.label.c_str(), value_text(row).c_str());
-    if (bold_font()) ImGui::PopFont();
+    if (bold) ImGui::PopFont();
     if (!row.about.empty()) {
         const std::size_t which = row.about.size() > 1 ? static_cast<std::size_t>(std::clamp(row.level, 0, static_cast<int>(row.about.size()) - 1)) : 0;
         dim_text(row.about[which]);
@@ -391,7 +395,7 @@ int draw_rows(std::vector<Row>& rows, int& focus, const float height, const std:
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::Dummy({0.0f, 6.0f});
-                ImGui::TextColored(amber, "%s", r.group.c_str());
+                ImGui::TextColored(bright, "%s", r.group.c_str());
             }
             ImGui::TableNextRow();
             ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, colour(i == focus ? row_focus : row_bg));
@@ -512,13 +516,14 @@ bool tile(const char* title, const char* what, const char* hint, const ImVec2 si
     const bool clicked = ImGui::InvisibleButton(title, size) && !greyed;
     const bool hovered = ImGui::IsItemHovered() && !greyed;
     auto* list = ImGui::GetWindowDrawList();
-    list->AddRectFilled(at, {at.x + size.x, at.y + size.y}, colour(primary ? (hovered ? green_hovered : green) : hovered ? tile_hovered : tile_bg),
-                        8.0f);
+    list->AddRectFilled(at, {at.x + size.x, at.y + size.y}, colour(primary ? (hovered ? selected_hovered : selected) : hovered ? tile_hovered : tile_bg),
+                        22.0f);
+    list->AddRect(at, {at.x + size.x, at.y + size.y}, colour(card_border), 22.0f);
     ImFont* font = large_or_default();
     const float size_large = font_size(font);
     const ImVec4 title_tint = greyed ? dim : bright;
-    const ImVec4 what_tint = primary ? rgb(214, 240, 222) : dim;
-    draw_icon(list, icon, {at.x + 42.0f, at.y + 42.0f}, 22.0f, colour(greyed ? dim : primary ? bright : rgb(190, 205, 226)));
+    const ImVec4 what_tint = primary ? bright : dim;
+    draw_icon(list, icon, {at.x + 42.0f, at.y + 42.0f}, 22.0f, colour(greyed ? dim : bright));
     const float title_y = at.y + 80.0f;
     list->AddText(font, size_large, {at.x + 18.0f, title_y}, colour(title_tint), title);
     list->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {at.x + 18.0f, title_y + 8.0f + size_large}, colour(what_tint), what, nullptr,
@@ -551,8 +556,8 @@ int section_tabs(const std::vector<std::string>& names, const int chosen) {
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
         const bool on = i == chosen;
-        list->AddRectFilled(at, {at.x + box.x, at.y + box.y}, colour(on ? chosen_bg : hovered ? tile_hovered : tile_bg), 6.0f);
-        if (on) list->AddRectFilled({at.x + 10.0f, at.y + box.y - 3.0f}, {at.x + box.x - 10.0f, at.y + box.y}, colour(blue), 1.5f);
+        list->AddRectFilled(at, {at.x + box.x, at.y + box.y}, colour(on ? chosen_bg : hovered ? tile_hovered : tile_bg), 10.0f);
+        if (on) list->AddRect(at, {at.x + box.x, at.y + box.y}, colour(card_border), 10.0f);
         text_on_middle(list, font, {at.x + 18.0f, at.y + box.y * 0.5f}, colour(on ? bright : rgb(200, 205, 212)), name);
     }
     return clicked;
@@ -579,8 +584,8 @@ void keycaps(const std::string& text) {
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const ImVec2 box{std::floor(size.x + 18.0f), h};
         ImGui::Dummy(box);
-        list->AddRectFilled(at, {at.x + box.x, at.y + box.y}, colour(rgb(38, 44, 56)), 4.0f);
-        list->AddRect(at, {at.x + box.x, at.y + box.y}, colour(rgb(74, 84, 102)), 4.0f);
+        list->AddRectFilled(at, {at.x + box.x, at.y + box.y}, colour(chosen_bg), 8.0f);
+        list->AddRect(at, {at.x + box.x, at.y + box.y}, colour(card_border), 8.0f);
         list->AddText({at.x + 9.0f, std::floor(at.y + (h - size.y) * 0.5f)}, colour(bright), key.c_str());
     }
 }
@@ -591,7 +596,7 @@ bool bottom_button(const char* text) {
     const float y = ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - bottom_height;
     ImGui::SetCursorPosY((std::max)(ImGui::GetCursorPosY(), y));
     ImGui::SetCursorPosX(std::floor((ImGui::GetWindowWidth() - width) * 0.5f));
-    push_buttons(green, green_hovered, green_active);
+    push_buttons(selected, selected_hovered, selected_active);
     const bool clicked = ImGui::Button(text, {width, bottom_height});
     ImGui::PopStyleColor(3);
     return clicked;
@@ -745,7 +750,7 @@ void draw_saves(GameMenuState& state, const ViewerScene& scene, const GameMenuFr
     if (scene.networked()) {
         ImGui::BeginChild("##save_now", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
         large_text(tr("Save your train"));
-        push_buttons(green, green_hovered, green_active);
+        push_buttons(selected, selected_hovered, selected_active);
         if (ImGui::Button(tr("Save"), {160.0f, 0.0f})) result.save = tr("quick save");
         ImGui::PopStyleColor(3);
         dim_text(tr("A network game keeps your train only: on the server and here; when you join again it is offered back."));
@@ -756,7 +761,7 @@ void draw_saves(GameMenuState& state, const ViewerScene& scene, const GameMenuFr
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 170.0f);
         ImGui::InputTextWithHint("##save_name", tr("The save's name"), state.save_name.data(), state.save_name.size());
         ImGui::SameLine();
-        push_buttons(green, green_hovered, green_active);
+        push_buttons(selected, selected_hovered, selected_active);
         ImGui::BeginDisabled(state.save_name[0] == '\0');
         if (ImGui::Button(tr("Save"), {160.0f, 0.0f})) result.save = state.save_name.data();
         ImGui::EndDisabled();
@@ -1224,12 +1229,52 @@ std::vector<Row> brake_rows(GameMenuState& state, GameMenuResult& result) {
 }
 
 void draw_settings(GameMenuState& state, GameMenuFrame& frame, GameMenuResult& result) {
-    if (back_header(tr("Settings"))) state.page = GameMenuPage::main;
-    const std::vector<std::string> names = {tr("Graphics"), tr("Screen"), tr("Sound"), tr("Game"), tr("Brakes")};
-    constexpr GameMenuPage pages[] = {GameMenuPage::graphics, GameMenuPage::screen, GameMenuPage::sound, GameMenuPage::game, GameMenuPage::brakes};
+    if (back_header(tr("Settings"))) {
+        state.page = GameMenuPage::main;
+        return;
+    }
+    const std::vector<std::string> names = {tr("Game"), tr("Graphics"), tr("Sound"), tr("Screen"), tr("Brakes")};
+    constexpr GameMenuPage pages[] = {GameMenuPage::game, GameMenuPage::graphics, GameMenuPage::sound, GameMenuPage::screen, GameMenuPage::brakes};
     const int section = static_cast<int>(std::find(std::begin(pages), std::end(pages), state.page) - std::begin(pages));
-    if (const int c = section_tabs(names, section); c >= 0) state.page = pages[c];
-    ImGui::Spacing();
+    // The main menu's left-hand navigation card and scrollable right-hand
+    // card; at narrow resolutions retain the accessible horizontal tabs.
+    const bool sidebar = ImGui::GetContentRegionAvail().x >= 760.0f;
+    if (sidebar) {
+        if (ImGui::BeginChild("##settings_sidebar", {210.0f, 0.0f}, menu::panel_flags)) {
+            ImFont* font = large_or_default();
+            for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+                ImGui::PushID(i);
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const ImVec2 box{ImGui::GetContentRegionAvail().x, 38.0f};
+                const bool clicked = ImGui::InvisibleButton("##setting_section", box);
+                const bool hovered = ImGui::IsItemHovered();
+                const bool on = state.page == pages[i];
+                auto* draw = ImGui::GetWindowDrawList();
+                if (on || hovered)
+                    draw->AddRectFilled(at, {at.x + box.x, at.y + box.y}, colour(on ? chosen_bg : tile_hovered), 10.0f);
+                const auto& name = names[static_cast<std::size_t>(i)];
+                text_on_middle(draw, font, {at.x + 12.0f, at.y + box.y * 0.5f}, colour(on || hovered ? bright : dim), name.c_str());
+                if (clicked) state.page = pages[i];
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::SameLine(0.0f, 20.0f);
+    } else {
+        if (const int c = section_tabs(names, section); c >= 0) state.page = pages[c];
+        ImGui::Spacing();
+    }
+    const bool content_visible = ImGui::BeginChild("##settings_content", {0.0f, 0.0f}, menu::panel_flags);
+    if (!content_visible) {
+        ImGui::EndChild();
+        return;
+    }
+    if (sidebar) {
+        const auto active = std::find(std::begin(pages), std::end(pages), state.page) - std::begin(pages);
+        if (active >= 0 && static_cast<std::size_t>(active) < names.size())
+            large_text(names[static_cast<std::size_t>(active)].c_str());
+        ImGui::Spacing();
+    }
     int& focus = state.focus[static_cast<std::size_t>(state.page)];
     std::vector<Row> rows;
     std::function<void()> after;
@@ -1280,6 +1325,7 @@ void draw_settings(GameMenuState& state, GameMenuFrame& frame, GameMenuResult& r
         if (shown >= 0) about_box(rows[static_cast<std::size_t>(shown)], about_height);
     }
     if (bottom_button(tr("Done"))) state.page = GameMenuPage::main;
+    ImGui::EndChild();
 }
 
 // The time of day, its pace, the season and the weather; the dynamic
@@ -1616,7 +1662,7 @@ GameMenuResult draw_game_menu(GameMenuState& state, const ViewerScene& scene, Ga
     const auto& io = ImGui::GetIO();
     const ImVec2 room{(std::max)(io.DisplaySize.x - 40.0f, 320.0f), (std::max)(io.DisplaySize.y - 40.0f, 240.0f)};
     const bool fitted = state.page == GameMenuPage::exit;
-    ImVec2 size{900.0f, 820.0f};
+    ImVec2 size{1180.0f, 820.0f};
     if (state.page == GameMenuPage::main) size = {1180.0f, 560.0f};
     if (state.page == GameMenuPage::saves) size = {820.0f, 640.0f};
     if (fitted) size = {560.0f, 0.0f};
@@ -1627,10 +1673,10 @@ GameMenuResult draw_game_menu(GameMenuState& state, const ViewerScene& scene, Ga
     } else {
         ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 22.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {26.0f, 22.0f});
     ImGui::PushStyleColor(ImGuiCol_WindowBg, menu_bg);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, menu_bg);
@@ -1640,6 +1686,8 @@ GameMenuResult draw_game_menu(GameMenuState& state, const ViewerScene& scene, Ga
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(5);
     if (!began) return result;
+    auto* body = ui::body_font();
+    if (body) ImGui::PushFont(body);
     if (state.open) {
         switch (state.page) {
         case GameMenuPage::main: draw_main(state, scene, frame, result); break;
@@ -1651,6 +1699,7 @@ GameMenuResult draw_game_menu(GameMenuState& state, const ViewerScene& scene, Ga
         }
     }
     if (!state.open) ImGui::CloseCurrentPopup();
+    if (body) ImGui::PopFont();
     ImGui::EndPopup();
     return result;
 }

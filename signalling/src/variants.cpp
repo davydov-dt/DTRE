@@ -16,7 +16,7 @@ using Ends = std::tuple<SignalId, RouteKind, RouteClass, SectionId, SectionId, s
 
 // As the search groups its finds (routes.cpp): what the walk ended at, too.
 Ends ends_of(const Infrastructure& in, const Route& r) {
-    const auto end_node = r.path.empty() ? no_edge : in.far_node(r.path.back(), r.dir);
+    const auto end_node = r.path.empty() ? no_edge : in.far_node(r.path.back(), r.dir_at(r.path.size() - 1));
     return {r.start, r.kind, r.cls, r.destination, r.beyond, end_node, r.track_end, r.dead_end, r.behind_signal};
 }
 
@@ -196,7 +196,7 @@ void place_variants(Infrastructure& in) {
     for (const auto& r : in.routes)
         if (r.destination != SectionId::none) p.ends[ix(r.destination)] = 1;
     for (const auto& w : in.switches)
-        if (w.minus != no_edge) p.branch[w.minus] = 1;
+        if (const auto off = w.straight_minus ? w.plus : w.minus; off != no_edge) p.branch[off] = 1;
     for (std::size_t i = 0; i < in.stations.size(); ++i) p.station(static_cast<StationId>(i));
 }
 
@@ -204,7 +204,8 @@ bool same_ends(const Infrastructure& in, const Route& a, const Route& b) { retur
 
 RouteEnd end_of(const Route& r) {
     RouteEnd end;
-    if (r.end_signal != SignalId::none) end.signal = r.end_signal;
+    if (r.to_signal()) end.signal = r.next_signal;
+    else if (r.end_signal != SignalId::none) end.signal = r.end_signal;
     else if (r.destination != SectionId::none) end.section = r.destination;
     else if (r.beyond != SectionId::none) end.section = r.beyond;
     else if (!r.sections.empty()) end.section = r.sections.back();
@@ -229,11 +230,11 @@ const Route* find_route(const Infrastructure& in, const SignalId start, const st
                         const SectionId end_section, const RouteKind kind) {
     if (pressed.empty()) return in.find_route(start, end_signal, end_section, kind);
     const Route* found = nullptr;
-    std::ptrdiff_t found_minus = 0;
+    std::uint32_t found_minus = 0;
     for (const auto id : in.routes_from(start)) {
         const auto& r = in.at(id);
         if (r.kind != kind || !r.ends_at(end_signal, end_section) || !runs_over(r, pressed)) continue;
-        const auto minus = std::count_if(r.switches.begin(), r.switches.end(), [](const SwitchSetting& w) { return w.minus && !w.flank; });
+        const auto minus = in.diverging_of(r);
         if (found && minus >= found_minus) continue;
         found = &r;
         found_minus = minus;

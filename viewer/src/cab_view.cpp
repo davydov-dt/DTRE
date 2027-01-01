@@ -1297,7 +1297,8 @@ float CabView::gauge_value(const formats::CabDisplay& display, const float value
 }
 
 void CabView::adjustments(const dllhost::CarOutput* state, std::vector<renderer::NodeAdjustment>& out,
-                          const std::uint32_t aspect, const Blend* blend, const AirGauges* air) const {
+                          const std::uint32_t aspect, const Blend* blend, const AirGauges* air,
+                          const std::span<const DrawnSwitch> drawn) const {
     const auto between = [&](const std::vector<float>* before, const std::uint32_t id, const float now) {
         if (!blend || !before || id >= before->size()) return now;
         const float was = (*before)[id];
@@ -1327,6 +1328,8 @@ void CabView::adjustments(const dllhost::CarOutput* state, std::vector<renderer:
             const bool near = before && source < before->size() && std::abs((*before)[source] - now) <= 1.001f;
             position = near ? between(before, source, now) : now;
             whole = state->switches[source].state;
+            const auto by_desk = std::find_if(drawn.begin(), drawn.end(), [&](const DrawnSwitch& one) { return one.id == source; });
+            if (by_desk != drawn.end()) position = by_desk->state;
         }
         if (key) {
             // State 0: the key is out; positions are the states 1..States.

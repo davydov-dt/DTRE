@@ -19,8 +19,9 @@ struct Picture {
 };
 
 // The layout drawn as the ДСП's console draws it (yscale 1.22, no block
-// signals), fitted into width × height; view: a part of it (a park).
+// signals), fitted into width × height; view: a part of it (a park); state: what
+// is told of it now (none: all free, the signals at red).
 [[nodiscard]] Picture draw_layout(const diagram::Layout& layout, int width, int height, const std::optional<std::array<double, 4>>& view = {},
-                                  const std::string& caption = {});
+                                  const std::string& caption = {}, const diagram::LiveState& state = {});
 
 } // namespace openrts::tools

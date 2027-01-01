@@ -126,17 +126,22 @@ void collect(const TextNode& node, std::string_view name, std::vector<const Text
     return animation;
 }
 
+// WagonName ( Pattern ( "*Hopper*e.wag" ) Filename ( ... ) ), lower case.
+void read_car_names(const TextNode& node, std::vector<std::string>& patterns, std::vector<std::string>& filenames) {
+    const auto* names = node.child("wagonname");
+    if (!names) return;
+    for (const auto& child : names->children) {
+        for (const auto& value : child.values) {
+            if (child.name == "pattern") patterns.push_back(lower_ascii(value));
+            if (child.name == "filename") filenames.push_back(lower_ascii(value));
+        }
+    }
+}
+
 [[nodiscard]] WagonCargoDescription read_wagon(const TextNode& node) {
     WagonCargoDescription wagon;
     wagon.name = text(node.child("name"));
-    if (const auto* names = node.child("wagonname")) {
-        for (const auto& child : names->children) {
-            for (const auto& value : child.values) {
-                if (child.name == "pattern") wagon.patterns.push_back(lower_ascii(value));
-                if (child.name == "filename") wagon.filenames.push_back(lower_ascii(value));
-            }
-        }
-    }
+    read_car_names(node, wagon.patterns, wagon.filenames);
     wagon.loading = loading_of(node);
     if (const auto* intakes = node.child("intakepoints")) {
         for (const auto& child : intakes->children) {
@@ -192,7 +197,11 @@ std::uint32_t cargo_loading_bit(std::string_view name) {
     };
     static constexpr Entry entries[] = {{"pile", cargo_pile},   {"liquid", cargo_liquid}, {"container", cargo_container},
                                         {"stack", cargo_stack}, {"gas", cargo_gas},       {"box", cargo_box},
-                                        {"energy", cargo_energy}, {"dump", cargo_dump},   {"fridge", cargo_fridge}};
+                                        {"energy", cargo_energy}, {"dump", cargo_dump},   {"fridge", cargo_fridge},
+                                        // openRTS's own
+                                        {"tank_oil", cargo_tank_oil},   {"tank_chemical", cargo_tank_chemical},
+                                        {"tank_food", cargo_tank_food}, {"tank_water", cargo_tank_water},
+                                        {"tank_gas", cargo_tank_gas}};
     for (const auto& entry : entries) {
         if (same(entry.name, name)) return entry.bit;
     }
@@ -212,13 +221,13 @@ CargoKinds::CargoKinds() {
                           .loading = loading,
                           .texture = std::string("RTSCargo_") + id});
     };
-    add(1, "diesel", "Diesel", 840.0f, 1.0f, cargo_liquid);
-    add(2, "gasoline", "Gasoline", 700.0f, 1.0f, cargo_liquid);
-    add(3, "alcohol", "Alcohol", 790.0f, 1.0f, cargo_liquid);
-    add(4, "gas", "Gas", 1150.0f, 1.0f, cargo_gas);
+    add(1, "diesel", "Diesel", 840.0f, 1.0f, cargo_liquid | cargo_tank_oil);
+    add(2, "gasoline", "Gasoline", 700.0f, 1.0f, cargo_liquid | cargo_tank_oil);
+    add(3, "alcohol", "Alcohol", 790.0f, 1.0f, cargo_liquid | cargo_tank_chemical | cargo_tank_food);
+    add(4, "gas", "Gas", 1150.0f, 1.0f, cargo_gas | cargo_tank_gas);
     add(5, "electricity", "Electricity", 0.0f, 1.0f, cargo_energy);
     add(8, "sand", "Sand", 1500.0f, 0.7f, cargo_pile);
-    add(9, "water", "Water", 1000.0f, 1.0f, cargo_liquid);
+    add(9, "water", "Water", 1000.0f, 1.0f, cargo_liquid | cargo_tank_water | cargo_tank_food);
     add(10, "coal", "Coal", 1500.0f, 0.5f, cargo_pile);
     add(50, "gravel", "Gravel", 1750.0f, 0.3f, cargo_pile);
     add(51, "grain", "Grain", 770.0f, 0.4f, cargo_pile);
@@ -228,9 +237,9 @@ CargoKinds::CargoKinds() {
     add(55, "fertilizer", "Mineral fertilizer", 1300.0f, 0.25f, cargo_pile);
     add(56, "cement", "Cement", 1510.0f, 0.1f, cargo_pile);
     add(57, "metal", "Metal", 3400.0f, 1.0f, cargo_stack);
-    add(58, "oil", "Oil", 850.0f, 1.0f, cargo_liquid);
-    add(59, "chemical", "Chemicals", 1840.0f, 1.0f, cargo_liquid);
-    add(60, "mazut", "Mazut", 910.0f, 1.0f, cargo_liquid);
+    add(58, "oil", "Oil", 850.0f, 1.0f, cargo_liquid | cargo_tank_oil);
+    add(59, "chemical", "Chemicals", 1840.0f, 1.0f, cargo_liquid | cargo_tank_chemical);
+    add(60, "mazut", "Mazut", 910.0f, 1.0f, cargo_liquid | cargo_tank_oil);
     add(300, "mail", "Mail", 0.0f, 1.0f, cargo_box);
     add(301, "food", "Food", 0.0f, 1.0f, cargo_box | cargo_fridge);
     add(302, "luggage", "Luggage", 0.0f, 1.0f, cargo_box);
@@ -277,7 +286,9 @@ std::size_t CargoKinds::add_own(std::string_view bytes, std::string* error) {
         if (!kind.loading) kind.loading = cargo_pile;
         kind.texture = text(node->child("texture"));
         if (kind.texture.empty()) kind.texture = "oRTSCargo_" + lower_ascii(id);
-        if (const auto dot = kind.texture.rfind('.'); dot != std::string::npos) kind.texture.erase(dot);
+        kind.texture_instead = text(node->child("texture"), 1);
+        for (auto* stem : {&kind.texture, &kind.texture_instead})
+            if (const auto dot = stem->rfind('.'); dot != std::string::npos) stem->erase(dot);
         kind.own = true;
         kinds_.push_back(std::move(kind));
         ++added;
@@ -293,7 +304,9 @@ CargoKinds load_cargo_kinds(const core::Vfs& vfs) {
     return kinds;
 }
 
-bool WagonCargoDescription::matches(std::string_view file_name) const {
+namespace {
+
+[[nodiscard]] bool car_matches(const std::vector<std::string>& patterns, const std::vector<std::string>& filenames, std::string_view file_name) {
     const auto file = file_stem_lower(file_name);
     for (const auto& filename : filenames) {
         if (filename == file) return true;
@@ -304,11 +317,56 @@ bool WagonCargoDescription::matches(std::string_view file_name) const {
     return false;
 }
 
+} // namespace
+
+bool WagonCargoDescription::matches(std::string_view file_name) const {
+    return car_matches(patterns, filenames, file_name);
+}
+
+bool TankType::matches(std::string_view file_name) const {
+    return car_matches(patterns, filenames, file_name);
+}
+
 const WagonCargoDescription* CargoDescriptions::find(std::string_view file_name) const {
-    for (const auto& wagon : wagons) {
-        if (wagon.matches(file_name)) return &wagon;
+    for (std::size_t w = 0; w < wagons.size(); ++w) {
+        if (!wagons[w].matches(file_name)) continue;
+        for (std::size_t t = 0; t < tanks.size() && w * tanks.size() + t < tank_wagons_.size(); ++t) {
+            const auto& as_tank = tank_wagons_[w * tanks.size() + t];
+            if (as_tank && tanks[t].matches(file_name)) return &*as_tank;
+        }
+        return &wagons[w];
     }
     return nullptr;
+}
+
+void CargoDescriptions::add_tanks(std::string_view bytes) {
+    TextNode root;
+    if (!tree_of(bytes, root, nullptr)) return;
+    std::vector<const TextNode*> nodes;
+    collect(root, "tanktype", nodes);
+    for (const auto* node : nodes) {
+        TankType tank;
+        read_car_names(*node, tank.patterns, tank.filenames);
+        tank.loading = loading_of(*node) & cargo_tank_for;
+        if (tank.loading) tanks.push_back(std::move(tank));
+    }
+    tank_wagons_.assign(wagons.size() * tanks.size(), std::nullopt);
+    // Its own word instead of LIQUID and GAS, in the car and in its areas; a
+    // WagonType that says what its tanks are for itself keeps that.
+    const auto as_tank = [](std::uint32_t& loading, const std::uint32_t tank) {
+        if (loading & (cargo_liquid | cargo_gas)) loading = (loading & ~std::uint32_t{cargo_liquid | cargo_gas}) | tank;
+    };
+    for (std::size_t w = 0; w < wagons.size(); ++w) {
+        const auto& wagon = wagons[w];
+        const bool liquid = (wagon.loading & (cargo_liquid | cargo_gas)) != 0 ||
+                            std::any_of(wagon.areas.begin(), wagon.areas.end(), [](const auto& a) { return (a.loading & (cargo_liquid | cargo_gas)) != 0; });
+        if (!liquid) continue;
+        for (std::size_t t = 0; t < tanks.size(); ++t) {
+            auto& made = tank_wagons_[w * tanks.size() + t].emplace(wagon);
+            as_tank(made.loading, tanks[t].loading);
+            for (auto& area : made.areas) as_tank(area.loading, tanks[t].loading);
+        }
+    }
 }
 
 void parse_cargo_descriptions(std::string_view bytes, CargoDescriptions& into) {
@@ -330,6 +388,8 @@ CargoDescriptions load_cargo_descriptions(const core::Vfs& vfs) {
         if (!path) continue;
         if (const auto bytes = vfs.read(*path)) parse_cargo_descriptions(*bytes, result);
     }
+    if (const auto path = core::VirtualPath::parse("TRAINS/TRAINSET/DEFAULT/openRTSCargo.dat"))
+        if (const auto bytes = vfs.read(*path)) result.add_tanks(*bytes);
     return result;
 }
 
@@ -402,7 +462,7 @@ std::uint32_t pickup_loading(std::uint16_t type) {
     case 5:
     case 7:
     case 16:
-        return cargo_liquid | cargo_gas;
+        return cargo_tank;
     case 8:
         return cargo_box | cargo_stack;
     case 11:
@@ -485,7 +545,7 @@ PickupDescription read_pickup_description(const TextNode& node) {
             entry.count = item.values.size() > 3 ? static_cast<int>(number(&item, 3)) : -1;
             entry.mass = item.values.size() > 4 ? quantity(&item, 4) : -1.0f;
             // A bulk item names no object (its third value repeats the kind).
-            if (entry.loading & (cargo_pile | cargo_liquid | cargo_gas)) entry.object.clear();
+            if (entry.loading & cargo_poured) entry.object.clear();
             pickup.table.push_back(std::move(entry));
         }
     }

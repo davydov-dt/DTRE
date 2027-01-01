@@ -182,10 +182,15 @@ struct EkState {
     // 13): that next signal and the number, kept when another number is
     // entered; the number entered again, the ЭК up to that signal once
     // more (testers 2026-12-09, Рзд. Ейский: 3, then 1 or 2 before 8, then
-    // 3 again was "без ЭК"). Gone once that signal is passed.
+    // 3 again was "без ЭК"). Gone once that signal is passed. `chain`: the
+    // routes it was found on, the entered track's, taken up again with it:
+    // the train may stand on another track, short of that one's signal
+    // (testers 2026-12-28, Внуково: on 1 at НI, abreast past Н3, 3 entered
+    // twice showed НI).
     struct LeftExit {
         std::uint32_t object{};
         std::uint32_t number{};
+        std::vector<std::size_t> chain;
     };
     std::optional<LeftExit> left_exit;
     // A main track's number (2) entered and the train on a stretch without
@@ -204,6 +209,11 @@ struct EkState {
     std::string branch_station, branch_to;
     std::uint32_t branch_requests{};
     std::optional<std::size_t> branch_departure;
+
+    // The number entered is the own one of the corrections' line the train
+    // is on (EkCorrections::lines, its index); kept off it up to the first
+    // signal passed. `number` is the line's inner code then.
+    std::optional<std::size_t> line;
 };
 
 // What a К1 came to (EkTarget::branch).
@@ -216,12 +226,23 @@ enum class EkBranch : std::uint8_t {
     one_line, // its lines this way lead to one neighbour
 };
 
+// An object on the ЭК's way (way_objects): a track item of the TDB or a
+// switch passed.
+struct EkWayObject {
+    double distance{};      // m from the front along the way
+    std::int32_t item = -1; // TrackDatabase::items index, -1 a switch
+};
+
 struct EkTarget {
     bool matched = false;    // the ЭК mode (false: "без ЭК")
     bool has_target = false; // a train signal ahead along the map's way
     std::uint32_t object{};  // the target's SignalSystem object
     double distance{};       // m from the front along the map's way
     std::int32_t unit = -1;  // its route database unit (set by the caller, for its name)
+    // It stands with its back to the train: the entered track's signal for
+    // the trains the other way, its sign entered wrong (ElectronicMap::
+    // other_way).
+    bool back = false;
     // The limits along the map's way (set by the caller from EkWay, in the
     // ЭК mode): the speed posts' and the switches' it takes off the
     // straight, (m/s, m from the front), nearest first; `turns` the
@@ -230,6 +251,10 @@ struct EkTarget {
     bool way_known = false;
     std::vector<std::pair<float, double>> limits;
     std::vector<std::pair<double, float>> turns; // (m, m/s)
+    // The objects along the same way for the КЛУБ's object line (set by the
+    // caller while the line shows them): `objects_known` once the way is.
+    bool objects_known = false;
+    std::vector<EkWayObject> objects;
     // К1 this step (EkState::branch_requests), the last one's answer;
     // taken: the neighbour the ЭК leads to now; too_far: the metres past
     // the exit and the station's reach.
@@ -266,6 +291,12 @@ struct EkWay {
     std::vector<Part> parts;
     std::vector<Turn> turns;
 };
+
+// The objects along the ЭК's way up to `reach` m from the front, nearest
+// first: the track items but the signals, and every switch passed, straight
+// or not (testers 2026-12-28: the КЛУБ's object line by the entered track,
+// not by the train's).
+[[nodiscard]] std::vector<EkWayObject> way_objects(const EkWay& way, const TrackNetwork& network, double reach);
 
 // A station route of the route database's table (StationRoutes: made in
 // rts_server.exe's «Маршруты поездов», the server's dispatcher sets them)
@@ -326,7 +357,13 @@ struct MapRoute {
 // lines lead to more than one neighbour (by their names in the route
 // database, MapRoute::toward): the ЭК leaves it by the line to its main one
 // (one a side), К1 within `reach` metres past the exit onto the next of
-// the others that way, round to the main one again.
+// the others that way, round to the main one again. `lines` (testers
+// 2026-12-28): a line's own number, for one whose stations' main tracks
+// change between 1 and 2 (1-2-1-2 to be entered all the way): on the
+// stretches between its `stations` (neighbours, in order) and at them on
+// the way to the next one the number stands for `track` (1 or 2) as a code
+// does, a station's own list of `stations` for it going before; off the
+// line it is any track's number.
 struct EkCorrections {
     std::map<std::uint32_t, std::uint32_t> codes;
     std::map<std::string, std::map<std::uint32_t, std::vector<std::string>>> stations;
@@ -336,6 +373,12 @@ struct EkCorrections {
         double reach = default_reach;
     };
     std::map<std::string, Branches> branches;
+    struct Line {
+        std::uint32_t number{}; // 1..127 but 99
+        std::uint32_t track{};
+        std::vector<std::string> stations;
+    };
+    std::vector<Line> lines;
 };
 // The file's text read; none, `error` set, when it is not such a file.
 [[nodiscard]] std::optional<EkCorrections> parse_ek_corrections(std::string_view text, std::string* error = nullptr);
@@ -400,6 +443,17 @@ public:
     // EkState::branch_requests taken or refused first (EkTarget::branch).
     EkTarget update(EkState& state, const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
                     std::uint32_t number, std::span<const std::uint32_t> passed) const;
+    // The target while the entered track's sign is wrong (klub_sign_back();
+    // testers 2026-12-28, as the real КЛУБ-У's till it puts the sign right:
+    // an even train coming onto 3 entered as ПР has Н3, not Ч3): `target`,
+    // update()'s this step, with the entered track's signal for the trains
+    // the other way in its place, its back to the train. In a station the
+    // one at the track's start as the train comes onto it; on the line the
+    // nearest one ahead along the map's way, up to that one of the next
+    // station with the track. None ahead (passed already, "без ЭК"):
+    // `target` as it is. `state` as update() left it, not changed.
+    [[nodiscard]] EkTarget other_way(const EkState& state, const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
+                                     std::uint32_t number, EkTarget target) const;
     // The forks of the corrections taken (EkCorrections::branches, the
     // stations on the map).
     [[nodiscard]] const std::map<std::string, EkCorrections::Branches>& branches() const noexcept { return branches_; }
@@ -493,6 +547,11 @@ private:
     // signal, no station track's or entry).
     [[nodiscard]] Found line_abreast(const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
                                      std::uint32_t number) const;
+    // The place abreast on that line track (at_node, at_offset, at_forward
+    // the way the front runs; `distance` the metres up to where it begins),
+    // `found` false: none within line_reach.
+    [[nodiscard]] Found line_beside(const TrackNetwork& network, std::uint32_t node, double offset, bool forward,
+                                    std::uint32_t number) const;
     // The first train signal along MainRoute from (node, offset, forward)
     // that is not `station`'s (its tracks' signals, its entries): the first
     // block signal leaving it, else the next station's entry.
@@ -517,7 +576,9 @@ private:
     // Of `from` (routes from one point), those out onto a line toward the
     // neighbour chosen at their station (EkCorrections::branches: К1's in
     // `state`, else its main ones) and those onto its tracks; all where the
-    // station has no such entry or none of them leads there.
+    // station has no such entry or none of them leads there. On a line of
+    // the corrections (EkState::line) its neighbours there go before the
+    // main ones.
     [[nodiscard]] std::vector<std::size_t> toward_chosen(const std::vector<std::size_t>& from, const EkState* state) const;
 
     // The table's way (update(): table_update; none: not by the table here,
@@ -563,6 +624,10 @@ private:
     // start back on a's track: Краснодар-1's ЧМ1БП => 1А путь 248 m before
     // its signal).
     [[nodiscard]] double join(const MapRoute& a, const MapRoute& b) const;
+    // The front's metres along routes planned before, from the first one's
+    // start: on one of them or abreast of it, else none.
+    [[nodiscard]] std::optional<double> along_chain(const std::vector<std::size_t>& chain, const TrackNetwork& network, std::uint32_t node,
+                                                    double offset, bool forward) const;
     // The routes whose ways hold the front (running their way): the one
     // whose first signal the front passed last, else the one it came on last.
     struct OnRoute {
@@ -609,6 +674,38 @@ private:
     std::map<std::uint32_t, std::uint32_t> codes_;
     std::map<std::pair<std::string, std::uint32_t>, std::set<std::size_t>> corrected_;
     std::map<std::string, EkCorrections::Branches> branches_; // station -> its forks
+    // The lines between neighbouring stations as the routes out onto them
+    // find them (MapRoute::toward): (from, to) -> the parts of the nodes
+    // from the one's line ends up to the other, every way that leads there.
+    struct NodePart {
+        std::uint32_t node{};
+        double from{}, to{}; // from <= to
+    };
+    std::map<std::pair<std::string, std::string>, std::vector<NodePart>> stretches_;
+    // The corrections' lines taken: the number entered, the code it is on
+    // the line (past any that can be entered; in codes_ and, by the
+    // station's list, in corrected_), each station's neighbours on it; and
+    // where a train is on it: its stretches either way, its stations'
+    // routes and tracks the way that leads on to a neighbour.
+    struct OwnLine {
+        std::uint32_t number{};
+        std::uint32_t code{};
+        std::map<std::string, std::vector<std::string>> neighbours;
+    };
+    static constexpr std::uint32_t line_codes = 1000;
+    std::vector<OwnLine> own_lines_;
+    struct LinePlace {
+        std::size_t line{};
+        double from{}, to{};
+        bool forward = true, back = true; // the ways along the node it is for
+    };
+    std::unordered_map<std::uint32_t, std::vector<LinePlace>> line_places_; // by node
+    void take_line(const EkCorrections::Line& line, const EkCorrections& corrections, std::vector<std::string>* notes);
+    // The line of own number `entered` the front is on, running on along it.
+    [[nodiscard]] std::optional<std::size_t> own_line_at(std::uint32_t node, double offset, bool forward, std::uint32_t entered) const;
+    // The number the ЭК goes by for `entered`: the code of the line `state`
+    // is on, else itself.
+    [[nodiscard]] std::uint32_t entered_as(const EkState& state, std::uint32_t entered) const;
     // A number entered as the lines and the main tracks' rules take it (a
     // code's number, else itself).
     [[nodiscard]] std::uint32_t line_of(std::uint32_t entered) const;

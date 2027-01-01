@@ -4,6 +4,7 @@
 #include <openrts/assets/route_content.hpp>
 #include <openrts/core/core.hpp>
 #include <openrts/core/vfs.hpp>
+#include <openrts/formats/route_database.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/signal_script.hpp>
 #include <openrts/project/project.hpp>
@@ -104,6 +105,7 @@ void TrackObjectTools::attach() {
     index_ = {};
     index_revision_ = ~0ull;
     dragging_.reset();
+    name_edit_.reset();
     choosing_way_.reset();
     paths_.forget();
     lines_.forget();
@@ -168,7 +170,7 @@ std::optional<SignalPlacing> TrackObjectTools::placing_at(const glm::dvec3& poin
 }
 
 std::optional<ObjectKey> TrackObjectTools::place_signal(const std::string& shape_file, const SignalPlacing& placing, const std::string& name,
-                                                        std::string& error) {
+                                                        std::string& error, const std::string& letter) {
     auto* world = frame_.world;
     if (!world || !world->active() || !track_scene()) {
         error = "the live world is off: open the project whose built route the game shows";
@@ -198,17 +200,15 @@ std::optional<ObjectKey> TrackObjectTools::place_signal(const std::string& shape
     a.side = placing.side;
     a.sideways = placing.sideways;
     auto& signal = object->add<track::TrackSignal>();
-    const double facing = placing.at.pose.heading + (placing.reversed ? pi : 0.0);
     for (const auto& sub : shape->sub_objects) {
         if (sub.index >= 32 || (sub.optional && !sub.default_on)) continue;
         signal.sub_objects |= 1u << sub.index;
-        if (sub.kind != formats::SignalSubObjectKind::signal_head) continue;
-        track::SignalHead head;
-        head.sub_object = sub.index;
-        head.type = sub.signal_type;
-        head.angle = signal_angle(facing);
-        signal.heads.push_back(std::move(head));
+        if (sub.kind == formats::SignalSubObjectKind::signal_head) signal.heads.push_back(new_head(sub, *object));
     }
+    // Its own values from the start: no unit of the project's .rtsdb is its.
+    signal.unit = {.name = formats::signal_unit_name(letter), .flags = 0u, .default_aspect = project::default_unit_aspect};
+    if (std::any_of(signal.heads.begin(), signal.heads.end(), [](const track::SignalHead& h) { return h.backward; }))
+        signal.unit_back = {.name = std::string(), .flags = 0u, .default_aspect = project::default_unit_aspect};
     track::follow_track(*object, pieces());
     world->changed(SceneKey::track_scene());
     world->commit(tr("Place a signal on the track"));
@@ -313,12 +313,7 @@ std::string TrackObjectTools::set_sub_object(const ObjectKey& key, const std::ui
     if (sub->kind == formats::SignalSubObjectKind::signal_head) {
         const auto has = std::any_of(signal->heads.begin(), signal->heads.end(), [&](const track::SignalHead& h) { return h.sub_object == sub_object; });
         if (shown && !has) {
-            track::SignalHead head;
-            head.sub_object = sub_object;
-            head.type = sub->signal_type;
-            if (const auto* a = object->get<track::TrackAttachment>())
-                if (const auto place = track::attached_place(object->scene(), *a, pieces())) head.angle = signal_angle(place->track.heading);
-            signal->heads.push_back(std::move(head));
+            signal->heads.push_back(new_head(*sub, *object));
             std::sort(signal->heads.begin(), signal->heads.end(), [](const track::SignalHead& x, const track::SignalHead& y) { return x.sub_object < y.sub_object; });
         } else if (!shown) {
             std::erase_if(signal->heads, [&](const track::SignalHead& h) { return h.sub_object == sub_object; });
@@ -433,9 +428,14 @@ void TrackObjectTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, cons
     const auto& camera = frame_.frame->edit_camera;
     const auto eye = route_metres(camera.origin) + glm::dvec3(camera.eye);
     const auto pieces_now = pieces();
+    // A letter being typed: given before what a click does here; the right
+    // button (the camera flies by the keys) leaves its field.
+    if (name_edit_ && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) take_name();
+    if (hovered && io.WantTextInput && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ImGui::SetWindowFocus(nullptr);
     // The objects on the track near the camera; the one under the mouse.
     std::optional<ObjectKey> under;
     float under_pixels = pick_pixels;
+    std::vector<std::tuple<double, ImVec2, const track::TrackSignal*, bool>> signals; // on screen
     const auto chosen = chosen_on_track();
     for (const auto* object : s->ordered()) {
         const auto* a = object->get<track::TrackAttachment>();
@@ -461,6 +461,7 @@ void TrackObjectTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, cons
         } else {
             list->AddCircle(*at, 4.0f, colour_marker, 0, 1.5f);
         }
+        if (const auto* signal = object->get<track::TrackSignal>()) signals.emplace_back(glm::length(p - eye), *at, signal, is_chosen);
         const float dx = at->x - io.MousePos.x, dy = at->y - io.MousePos.y;
         const float d = std::sqrt(dx * dx + dy * dy);
         if (hovered && d < under_pixels) {
@@ -468,6 +469,7 @@ void TrackObjectTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, cons
             under = key;
         }
     }
+    draw_letters(list, signals);
     // Platforms' and sidings' spans along the track.
     draw_spans(list, pos, size, eye, chosen);
     // A drag under way: along the track under the cursor.
@@ -587,8 +589,12 @@ void TrackObjectTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, cons
         std::string error;
         switch (this->placing) {
         case TrackPlacing::signal:
-            if (const auto key = place_signal(shape->file, *placing, {}, error)) last_result_ = trf("Placed %s.", shape->file.c_str());
-            else last_result_ = error;
+            if (const auto key = place_signal(shape->file, *placing, {}, error)) {
+                last_result_ = trf("Placed %s.", shape->file.c_str());
+                focus_name_ = true; // its letter typed at once
+            } else {
+                last_result_ = error;
+            }
             break;
         case TrackPlacing::speed_post:
             if (const auto key = place_speed_post(post_model, *placing, post, {}, error)) last_result_ = trf("Placed %s.", file_name(post_model).c_str());
@@ -778,6 +784,16 @@ const SignalCheck& TrackObjectTools::finish_check() {
 
 // The window
 
+std::string TrackObjectTools::placed_text(const scene::Object& object) const {
+    std::string out = trf("Chosen: %s", World::label(object).c_str());
+    if (const auto* a = object.get<track::TrackAttachment>())
+        out += "\n" + trf("%s, %.2f m along it", World::track_label(object.scene().find(a->track.id), a->path).c_str(), a->distance) + "; "
+               + (a->reversed ? tr("for the trains running against the path") : tr("for the trains running along the path")) + ", "
+               + (a->side == track::TrackSide::right ? tr("standing on their right") : tr("standing on their left")) + ", "
+               + trf("%.2f m from the track's centre line", a->sideways);
+    return out;
+}
+
 void TrackObjectTools::chosen_ui() {
     auto* world = frame_.world;
     const auto chosen = chosen_on_track();
@@ -788,15 +804,7 @@ void TrackObjectTools::chosen_ui() {
     const auto key = chosen.back();
     auto* object = world->find(key);
     if (!object) return;
-    const auto* a = object->get<track::TrackAttachment>();
-    ui::wrapped_text(trf("Chosen: %s", World::label(*object).c_str()).c_str());
-    if (a) {
-        const std::string line = trf("%s, %.2f m along it", World::track_label(object->scene().find(a->track.id), a->path).c_str(), a->distance)
-                                 + "; " + (a->reversed ? tr("for the trains running against the path") : tr("for the trains running along the path"))
-                                 + ", " + (a->side == track::TrackSide::right ? tr("standing on their right") : tr("standing on their left")) + ", "
-                                 + trf("%.2f m from the track's centre line", a->sideways);
-        ui::wrapped_text(line.c_str());
-    }
+    ui::wrapped_text(placed_text(*object).c_str());
     if (ImGui::Button(tr("To the other side (Tab)"))) other_side(key);
     ui::same_line_for(tr("Turn round (F)"));
     if (ImGui::Button(tr("Turn round (F)"))) turn_round(key);
@@ -808,17 +816,13 @@ void TrackObjectTools::chosen_ui() {
     if (object->get<track::TrackChainage>()) return chainage_chosen_ui(key, *object);
     if (track::is_track_span_object(*object)) return span_chosen_ui(key, *object);
     if (object->get<track::TrackLevelCrossing>()) return crossing_chosen_ui(key, *object);
-    auto* signal = object->get<track::TrackSignal>();
-    const auto* model = object->get<scene::Model>();
-    if (!signal) return;
-    const auto config = signal_config();
-    const auto* shape = config && model ? config->find_shape(file_name(model->file.path)) : nullptr;
-    if (!shape) {
-        ui::wrapped_hint(tr("Its shape is not in the route's sigcfg.dat: its sub-objects are not listed."));
-        return;
-    }
-    ImGui::SeparatorText(tr("Sub-objects shown"));
-    for (const auto& sub : shape->sub_objects) {
+}
+
+void TrackObjectTools::sub_objects_ui(const ObjectKey& key, const formats::SignalShape& shape) {
+    const auto* object = frame_.world->find(key);
+    const auto* signal = object ? object->get<track::TrackSignal>() : nullptr;
+    if (!signal || !ImGui::CollapsingHeader(tr("Sub-objects shown"))) return;
+    for (const auto& sub : shape.sub_objects) {
         if (sub.index >= 32) continue;
         bool shown = (signal->sub_objects >> sub.index) & 1u;
         const std::string label = trf("%u %s (%s%s)", sub.index, sub.name.c_str(), tr(kind_name(sub.kind)),
@@ -831,36 +835,17 @@ void TrackObjectTools::chosen_ui() {
         }
         ImGui::EndDisabled();
     }
-    ImGui::SeparatorText(tr("Heads"));
-    for (const auto& head : std::vector(signal->heads)) {
-        ImGui::PushID(static_cast<int>(head.sub_object));
-        std::string name;
-        for (const auto& sub : shape->sub_objects)
-            if (sub.index == head.sub_object) name = sub.name;
-        ui::wrapped_text(trf("Head %u %s: %s; item %s", head.sub_object, name.c_str(), head.type.c_str(),
-                             head.item ? std::to_string(*head.item).c_str() : tr("(the build gives one)"))
-                             .c_str());
-        std::string way = tr("its way: none (no link)");
-        if (head.route.id != 0) {
-            const auto* t = object->scene().find(head.route.id);
-            way = trf("its way: %s, path %u (the build works its link out)", t ? World::label(*t).c_str() : tr("(its track is gone)"), head.route_path);
-        } else if (!head.links.empty()) {
-            way = trf("its way: RTS's link (junction %u, branch %u)", head.links.front().junction, head.links.front().values[1]);
-        }
-        ui::wrapped_hint(way.c_str());
-        if (ImGui::Button(tr("Choose its way: click the switch's track"))) choosing_way_ = std::pair{key, head.sub_object};
-        if (head.route.id != 0) {
-            ui::same_line_for(tr("No way"));
-            if (ImGui::Button(tr("No way"))) {
-                const auto error = set_head_way(key, head.sub_object, std::nullopt, tr("Clear a signal head's way"));
-                if (!error.empty()) last_result_ = error;
-            }
-        }
-        ImGui::PopID();
-    }
 }
 
 void TrackObjectTools::draw_window() {
+    name_drawn_ = false;
+    window();
+    focus_name_ = false;
+    // Its field gone (another signal chosen, the window closed): given.
+    if (name_edit_ && !name_drawn_) take_name();
+}
+
+void TrackObjectTools::window() {
     const bool tool_on = frame_.tool == Tool::track_objects;
     const bool chosen = tool_on && last_tool_ != Tool::track_objects;
     if (!tool_on && last_tool_ == Tool::track_objects) window_open_ = false; // its tab goes with the tool
@@ -903,7 +888,17 @@ void TrackObjectTools::draw_window() {
         ImGui::End();
         return;
     }
+    // What is chosen first, then what a click places.
     const auto config = signal_config();
+    const auto signals = chosen_signals();
+    const bool any_chosen = !signals.empty() || !chosen_on_track().empty();
+    if (!signals.empty()) {
+        signals_ui(signals);
+    } else if (any_chosen) {
+        ImGui::SeparatorText(tr("The chosen object"));
+        chosen_ui();
+    }
+    if (any_chosen) ImGui::SeparatorText(tr("New objects"));
     if (!config_error_.empty() && placing == TrackPlacing::signal) ui::wrapped_text(trf("sigcfg.dat: %s", config_error_.c_str()).c_str());
     ui::wrapped_text(tr("New objects stand (Tab changes it):"));
     if (ImGui::RadioButton(tr("on their trains' right"), stand == track::TrackSide::right)) stand = track::TrackSide::right;
@@ -936,8 +931,10 @@ void TrackObjectTools::draw_window() {
         ImGui::EndChild();
         ui::wrapped_text(chosen_shape.empty() ? tr("No signal chosen.") : trf("Chosen: %s", chosen_shape.c_str()).c_str());
     }
-    ImGui::SeparatorText(tr("The chosen object"));
-    chosen_ui();
+    if (!any_chosen) {
+        ImGui::SeparatorText(tr("The chosen object"));
+        chosen_ui();
+    }
     if (!preview_line_.empty()) {
         ImGui::Separator();
         ui::wrapped_text(preview_line_.c_str());
@@ -1165,7 +1162,8 @@ void TrackObjectTools::add_tools(mcp::Endpoint& endpoint) {
                                        {"reversed", typed_schema("boolean", "For the trains running against the path (instead of by the side).")},
                                        {"reach", typed_schema("number", "The track found within these metres (25 default).")},
                                        {"track", typed_schema("integer", "A track object's id: put on that one alone (between tracks side by side).")},
-                                       {"name", typed_schema("string", "Its name (default: the shape's).")}},
+                                       {"letter", typed_schema("string", "Its letter, the name RTS shows (track_signal_values changes it).")},
+                                       {"name", typed_schema("string", "The object's name in the scene (default: the shape's).")}},
                                       {"shape", "place"}),
         .changes = true,
         .call =
@@ -1184,7 +1182,7 @@ void TrackObjectTools::add_tools(mcp::Endpoint& endpoint) {
                 if (const auto* v = args.find("reversed"); v && v->is_boolean()) placing->reversed = v->boolean;
                 frame_.world->set_step_prefix("MCP: ");
                 std::string error;
-                const auto key = place_signal(string_of(args.find("shape")), *placing, string_of(args.find("name")), error);
+                const auto key = place_signal(string_of(args.find("shape")), *placing, string_of(args.find("name")), error, string_of(args.find("letter")));
                 frame_.world->set_step_prefix({});
                 if (!key) return reply(mcp::text_result(error, true));
                 reply(result(describe(*key)));
@@ -1263,11 +1261,12 @@ void TrackObjectTools::add_tools(mcp::Endpoint& endpoint) {
         .description = "A signal on the track (docs/editor.md stage 5), one step of the undo each: `way` {track, path} sets the head "
                        "(`sub_object`)'s way, the switch's track it is for (the build works its TrSignalDirs link out from it where "
                        "the head is new or moved), null clears it; `shown` shows or hides the sub-object (a head comes or goes with "
-                       "it). Answers the object.",
+                       "it); `type` another sigcfg type for the head. Answers the object.",
         .input_schema = object_schema({{"id", id_schema},
                                        {"sub_object", typed_schema("integer", "The shape's sub-object (the head's).")},
                                        {"way", typed_schema("object", "{track: the track object's id, path} or null (no way).")},
-                                       {"shown", typed_schema("boolean", "The sub-object shown or not.")}},
+                                       {"shown", typed_schema("boolean", "The sub-object shown or not.")},
+                                       {"type", typed_schema("string", "The head's sigcfg type.")}},
                                       {"id", "sub_object"}),
         .changes = true,
         .call =
@@ -1280,6 +1279,8 @@ void TrackObjectTools::add_tools(mcp::Endpoint& endpoint) {
                 std::string error;
                 if (const auto* shown = args.find("shown"); shown && shown->is_boolean())
                     error = set_sub_object(*key, sub, shown->boolean, shown->boolean ? tr("Show a signal's sub-object") : tr("Hide a signal's sub-object"));
+                if (const auto* type = args.find("type"); error.empty() && type && type->is_string())
+                    error = set_head_type(std::span(&*key, 1), sub, type->string, tr("Change a signal head's type"));
                 if (const auto* way = args.find("way"); error.empty() && way) {
                     std::optional<std::pair<scene::ObjectId, std::uint32_t>> to;
                     if (way->is_object())
@@ -1330,6 +1331,7 @@ void TrackObjectTools::add_tools(mcp::Endpoint& endpoint) {
                                                 {"messages", mcp::array_value(std::move(messages))}})));
             },
     });
+    add_signal_tools(endpoint);
     add_speed_post_tools(endpoint);
     add_span_tools(endpoint);
     paths_.add_tools(endpoint);

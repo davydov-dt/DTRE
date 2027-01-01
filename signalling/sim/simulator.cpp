@@ -22,6 +22,7 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <map>
 #include <set>
@@ -386,14 +387,14 @@ struct Simulator::Impl {
         : line(std::move(l)), in(*line->infra), world(line->infra, settings, seed), directive_due(in.stations.size(), 0),
           accept_due(in.stations.size(), 0), watch(in, *line), receiving(in.sections.size(), 0) {
         for (const auto& r : in.routes)
-            if (r.kind == RouteKind::train && r.cls == RouteClass::reception && r.destination != SectionId::none)
-                receiving[ix(r.destination)] |= r.dir > 0 ? 1 : 2;
+            if (r.kind == RouteKind::train && r.cls == RouteClass::reception && r.destination != SectionId::none && !r.to_signal())
+                receiving[ix(r.destination)] |= r.end_dir() > 0 ? 1 : 2;
     }
 
-    // Is the edge on a track where this train makes the stop of its timetable?
-    [[nodiscard]] bool stop_track(const Train& t, const Train::Stop& stop, std::uint32_t edge) const {
+    // Is the edge, run over going `dir`, on a track where this train makes the stop of its timetable?
+    [[nodiscard]] bool stop_track(const Train& t, const Train::Stop& stop, std::uint32_t edge, int dir) const {
         const auto id = in.edges[edge].section;
-        return !t.shunting && in.at(id).station == stop.station && (receiving[ix(id)] & (t.dir > 0 ? 1 : 2)) != 0;
+        return !t.shunting && in.at(id).station == stop.station && (receiving[ix(id)] & (dir > 0 ? 1 : 2)) != 0;
     }
 
     [[nodiscard]] std::int32_t length(std::uint32_t edge) const { return in.edges[edge].length_mm; }
@@ -424,8 +425,19 @@ struct Simulator::Impl {
         return t.dir > 0 ? a + along : b - along;
     }
 
-    [[nodiscard]] std::uint32_t next_edge(std::uint32_t node, int dir) const {
-        const auto* o = in.out(node, dir);
+    // The way the train runs over one of its edges: its own (Train::dir) is its head's, behind a turn of the
+    // direction (Node::turns) it is the other one.
+    [[nodiscard]] int way_on(const Train& t, std::size_t i) const {
+        int dir = t.dir;
+        for (std::size_t k = 0; k < i; ++k)
+            if (in.nodes[in.far_node(t.edges[k], -dir)].turns) dir = -dir;
+        return dir;
+    }
+
+    // The edge a move going `dir` over `edge` comes onto; `dir` is then its way over that one.
+    [[nodiscard]] std::uint32_t next_edge(std::uint32_t edge, int& dir) const {
+        const auto node = in.far_node(edge, dir);
+        const auto o = in.ways(node, dir, edge);
         if (o[1] == no_edge) return o[0];
         if (o[0] == no_edge) return o[1];
         const auto sw = in.nodes[node].sw;
@@ -434,10 +446,11 @@ struct Simulator::Impl {
         return world.state().switches[ix(sw)].minus ? in.at(sw).minus : in.at(sw).plus;
     }
 
+    // Does a train turn off a switch onto this edge, or off it (Infrastructure::diverges)?
     [[nodiscard]] bool minus_way(std::uint32_t edge) const {
         for (const auto node : {in.edges[edge].a, in.edges[edge].b}) {
             const auto sw = in.nodes[node].sw;
-            if (sw != SwitchId::none && in.at(sw).minus == edge) return true;
+            if (sw != SwitchId::none && (in.at(sw).straight_minus ? in.at(sw).plus : in.at(sw).minus) == edge) return true;
         }
         return false;
     }
@@ -446,8 +459,8 @@ struct Simulator::Impl {
     [[nodiscard]] bool stops(const Train& t, SignalId id) const {
         const auto& g = in.at(id);
         const auto shown = world.state().signals[ix(id)].shown;
-        if (t.shunting) return shown != Aspect::white;
-        if (g.kind == SignalKind::shunt) return false; // a train route runs past them
+        if (t.shunting) return shown != Aspect::white && !(g.inward && shown == Aspect::green);
+        if (g.kind == SignalKind::shunt || g.through) return false; // a train route runs past them, a block does
         // A whole line (a scenario with `dynamics`): a block signal that stands inside a station's
         // borders belongs to no stretch, so nothing lights it; a train runs past it by the sections
         // (the route's data names them: timetable_line.cpp).
@@ -527,6 +540,7 @@ struct Simulator::Impl {
     [[nodiscard]] std::pair<std::int64_t, const Train*> body_ahead(const Train& t, std::int64_t limit) const {
         std::pair<std::int64_t, const Train*> found{nowhere, nullptr};
         std::uint32_t e = t.edges.front();
+        int dir = t.dir;
         std::int64_t start = -static_cast<std::int64_t>(t.head_mm); // where e begins, from the head
         for (int steps = 0; steps < 64 && start <= limit; ++steps) {
             const std::int64_t len = length(e);
@@ -536,12 +550,12 @@ struct Simulator::Impl {
                     if (o.edges[i] != e) continue;
                     const auto s = span(o, i);
                     if (s.hi <= s.lo) continue;
-                    const std::int64_t d = start + (o.dir == t.dir ? s.lo : len - s.hi);
+                    const std::int64_t d = start + (way_on(o, i) == dir ? s.lo : len - s.hi);
                     if (d >= 0 && d < found.first) found = {d, &o};
                 }
             }
             if (found.second) break;
-            const auto next = next_edge(in.far_node(e, t.dir), t.dir);
+            const auto next = next_edge(e, dir);
             if (next == no_edge) break;
             start += len;
             e = next;
@@ -579,11 +593,33 @@ struct Simulator::Impl {
 
     // The shunting signal a move has run behind: it stands at the joint where the move came into this
     // section, facing back (the signal that brings the move back, М3 for «Ч5 → за М3»). Not on a
-    // station track: a move onto a track runs along it.
+    // station track: a move onto a track runs along it. `dir`: the move's way past the joint.
     [[nodiscard]] SignalId back_signal(std::uint32_t entry_node, int dir, std::uint32_t edge) const {
         if (!section_of(edge).track.empty()) return SignalId::none;
         const auto sig = in.signal_at(entry_node, -dir);
         return sig != SignalId::none && in.at(sig).kind == SignalKind::shunt ? sig : SignalId::none;
+    }
+
+    // Where a shunting move stands goes by the switches' sections: a throat's part with no switch
+    // (Section::plain) is a piece of the one it was cut off, of two the one the move comes from. Going dir
+    // from an edge to the next: do both lie in one section so taken?
+    [[nodiscard]] bool one_place(const std::uint32_t from, const std::uint32_t to, const int dir) const {
+        const auto a = in.edges[from].section, b = in.edges[to].section;
+        if (a == b) return true;
+        const auto signalled = [&](const std::uint32_t node) { return in.signal_at(node, dir) != SignalId::none || in.signal_at(node, -dir) != SignalId::none; };
+        const bool into = in.at(b).plain();
+        if (in.at(a).plain() == into || in.at(into ? a : b).switches.empty() || signalled(in.far_node(from, dir))) return false;
+        if (into) return true;
+        // Out of such a part: the switch's own where the part begins at a signal or a buffer.
+        auto edge = from;
+        int back = -dir;
+        for (int steps = 0; steps < 16; ++steps) {
+            const auto node = in.far_node(edge, back);
+            const auto prev = next_edge(edge, back);
+            if (prev == no_edge || in.edges[prev].section != a) return prev == no_edge || signalled(node);
+            edge = prev;
+        }
+        return false;
     }
 
     // The room a move standing behind that signal leaves between its tail and the signal (rules 15): the
@@ -595,37 +631,45 @@ struct Simulator::Impl {
     [[nodiscard]] std::pair<std::int64_t, TrainId> room_behind(const Train& t) const {
         std::pair<std::int64_t, TrainId> room{0, TrainId::none};
         std::uint32_t e = t.edges.back();
+        int dir = way_on(t, t.edges.size() - 1); // over e
         std::int64_t tail = span(t, t.edges.size() - 1).lo; // along e the way it runs: what lies behind it is before that
         std::int64_t back = 0;
         for (int steps = 0; steps < 64 && back < look_ahead_mm; ++steps) {
             const Train* after = nullptr;
+            bool follows = false; // it runs the same way
             std::int64_t nose = -1;
             for (const auto& o : trains) {
                 if (o.id == t.id) continue;
                 for (std::size_t i = 0; i < o.edges.size(); ++i) {
                     if (o.edges[i] != e) continue;
                     const auto s = span(o, i);
-                    const std::int64_t front = o.dir == t.dir ? s.hi : length(e) - s.lo;
+                    const bool same = way_on(o, i) == dir;
+                    const std::int64_t front = same ? s.hi : length(e) - s.lo;
                     if (s.hi > s.lo && front <= tail && front > nose) {
                         nose = front;
                         after = &o;
+                        follows = same;
                     }
                 }
             }
             if (after) {
-                if (after->dir != t.dir || !after->loco || !after->shunting) break;
+                if (!follows || !after->loco || !after->shunting) break;
                 room.first += after->length_mm + body_gap;
                 room.second = after->id;
                 e = after->edges.back();
+                dir = way_on(*after, after->edges.size() - 1);
                 tail = span(*after, after->edges.size() - 1).lo;
                 continue;
             }
-            const auto node = in.far_node(e, -t.dir);
-            const auto prev = next_edge(node, -t.dir);
-            if (prev == no_edge || next_edge(node, t.dir) != e || !shunting_way(prev, e)) break;
-            if (const auto sig = in.signal_at(node, t.dir); sig != SignalId::none && stops(t, sig)) break;
+            const auto node = in.far_node(e, -dir);
+            int behind = -dir;
+            const auto prev = next_edge(e, behind);
+            int on = -behind;
+            if (prev == no_edge || next_edge(prev, on) != e || !shunting_way(prev, e)) break;
+            if (const auto sig = in.signal_at(node, dir); sig != SignalId::none && stops(t, sig)) break;
             back += length(e);
             e = prev;
+            dir = -behind;
             tail = length(e);
         }
         return room;
@@ -635,34 +679,42 @@ struct Simulator::Impl {
         Look l;
         const auto* stop = pending(t);
         std::uint32_t e = t.edges.front();
+        int dir = t.dir; // over e
         std::int64_t dist = length(e) - t.head_mm;
         // Where the section of e begins, from the head (behind it: negative).
         std::int64_t entered = -static_cast<std::int64_t>(t.head_mm);
         std::uint32_t back = e;
-        for (std::size_t i = 1; i < t.edges.size() && in.edges[t.edges[i]].section == in.edges[e].section; ++i) {
+        int came = dir; // over `back`
+        for (std::size_t i = 1; i < t.edges.size() && one_place(t.edges[i], back, way_on(t, i)); ++i) {
             back = t.edges[i];
+            came = way_on(t, i);
             entered -= length(back);
         }
         // The joint it came into that section by, and where it is from the head. With the tail in the
         // section too, the joint is past the train's own edges: found along the track.
         std::int64_t begun = entered;
-        std::uint32_t entry = in.far_node(back, -t.dir);
+        std::uint32_t entry = in.far_node(back, -came);
         if (back == t.edges.back())
             for (int k = 0; k < 16; ++k) {
-                const auto prev = next_edge(entry, -t.dir);
-                if (prev == no_edge || in.edges[prev].section != in.edges[e].section) break;
+                int behind = -came;
+                const auto prev = next_edge(back, behind);
+                if (prev == no_edge || !one_place(prev, back, -behind)) break;
+                back = prev;
+                came = -behind;
                 begun -= length(prev);
-                entry = in.far_node(prev, -t.dir);
+                entry = in.far_node(prev, -came);
             }
+        bool here = true; // still in the section the head is in
         for (int steps = 0; steps < 64 && dist - length(e) < look_ahead_mm; ++steps) {
-            const auto node = in.far_node(e, t.dir);
-            const auto next = next_edge(node, t.dir);
+            const auto node = in.far_node(e, dir);
+            int past = dir; // over `next`
+            const auto next = next_edge(e, past);
             // The stop of its timetable: at the far end of the receiving track, by its exit signal.
-            if (stop && stop_track(t, *stop, e) && (next == no_edge || in.edges[next].section != in.edges[e].section)) {
+            if (stop && stop_track(t, *stop, e, dir) && (next == no_edge || in.edges[next].section != in.edges[e].section)) {
                 l.stop = std::max<std::int64_t>(0, dist - signal_margin);
                 return l;
             }
-            const auto sig = in.signal_at(node, t.dir);
+            const auto sig = in.signal_at(node, dir);
             const bool closed = sig != SignalId::none && stops(t, sig);
             // A shunting move that ends its way in a section it came into past a shunting signal facing
             // back stands right behind that signal, its tail 3 m past the joint (rules 7): there it is
@@ -675,13 +727,13 @@ struct Simulator::Impl {
             // room, and the driver's order runs on past that place, as far as the way itself lets it.
             const bool told = t.order_mm > 0 && !t.held;
             if (t.shunting && !told && (closed || next == no_edge || !shunting_way(e, next))) {
-                if (const auto behind = back_signal(entry, t.dir, e); behind != SignalId::none) {
+                if (const auto behind = back_signal(entry, came, e); behind != SignalId::none) {
                     const auto least = closed ? signal_margin : next == no_edge ? end_margin : joint_margin;
                     // Held it stands where it is: it makes room for nobody.
                     const auto [room, after] = t.held ? std::pair<std::int64_t, TrainId>{0, TrainId::none} : room_behind(t);
                     l.stop = std::max<std::int64_t>(0, dist - std::max<std::int64_t>(least, dist - begun - t.length_mm - tail_clear - room));
                     l.behind = behind;
-                    if (in.edges[t.edges.front()].section == in.edges[e].section) l.room_for = after;
+                    if (here) l.room_for = after;
                     return l;
                 }
             }
@@ -707,13 +759,16 @@ struct Simulator::Impl {
                 return l;
             }
             if (l.slow == nowhere && minus_way(next)) l.slow = dist;
-            if (in.edges[next].section != in.edges[e].section) {
+            if (!one_place(e, next, dir)) {
+                here = false;
                 entered = dist;
                 begun = dist;
                 entry = node;
+                came = past;
             }
             dist += length(next);
             e = next;
+            dir = past;
         }
         return l;
     }
@@ -747,10 +802,11 @@ struct Simulator::Impl {
             const std::int64_t hi = i == 0 ? t.head_mm : len;
             const std::int64_t lo = std::max<std::int64_t>(0, hi - left);
             left -= hi - lo;
-            const std::int64_t from = t.dir > 0 ? lo : len - hi, to = t.dir > 0 ? hi : len - lo;
-            const auto limit = profile->limit_over(e, from, to, t.dir, t.kind);
+            const int dir = way_on(t, i);
+            const std::int64_t from = dir > 0 ? lo : len - hi, to = dir > 0 ? hi : len - lo;
+            const auto limit = profile->limit_over(e, from, to, dir, t.kind);
             if (limit > 0 && (u.limit_mm_s == 0 || limit < u.limit_mm_s)) u.limit_mm_s = limit;
-            rise += profile->rise_over(e, from, to) * (t.dir > 0 ? 1 : -1);
+            rise += profile->rise_over(e, from, to) * (dir > 0 ? 1 : -1);
         }
         u.grade_ppm = static_cast<std::int32_t>(rise / t.length_mm);
         return u;
@@ -763,20 +819,21 @@ struct Simulator::Impl {
         const std::int64_t margin = v / tps + 300;
         const std::int64_t reach = timetables::braking_distance(v, 0, brake) + margin;
         std::uint32_t e = t.edges.front();
+        int dir = t.dir;
         std::int64_t base = 0; // from the head to where the walk stands on e
-        std::int64_t from = t.dir > 0 ? t.head_mm : length(e) - t.head_mm;
+        std::int64_t from = dir > 0 ? t.head_mm : length(e) - t.head_mm;
         for (int steps = 0; steps < 64 && base <= reach; ++steps) {
             const std::int64_t len = length(e);
-            profile->limits_ahead(e, from, static_cast<std::int32_t>(len), t.dir, t.kind, [&](std::int64_t away, std::int32_t limit) {
+            profile->limits_ahead(e, from, static_cast<std::int32_t>(len), dir, t.kind, [&](std::int64_t away, std::int32_t limit) {
                 const std::int64_t dist = base + away;
                 if (dist <= 0 || dist > reach || limit <= 0 || limit >= v) return;
                 cap = std::min(cap, timetables::speed_for(dist - margin, limit, brake));
             });
-            const auto next = next_edge(in.far_node(e, t.dir), t.dir);
+            base += dir > 0 ? len - from : from;
+            const auto next = next_edge(e, dir);
             if (next == no_edge) break;
-            base += t.dir > 0 ? len - from : from;
             e = next;
-            from = t.dir > 0 ? 0 : length(e);
+            from = dir > 0 ? 0 : length(e);
         }
         return cap;
     }
@@ -806,7 +863,7 @@ struct Simulator::Impl {
         const bool was_moving = t.speed_mm_s > 0;
         const auto* stop = pending(t);
         // A stop on the timetable: it stands on the receiving track for its time, then the stop is done.
-        if (stop && !was_moving && stop_track(t, *stop, t.edges.front())) {
+        if (stop && !was_moving && stop_track(t, *stop, t.edges.front(), t.dir)) {
             if (!t.dwelling) {
                 t.dwelling = true;
                 t.dwell_until = now + stop->dwell_ticks;
@@ -871,6 +928,7 @@ struct Simulator::Impl {
         t.speed_mm_s = static_cast<std::int32_t>(v);
 
         const auto before = at_mm(t);
+        const auto ran = t.dir;
         bool left = false;
         const std::int64_t asked = step;
         std::int64_t lost = 0; // of the step, at the end of the track
@@ -883,7 +941,8 @@ struct Simulator::Impl {
             }
             step -= rest;
             const auto node = in.far_node(e, t.dir);
-            const auto next = next_edge(node, t.dir);
+            int past = t.dir;
+            const auto next = next_edge(e, past);
             if (next == no_edge) {
                 t.head_mm = length(e);
                 lost = step;
@@ -901,6 +960,7 @@ struct Simulator::Impl {
             }
             t.edges.insert(t.edges.begin(), next);
             t.head_mm = 0;
+            t.dir = static_cast<std::int8_t>(past);
             // A block signal passed on a stretch (inside a station the thread has the station's own events).
             if (in.edges[next].section != in.edges[e].section && in.at(in.edges[next].section).kind == SectionKind::block &&
                 in.at(in.edges[e].section).kind == SectionKind::block)
@@ -913,8 +973,8 @@ struct Simulator::Impl {
             return;
         }
         const auto after = at_mm(t);
-        // A station's axis passed without a stop there.
-        for (std::size_t i = 0; i < in.stations.size(); ++i) {
+        // A station's axis passed without a stop there (its way along the line is told by one direction).
+        for (std::size_t i = 0; i < in.stations.size() && t.dir == ran; ++i) {
             const auto axis = in.stations[i].at_mm;
             const bool crossed = t.dir > 0 ? (before < axis && axis <= after) : (after <= axis && axis < before);
             const auto station = static_cast<StationId>(i);
@@ -1071,9 +1131,9 @@ struct Simulator::Impl {
             t.edges.resize(i + 1);
             head = static_cast<std::int32_t>(std::clamp<std::int64_t>(behind, 0, length(t.edges.back())));
         }
+        t.dir = static_cast<std::int8_t>(-way_on(t, t.edges.size() - 1));
         std::reverse(t.edges.begin(), t.edges.end());
         t.head_mm = head;
-        t.dir = static_cast<std::int8_t>(-t.dir);
         t.speed_mm_s = 0;
         t.restricted = false;
         if (t.loco) t.ahead = t.cars - t.ahead; // the cars that were behind the locomotive are before it now
@@ -1126,11 +1186,13 @@ struct Simulator::Impl {
             cut.edges = t.edges;
             cut.head_mm = t.head_mm;
             const auto [i, mm] = point(t, cut_mm);
+            t.dir = static_cast<std::int8_t>(way_on(t, i));
             t.edges.erase(t.edges.begin(), t.edges.begin() + static_cast<std::ptrdiff_t>(i));
             t.head_mm = mm;
             t.length_mm -= cut_mm;
         } else {
             const auto [i, mm] = point(t, static_cast<std::int64_t>(t.length_mm) - cut_mm);
+            cut.dir = static_cast<std::int8_t>(way_on(t, i));
             cut.edges.assign(t.edges.begin() + static_cast<std::ptrdiff_t>(i), t.edges.end());
             cut.head_mm = mm;
             t.length_mm -= cut_mm;
@@ -1144,14 +1206,27 @@ struct Simulator::Impl {
         return cut;
     }
 
+    // Do the cars before the train's head lie its way?
+    [[nodiscard]] bool lies_along(const Train& t, const Train& cut) const {
+        auto e = t.edges.front();
+        int dir = t.dir;
+        for (int steps = 0; steps < 64 && e != no_edge; ++steps) {
+            for (std::size_t i = 0; i < cut.edges.size(); ++i)
+                if (cut.edges[i] == e) return way_on(cut, i) == dir;
+            e = next_edge(e, dir);
+        }
+        return cut.dir == t.dir;
+    }
+
     // The train has run up to cars standing before its head: one train from now on, the cars first.
     void join(Train& t, Train cut) {
-        if (cut.dir != t.dir) reverse(cut);
+        if (!lies_along(t, cut)) reverse(cut);
         const auto mine = consist(t);
         std::vector<std::uint32_t> edges = cut.edges;
         for (const auto e : t.edges)
             if (edges.back() != e) edges.push_back(e);
         t.edges = std::move(edges);
+        t.dir = cut.dir;
         t.head_mm = cut.head_mm;
         t.length_mm += cut.length_mm;
         t.cars = mine.cars + cut.cars;
@@ -1570,12 +1645,12 @@ struct Simulator::Impl {
                 if (r.start != sig || r.kind != RouteKind::train || r.cls != RouteClass::departure || r.stretch == StretchId::none) continue;
                 if (!shared(r.stretch, r.stretch_track)) continue;
                 const auto& t = st.stretches[ix(r.stretch)][r.stretch_track];
-                if (t.dir == r.dir) {
+                if (t.dir == r.end_dir()) {
                     if (try_route(actor, r, false)) return;
                     continue;
                 }
                 const auto key = std::pair{static_cast<std::uint16_t>(r.stretch), r.stretch_track};
-                if (!may_ask(r.stretch, r.stretch_track, r.dir)) return;
+                if (!may_ask(r.stretch, r.stretch_track, r.end_dir())) return;
                 ask_after[key] = now + ask_again;
                 bot(actor, ChangeDirection{r.stretch, r.stretch_track});
                 return;
@@ -1616,7 +1691,7 @@ struct Simulator::Impl {
                 // The way on for a train before the signal that has no more to stand here.
                 const auto* t = train_of(g.behind, g.dir);
                 if (!t || t->dwelling || t->held) continue;
-                if (const auto* stop = pending(*t); stop && stop->station == id && stop_track(*t, *stop, t->edges.front())) continue;
+                if (const auto* stop = pending(*t); stop && stop->station == id && stop_track(*t, *stop, t->edges.front(), t->dir)) continue;
                 onward(sig, false);
             }
         }
@@ -1673,7 +1748,7 @@ struct Simulator::Impl {
                     if (!t || t->dir != g.dir || t->kind == shunting_kind) continue;
                     for (const auto rid : in.stations[i].routes) {
                         const auto& r = in.at(rid);
-                        if (r.start == sig && sendable(r)) now_waiting.insert({static_cast<std::uint16_t>(r.stretch), r.stretch_track, r.dir});
+                        if (r.start == sig && sendable(r)) now_waiting.insert({static_cast<std::uint16_t>(r.stretch), r.stretch_track, static_cast<std::int8_t>(r.end_dir())});
                     }
                 }
             }
@@ -1723,12 +1798,13 @@ struct Simulator::Impl {
             // Never a departure onto a track a train comes in by (one run against its direction), nor
             // onto one the other way's train has waited for longer (rules 14).
             if (r.cls == RouteClass::departure && r.stretch != StretchId::none &&
-                (runs_on(r.stretch, r.stretch_track, -r.dir) || waits_longer(r.stretch, r.stretch_track, r.dir)))
+                (runs_on(r.stretch, r.stretch_track, -r.end_dir()) || waits_longer(r.stretch, r.stretch_track, r.end_dir())))
                 return false;
             SetRoute request;
             request.start = r.start;
             request.kind = r.kind;
-            request.end.section = r.cls == RouteClass::departure ? r.beyond : r.destination;
+            if (r.to_signal()) request.end.signal = r.next_signal;
+            else request.end.section = r.cls == RouteClass::departure ? r.beyond : r.destination;
             request.queue_if_waiting = false;
             request.auto_working = auto_working;
             const auto preview = world.preview(request);
@@ -1757,7 +1833,7 @@ struct Simulator::Impl {
                 const auto& r = in.at(inst.route);
                 if (inst.phase == Phase::waiting) continue;
                 if (r.beyond_entry && r.end_signal == sig) return false;
-                departure = departure || (r.cls == RouteClass::departure && r.stretch == stretch && r.stretch_track == k && r.dir == g.dir);
+                departure = departure || (r.cls == RouteClass::departure && r.stretch == stretch && r.stretch_track == k && r.end_dir() == g.dir);
             }
             return departure || runs_on(stretch, k, g.dir);
         };
@@ -1908,6 +1984,15 @@ struct Simulator::Impl {
             e.dir = t.loco ? t.dir : std::int8_t{0}; // cars with no locomotive run no way
             e.standing = t.speed_mm_s == 0;
             e.edges = t.edges;
+            // How far each of them is under it: `along` the way it runs, from the head back.
+            std::int64_t left = t.length_mm;
+            for (std::size_t i = 0; i < e.edges.size(); ++i) {
+                const std::int64_t length = in.edges[e.edges[i]].length_mm, head = i == 0 ? t.head_mm : length;
+                const auto high = std::clamp<std::int64_t>(head, 0, length), low = std::clamp<std::int64_t>(head - left, 0, high);
+                e.covers.push_back(way_on(t, i) > 0 ? std::array{static_cast<std::int32_t>(low), static_cast<std::int32_t>(high)}
+                                             : std::array{static_cast<std::int32_t>(length - high), static_cast<std::int32_t>(length - low)});
+                left -= head;
+            }
             field.extents.push_back(std::move(e));
         }
         for (const auto sec : false_occ) {

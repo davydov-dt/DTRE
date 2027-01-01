@@ -4,6 +4,7 @@
 #include "editor_pick.hpp"
 #include "editor_brush_decal.hpp"
 #include "editor_overlay_decal.hpp"
+#include "editor_map_lines.hpp"
 #include "editor_thumbnails.hpp"
 #include "consist_pictures.hpp"
 #include "consist_studio.hpp"
@@ -757,8 +758,18 @@ public:
     }
     [[nodiscard]] bool depth_export() const noexcept { return depth_export_; }
 
+    // The images are to be made anew before the next frame: the window is back from being minimised (the full
+    // screen's old images never became ready again on Vulkan) or has changed its mode. `settle`: a frame is
+    // left out first, for the window to take its messages.
+    void renew(const char* why, const bool settle = false) {
+        if (offscreen_) return;
+        renew_ = why;
+        settle_ = settle;
+    }
+    [[nodiscard]] bool settling() noexcept { return std::exchange(settle_, false); }
+
     // Returns the frame texture, or nullptr when the surface has nothing to draw into.
-    [[nodiscard]] WGPUTexture acquire() const {
+    [[nodiscard]] WGPUTexture acquire() {
         if (offscreen_) {
             wgpuTextureAddRef(offscreen_);
             return offscreen_;
@@ -770,11 +781,37 @@ public:
         wgpuInstanceProcessEvents(instance_);
         // Lost, the surface's calls abort in wgpu-native: nothing drawn.
         if (renderer::device_lost()) return nullptr;
+        if (const char* why = std::exchange(renew_, nullptr)) {
+            std::cout << trf("the window: its images are made anew (%s)", why) << std::endl;
+            wgpuSurfaceConfigure(surface_, &config_);
+            renewed_ = glfwGetTime();
+        }
         WGPUSurfaceTexture frame{};
         wgpuSurfaceGetCurrentTexture(surface_, &frame);
         const bool usable = frame.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
             || frame.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
-        return usable ? frame.texture : nullptr;
+        if (usable) {
+            late_ = 0;
+            return frame.texture;
+        }
+        if (frame.texture) wgpuTextureRelease(frame.texture);
+        // Not ready within a second, twice over: these images may never be. Once is enough just after they
+        // were made: the window was still on its way to its new mode then.
+        if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout && ++late_ >= (glfwGetTime() - renewed_ < 5.0 ? 1 : 2)) {
+            late_ = 0;
+            renew_ = tr("they were late");
+        }
+        if (frame.status == WGPUSurfaceGetCurrentTextureStatus_DeviceLost) renderer::note_device_lost("the window's frame was refused");
+        // Outdated or lost: the window minimised and given back at the same size, which resize() does not
+        // configure, or the full screen taken from it. An error: the last configure was refused. Configured
+        // again, drawn the next frame; refused again and again, at most four times a second.
+        const bool stale = frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || frame.status == WGPUSurfaceGetCurrentTextureStatus_Lost
+            || frame.status == WGPUSurfaceGetCurrentTextureStatus_Error;
+        if (const double now = glfwGetTime(); stale && !renderer::device_lost() && now - configured_again_ >= 0.25) {
+            configured_again_ = now;
+            wgpuSurfaceConfigure(surface_, &config_);
+        }
+        return nullptr;
     }
 
     void present() const {
@@ -873,6 +910,11 @@ private:
     WGPUSurface surface_ = nullptr;
     WGPUSurfaceConfiguration config_{};
     bool configured_ = false;
+    double configured_again_ = -1.0; // when acquire() last did it
+    const char* renew_ = nullptr;    // renew()'s reason
+    double renewed_ = -100.0;        // when it was done
+    bool settle_ = false;
+    int late_ = 0;                   // frames in a row whose image was not ready in time
     WGPUPresentMode uncapped_mode_ = WGPUPresentMode_Fifo;
     WGPUTexture depth_ = nullptr;
     WGPUTextureView depth_view_ = nullptr;
@@ -3637,6 +3679,33 @@ void on_window_close(GLFWwindow* window) {
     glfwSetWindowShouldClose(window, GLFW_TRUE);
 }
 
+// OPENRTS_TEST_POINTER=<file> (automated runs, the window off the screen): the
+// pointer's events through the window's own callbacks, a line of the file a
+// frame: "move <x> <y>" (the window's pixels), "down <button>", "up <button>",
+// "wait". Read when the file is there, then deleted: the next may be written.
+void test_pointer(GLFWwindow* window) {
+    static const char* const path = std::getenv("OPENRTS_TEST_POINTER");
+    if (!path) return;
+    static std::vector<std::string> lines;
+    static std::size_t next = 0;
+    if (next == lines.size()) {
+        lines.clear();
+        next = 0;
+        std::error_code ec;
+        const auto file = core::utf8_path(path);
+        if (std::ifstream in(file); in)
+            for (std::string line; std::getline(in, line);) lines.push_back(line);
+        if (lines.empty()) return;
+        std::filesystem::remove(file, ec);
+    }
+    std::istringstream line(lines[next++]);
+    std::string what;
+    double x = 0.0, y = 0.0;
+    line >> what >> x >> y;
+    if (what == "move") on_cursor_moved(window, x, y);
+    else if (what == "down" || what == "up") on_mouse_button(window, static_cast<int>(x), what == "down" ? GLFW_PRESS : GLFW_RELEASE, 0);
+}
+
 void install_input_callbacks(GLFWwindow* window, CameraInput& input) {
     glfwSetWindowUserPointer(window, &input);
     glfwSetMouseButtonCallback(window, on_mouse_button);
@@ -5614,6 +5683,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     // The map overlays over the Edit picture (3.4), by the same depth.
     std::unique_ptr<OverlayDecal> overlay_decal;
     std::optional<OverlayDecalOrigin> overlay_origin; // this frame's: drawn
+    std::unique_ptr<EditorMapLines> map_lines;        // its layers of marks' lines
+    std::optional<formats::RoutePosition> lines_origin; // this frame's: drawn
     WGPUTextureView brush_depth = nullptr;
     bool brush_depth_multisampled = false;
     std::uint32_t brush_depth_width = 0, brush_depth_height = 0;
@@ -5664,6 +5735,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         consist_pictures = std::make_unique<ConsistPictures>(device);
         brush_decal = std::make_unique<BrushDecal>(device);
         overlay_decal = std::make_unique<OverlayDecal>(device);
+        map_lines = std::make_unique<EditorMapLines>(device);
         // The world stands till Play.
         panel.paused = false;
         editor->set_bridge({
@@ -5822,6 +5894,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     };
     while (!closing()) {
         hang_watch.frame_step("the frame: input and the scene's update");
+        // OPENRTS_TEST_DEVICE_LOST=<s> (automated runs): the device taken away at that second, the card itself untouched.
+        if (static const char* test = std::getenv("OPENRTS_TEST_DEVICE_LOST"); test && glfwGetTime() >= std::atof(test)) {
+            static bool done = false;
+            if (!std::exchange(done, true)) wgpuDeviceDestroy(device);
+        }
         // Deliver a device-lost callback before any surface call of this span
         // (wgpu-native panics inside the call once the device is gone).
         wgpuDevicePoll(device, false, nullptr);
@@ -5831,7 +5908,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // the game ends here with its own code, the menu says why, instead
         // of wgpu-native aborting at the surface's next call.
         if (renderer::device_lost()) {
-            std::cerr << trf("openRTS: the graphics device was lost (%s); the game ends. DirectX 12 may hold where Vulkan lost it.",
+            std::cerr << trf("openRTS: the graphics device was lost (%s); the game ends. Another graphics API may hold it.",
                              renderer::device_lost_reason().c_str())
                       << std::endl;
             lost = true;
@@ -5942,6 +6019,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         input.skip_motion = false;
         const double now = glfwGetTime();
         pad_frame(window.get(), game_pad, input, now);
+        test_pointer(window.get());
         if (effects_later && now - frame_log_start >= effects_later->first) {
             apply_effects(effects_later->second);
             std::fprintf(stderr, "[test] effects %s at %.2f s\n", effects_later->second.c_str(), now - frame_log_start);
@@ -5980,6 +6058,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 remember("window_mode", window_mode_key(panel.window_mode));
             }
             input.window_mode_key_down = switch_keys;
+            if (window_mode.applied() != panel.window_mode) surface.renew(tr("the window's mode"), true);
             window_mode.apply(window.get(), panel.window_mode);
         }
         // The place and size in a window only (not the monitor's when full).
@@ -6639,7 +6718,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             surface.set_vsync(panel.vsync);
             int ui_width = 0, ui_height = 0;
             glfwGetFramebufferSize(window.get(), &ui_width, &ui_height);
-            if (ui_width <= 0 || ui_height <= 0) continue;
+            if (ui_width <= 0 || ui_height <= 0) {
+                surface.renew(tr("the window is back"), true);
+                continue;
+            }
             surface.resize(static_cast<std::uint32_t>(ui_width), static_cast<std::uint32_t>(ui_height));
             const auto ui_texture = surface.acquire();
             stage_clock.mark(FrameStage::wait, stages);
@@ -6979,6 +7061,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                         .z = static_cast<float>(origin.z)};
                 }
             }
+            lines_origin.reset();
+            if (map_lines) {
+                map_lines->set(editor->map_lines());
+                if (!map_lines->empty() && editor->tab() == editor::Tab::edit) lines_origin = scene.origin();
+            }
             if (const auto mark = editor->brush_mark(); mark.shown && scene.origin()) {
                 const auto origin = *scene.origin();
                 brush_shape = BrushDecalShape{.centre = editor_scene_point(origin, mark.centre),
@@ -7279,7 +7366,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         int width = 0;
         int height = 0;
         glfwGetFramebufferSize(window.get(), &width, &height);
-        if (width <= 0 || height <= 0) continue;
+        if (width <= 0 || height <= 0) {
+            surface.renew(tr("the window is back"), true);
+            continue;
+        }
+        if (surface.settling()) continue;
         surface.resize(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
 
         const bool capture_now = capture && glfwGetTime() - capture_start >= options.capture_at;
@@ -7728,7 +7819,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         stage_clock.mark(FrameStage::effects, stages);
         bool brush_wants_depth = false;
 #ifdef OPENRTS_HAS_IMGUI
-        brush_wants_depth = editor_frame && (brush_shape.has_value() || overlay_origin.has_value());
+        brush_wants_depth = editor_frame && (brush_shape.has_value() || overlay_origin.has_value() || lines_origin.has_value());
 #endif
         pass =
             begin_main_pass(encoder,
@@ -7768,7 +7859,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         stage_clock.mark(FrameStage::end, stages);
 #ifdef OPENRTS_HAS_IMGUI
         // The terrain brush's mark reads this depth after the tone curve.
-        brush_depth = editor_frame && (brush_shape || overlay_origin) && !vr_frame ? depth_view : nullptr;
+        brush_depth = editor_frame && (brush_shape || overlay_origin || lines_origin) && !vr_frame ? depth_view : nullptr;
         brush_depth_multisampled = renderer::render_sample_count() > 1;
         brush_depth_width = static_cast<std::uint32_t>(width);
         brush_depth_height = static_cast<std::uint32_t>(height);
@@ -8141,6 +8232,9 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             if (editor_frame && overlay_decal && overlay_origin && brush_depth)
                 overlay_decal->draw(encoder, game_target.colour_view, surface.format(), game_target.width, game_target.height, brush_depth,
                                     brush_depth_multisampled, brush_depth_width, brush_depth_height, brush_view_projection, *overlay_origin);
+            if (editor_frame && map_lines && lines_origin && brush_depth)
+                map_lines->draw(encoder, game_target.colour_view, surface.format(), game_target.width, game_target.height, brush_depth,
+                                brush_depth_multisampled, brush_depth_width, brush_depth_height, brush_view_projection, *lines_origin, editor->ui_scale());
             if (editor_frame && brush_decal && brush_shape && brush_depth)
                 brush_decal->draw(encoder, game_target.colour_view, surface.format(), game_target.width, game_target.height, brush_depth,
                                   brush_depth_multisampled, brush_depth_width, brush_depth_height, brush_view_projection, *brush_shape);
@@ -8176,6 +8270,9 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             if (editor_frame && overlay_decal && overlay_origin && brush_depth)
                 overlay_decal->draw(encoder, game_target.colour_view, surface.format(), game_target.width, game_target.height, brush_depth,
                                     brush_depth_multisampled, brush_depth_width, brush_depth_height, brush_view_projection, *overlay_origin);
+            if (editor_frame && map_lines && lines_origin && brush_depth)
+                map_lines->draw(encoder, game_target.colour_view, surface.format(), game_target.width, game_target.height, brush_depth,
+                                brush_depth_multisampled, brush_depth_width, brush_depth_height, brush_view_projection, *lines_origin, editor->ui_scale());
             if (editor_frame && brush_decal && brush_shape && brush_depth)
                 brush_decal->draw(encoder, game_target.colour_view, surface.format(), game_target.width, game_target.height, brush_depth,
                                   brush_depth_multisampled, brush_depth_width, brush_depth_height, brush_view_projection, *brush_shape);
@@ -8723,7 +8820,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                           << std::endl;
         }
     }
-    if (lost) return exit_code::device_lost;
+    if (lost) {
+        // The device itself is left as it is, nothing more asked of a broken one (the server's window does the same).
+        (void)new renderer::WgpuDeviceContextResult(std::move(context));
+        return exit_code::device_lost;
+    }
 #ifdef OPENRTS_HAS_IMGUI
     if (panel.exit_code) return *panel.exit_code;
 #endif

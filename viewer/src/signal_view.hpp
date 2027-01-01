@@ -47,6 +47,8 @@ public:
         std::vector<assets::RoutePickup> pickups;
     };
     [[nodiscard]] std::optional<RoutePickups> take_pickups();
+    // The route's database, once read; null before that and for a route without one.
+    [[nodiscard]] std::shared_ptr<const formats::RouteDatabase> database() const;
 
     void attach(WGPUDevice device, WGPUTextureFormat target_format);
     void detach();

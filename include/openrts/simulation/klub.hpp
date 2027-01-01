@@ -30,10 +30,12 @@ struct KlubSignal {
     bool shunting = false;
 };
 
+// A switch on the ЭК's way (KlubScreenInputs::way_items); none of RTS's types.
+inline constexpr std::uint8_t klub_switch_item = 100;
 // A track item as RTSGetTrackItems gives it (the screen's lines, САУТ's
 // announcements).
 struct KlubTrackItem {
-    std::uint8_t type{};        // 2 speed post, 3 platform, 4 siding, 5 level crossing
+    std::uint8_t type{};        // 2 speed post, 3 platform, 4 siding, 5 level crossing, klub_switch_item
     float distance{};           // m from the front ahead (under the train: < 0), from the rear behind
     std::uint16_t pos{};        // 1 ahead, 2 behind, 4 under the train
     std::u16string name;        // a platform's station, a siding's name
@@ -209,6 +211,9 @@ struct KlubInputs {
         // signals beyond it are the ALSN array's past the signal of that
         // unit (KlubState::stop_beyond).
         std::int32_t unit = -1;
+        // The target stands with its back to the train, the track's sign
+        // entered wrong (klub_sign_back(), EkTarget::back).
+        bool back = false;
     } ek;
 };
 
@@ -253,14 +258,17 @@ struct KlubState {
     // at its real aspect): on Ж in the ЭК mode it is taken as closed,
     // whatever it shows, and the permitted speed is under the stop curve
     // to it as well (KlubWhy::curve_stop_beyond), unless К282 is in force.
+    // Past the yellow with its Ж still held (code_passed): the signal now
+    // ahead itself.
     float stop_beyond = -1.0f;
     // openRTS's states of the testers' 2026-12-21 rules (klub_real_rules()):
     // К282 (taken on Ж): the driver knows the signal beyond the yellow one
     // is open, no stop curve to it. Over once the code is not Ж or the
     // target signal is passed (its distance comes back up; the last seen
-    // kept here).
+    // kept here) and the next one's code taken (k282_passed till then).
     bool k282 = false;
     float k282_target = -1.0f;
+    bool k282_passed = false;
     // Б came after Ж, no other code since: the signal ahead has a stop
     // curve, open or not (KlubWhy::curve_white_after_yellow; without the ЭК
     // 60 at most and 20 towards the end of KLUB_BLUCH, as at КЖ:
@@ -311,6 +319,22 @@ struct KlubState {
     // and АЛС-ЕН count, КОН.
     std::uint32_t accepted_aspect = 7, accepted_count{}; // + 72, + 248
     float delay_timer{};                  // + 68 (ALSN_DELAY at the start)
+    // openRTS's (klub_real_rules(); testers 2026-12-28: a yellow signal
+    // ahead gave its 60 before the Ж came): the signal's speed is its
+    // code's and comes with it, after ALSN_DELAY. The speed (m/s, < 0
+    // none) and the Б's mark of the code taken; whether another one is on
+    // its way (`code_held`: the aspect and the speed those of the one
+    // taken); how far the signal actually ahead was at the last step (-1
+    // none), and whether it was passed with the code on its way
+    // (`code_passed`: the signal now ahead not known yet).
+    float accepted_speed = -1.0f;
+    bool accepted_forced = false;
+    bool code_held = false;
+    bool code_passed = false;
+    float code_distance = -1.0f;
+    // САУТ knows the signals by its track devices: the limit, the target
+    // and its metres by the signal ahead itself, while `code_held`.
+    float ahead_limit{}, ahead_speed{}, ahead_distance{}; // km/h, km/h, m
     std::uint32_t previous_aspect{};      // + 64
     std::uint32_t epk_aspect = 7;         // + 48
     std::uint32_t count_seen{};           // + 228
@@ -363,7 +387,16 @@ struct KlubState {
     // How long the track's sign (ПР / НП) has not been the one of the
     // train's direction (s): put right at klub_sign_delay. openRTS's own.
     float sign_wrong{};
+    // The sign is the driver's as entered: from the entry till the map has
+    // found it right. One that turned wrong under way (the line's numbering
+    // changed) is none of theirs (klub_sign_back()). openRTS's own.
+    bool sign_entered = false;
     std::uint32_t drawn_flags = klub_flag::train_mode; // `flags` where the redraw shows the request (before its overspeed check)
+    // openRTS's (klub_real_rules(); testers 2026-12-28): the request (and
+    // its whistle) is the overspeed's alone: over by itself once the speed
+    // is not above the permitted one, no РБ. Any other cause coming in
+    // makes it a request for the РБ.
+    bool overspeed_request = false;
     bool started = false;
     // The map gives nothing for the entered track ("без ЭК" with a number
     // entered: none of the map's, 99, off its way; KlubInputs::ek).
@@ -470,6 +503,10 @@ inline bool& klub_kzh_until_passed() {
 // 2026-12-21 (testers): on Ж in the ЭК mode the signal beyond the yellow one
 // taken as closed (KlubState::stop_beyond, К282 lifts it); Б after Ж braked
 // to the signal ahead (К280 or ОТПР lifts it); КЖ without the ЭК, stood: 0.
+// Since 2026-12-28 (testers): the signal's speed with its code
+// (KlubState::accepted_speed); the overspeed's whistle over by itself
+// (KlubState::overspeed_request); the ЭК's target the signal the other way
+// while the track's sign is wrong as entered (klub_sign_back()).
 // False:
 // Brakes.dll's (the shadow against its golden runs). Read each step.
 inline bool& klub_real_rules() {
@@ -507,6 +544,19 @@ inline constexpr float klub_frequency_loss_time = 6.0f;
 // even tracks ПР, odd ones НП; an odd train's the other way) is put right
 // after this long (the real КЛУБ-У's 5-7 s; testers 2026-12-09).
 inline constexpr float klub_sign_delay = 6.0f;
+// Its sign wrong now (`parity`: the direction the map knows, KlubInputs::
+// ElectronicMap; none: the sign as entered).
+[[nodiscard]] inline bool klub_sign_wrong(const KlubState& s, const int parity, const bool powered) noexcept {
+    const std::uint32_t number = s.track & 0x7Fu;
+    const bool entering = (s.flags & (klub_flag::track_entry | klub_flag::right_entry)) != 0;
+    return powered && number != 0 && parity != 0 && !entering && ((s.track & 0x80u) != 0) != ((number % 2 == 0) == (parity > 0));
+}
+// Entered wrong by the driver and not put right yet: meanwhile the ЭК's
+// target is the entered track's signal for the trains the other way
+// (testers 2026-12-28; ElectronicMap::other_way).
+[[nodiscard]] inline bool klub_sign_back(const KlubState& s, const int parity, const bool powered) noexcept {
+    return s.sign_entered && klub_sign_wrong(s, parity, powered);
+}
 
 struct KlubOutput {
     bool vent = false;            // the ЭПК or КОН vents the pipe (TrainPipeRate -1.2, EPTValue -1)

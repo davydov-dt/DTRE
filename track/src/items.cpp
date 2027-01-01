@@ -41,12 +41,21 @@ void describe(reflect::Type<SignalHead>& type) {
     type.field("route_path", &SignalHead::route_path, {.label = "Its way's path on that track"});
 }
 
+void describe(reflect::Type<SignalUnit>& type) {
+    type.name("SignalUnit");
+    type.field("name", &SignalUnit::name, {.label = "Name (its letter)"});
+    type.field("flags", &SignalUnit::flags, {.label = "UnitFlags (1 entry, 2 open, 4 automatic block)"});
+    type.field("default_aspect", &SignalUnit::default_aspect, {.label = "DefaultAspect"});
+}
+
 void describe(reflect::Type<TrackSignal>& type) {
     type.name("TrackSignal");
     type.field("sub_objects", &TrackSignal::sub_objects, {.label = "Sub-objects shown"});
     type.field("heads", &TrackSignal::heads, {.label = "Heads"});
     type.field("static_flags", &TrackSignal::static_flags, {.label = "StaticFlags"});
     type.field("collide_flags", &TrackSignal::collide_flags, {.label = "CollideFlags"});
+    type.field("unit", &TrackSignal::unit, {.label = "In the route database (.rtsdb)"});
+    type.field("unit_back", &TrackSignal::unit_back, {.label = "In the route database: its heads the other way"});
 }
 
 void describe(reflect::Type<TrackItemsOwned>& type) {

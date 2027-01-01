@@ -2,18 +2,52 @@ openRTS cargo (the openrts-cargo pack) / грузы openRTS (пак openrts-carg
 
 openRTS's own bulk cargos (TRAINS/TRAINSET/DEFAULT/openRTSCargo.dat,
 docs/cargo.md) and their textures: ash, clay, gypsum, shale, glass shards,
-wood chips, salt, ore-bearing rock, coke, slag, cast iron, sinter, oilcake. Собственные
+wood chips, salt, ore-bearing rock, coke, slag, cast iron, sinter, oilcake, iron ore
+pellets, rubble stone, sugar beet, beet pulp, limestone, cement clinker. Собственные
 насыпные грузы openRTS и их текстуры: зола, глина, гипс, сланец, стеклобой,
-щепа, соль, рудная порода, кокс, шлак, чугун, агломерат, жмых.
+щепа, соль, рудная порода, кокс, шлак, чугун, агломерат, жмых, железорудные
+окатыши, бутовый камень, сахарная свёкла, свекловичный жом, известняк, цементный
+клинкер.
 
-Textures / текстуры (GLOBAL/TEXTURES/oRTSCargo_*1.ace): razvalik, shipped
-with openRTS by the author's leave (с разрешения автора).
+Textures (GLOBAL/TEXTURES/oRTSCargo_*1.ace): NOT made by openRTS. They come from
+the gondola cars' folder of an RTS installation (tsrFr_Gondola, "Cargo pack
+No. 1"). The pack's readme names Riddik007 and Indrikis, the authors of the cars
+it was made for; it does not say who made the textures and gives no terms of use.
+They are not under openRTS's licence (GPL). Found and prepared for openRTS by
+razvalik.
+
+If you hold the rights to any of them, please contact the openRTS developer in
+Discord (https://discord.openrts.dev): we will name you as you wish or remove the
+texture.
+
+Текстуры (GLOBAL/TEXTURES/oRTSCargo_*1.ace) сделаны НЕ авторами openRTS. Они взяты
+из папки полувагонов установки RTS (tsrFr_Gondola, «Пак грузов № 1»). В readme пака
+названы Riddik007 и Indrikis, авторы вагонов, для которых он сделан; кто сделал сами
+текстуры и на каких условиях, там не сказано. Лицензия openRTS (GPL) на них не
+распространяется. Нашёл и подготовил для openRTS razvalik.
+
+Если вы правообладатель какой-либо из них, свяжитесь, пожалуйста, с разработчиком
+openRTS в Discord (https://discord.openrts.dev): укажем вас так, как вы скажете, или
+уберём текстуру.
+
+Files of the pack / файлы пака: coke 02, rubble stone 04, iron ore pellets 08, clay 10,
+wood chips 22, sugar beet 24, beet pulp 25, cement clinker 28, gypsum and limestone
+38, salt 40, slag 45. Ash, cast iron, glass shards, oilcake, ore-bearing rock, shale
+and sinter: from the same folder by the word of the one who prepared them, the files
+not identified. Зола, чугун, стеклобой, жмых, рудная порода, сланец и агломерат: из
+той же папки со слов подготовившего, какие именно файлы, не установлено.
 
 512 x 512. Wood chips, salt, ore-bearing rock, coke, ash, gypsum, glass shards and
 oilcake compressed to BC7 (openrts-ace to-ace --format bc7, openRTS only;
-salt shrunk from 2048 x 2048); the rest are the author's DXT1. Щепа, соль,
+salt shrunk from 2048 x 2048); the rest are DXT1 as received. Щепа, соль,
 рудная порода, кокс, зола, гипс, стеклобой и жмых сжаты в BC7 (только openRTS;
-соль уменьшена с 2048 x 2048), остальные — DXT1 автора.
+соль уменьшена с 2048 x 2048), остальные — DXT1, какими получены.
+
+Iron ore pellets, rubble stone, sugar beet, beet pulp, limestone and cement clinker
+are changed: shrunk to 512 x 512, their light evened out, their edges joined so that
+they repeat without a seam, BC7. Окатыши, бутовый камень, сахарная свёкла, жом,
+известняк и клинкер изменены: уменьшены до 512 x 512, свет выровнен, края сведены,
+чтобы повтор был без шва, BC7.
 
 A mod or the installation's GLOBAL/TEXTURES with the same name replaces
 them: openRTS's own packs are below everything (docs/vfs.md).

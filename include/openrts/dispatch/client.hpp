@@ -9,6 +9,7 @@
 // only signalling::Session: the simulator in the same process today, the
 // server over protocol v2 from stage 4a.
 
+#include <openrts/diagram/layout.hpp>
 #include <openrts/signalling/train_papers.hpp>
 #include <openrts/signalling/schedule.hpp>
 #include <openrts/signalling/session.hpp>
@@ -85,6 +86,7 @@ struct Client {
     std::vector<signalling::GraphMark> marks;      // the graph's marks that stand
     std::vector<TrainFacts> facts;                 // by the workplace, once a frame (tell)
     std::map<signalling::TrainId, std::int64_t> train_places; // by the workplace: where each is along the line; none: not known
+    diagram::CrossingStates crossings;             // by the workplace: the level crossings closing and closed
     std::vector<TimetableTrain> timetable;         // by the workplace: the session's timetable; empty: the line has none here
     std::vector<TimetableAlarm> timetable_alarms;
     signalling::VoiceState voice;

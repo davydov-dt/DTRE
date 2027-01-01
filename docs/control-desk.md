@@ -27,6 +27,9 @@ That is all. What can be changed after:
   valve) takes the axis's value between its positions; the division then
   says where on the axis each position is. "Smoothly, between the positions
   too" turns it into steps.
+- **"The handle in the cab is drawn by the axis"**: the handle on the screen
+  moves together with the real one, between the positions too:
+  [The handle as it is drawn](#the-handle-as-it-is-drawn).
 - **A button** puts the control in a position while it is down, is a switch
   (on while down), turns the control over, or moves it a position up or down
   (an encoder).
@@ -91,6 +94,33 @@ control (another player's train) the desk has none either.
 A border has a margin to both sides (up to 1.5 % of the travel), so a
 trembling potentiometer does not switch the control to and fro.
 
+## The handle as it is drawn
+
+Where a handle is drawn and which position it is in are two things. With
+"The handle in the cab is drawn by the axis" the handle stands where the
+axis is: every frame, by the value that came last, without smoothing,
+between the valve's II and III too. The locomotive's DLL, the brakes and the
+network get the fixed positions only, by the same steps as without it.
+
+- **The places are the division's.** Where a position is on the axis, the
+  handle is drawn exactly in it; between two it goes evenly from the one to
+  the other. Mark the positions out first: "The desk's handle is now in:".
+- **When it holds.** The handle is drawn by the axis while the cab's control
+  is in the position the axis has it in, or on its way there. Otherwise it is
+  drawn where the cab has it: the cab does not let it, the mouse holds it or
+  has moved it, the cab moved it itself, the control waits on the move, the
+  desk is unplugged, or the control was sent and has not moved for half a
+  second.
+- **Several assignments on one control**: the axis that works it now.
+  Buttons have no place of their own and change nothing in the picture.
+- It is set for each axis, apart from "Smoothly, between the positions too":
+  that one says where the control really stands.
+- It is only this game's picture: other players and saves have the position.
+
+Off till it is switched on, and in files made before it. An axis is divided
+evenly at first, and the detents of a real handle seldom are: drawn by such
+an axis, the handle would stand beside its positions.
+
 ## The devices
 
 On Windows the devices are read over HID directly, not through GLFW as the
@@ -123,7 +153,7 @@ written by the window:
   enabled: true,
   devices: [ { id: "2341:8037", name: "Desk", serial: "", path: "..." } ],
   assignments: [
-    { role: "train_brake", device: "2341:8037", axis: "X", from: 0.02, to: 0.97 },
+    { role: "train_brake", device: "2341:8037", axis: "X", from: 0.02, to: 0.97, follow_axis: true },
     { role: "throttle", device: "2341:8037", button: "5", does: "at", position: "1" },
     { control: "S_LIGHT", label: "Cab light", device: "2341:8037", button: "9", does: "on_off" },
   ],
@@ -131,8 +161,10 @@ written by the window:
 ```
 
 - `role` or `control` with `label`: what is worked; `cab`: only there.
-- `axis` with `from`, `to`, `inverted`, `smooth`, `divisions`; or `button`
-  with `does`: `at` (with `position`), `on_off`, `flip`, `up`, `down`.
+- `axis` with `from`, `to`, `inverted`, `smooth`, `follow_axis`,
+  `divisions`; or `button` with `does`: `at` (with `position`), `on_off`,
+  `flip`, `up`, `down`.
+- `follow_axis: true`: the handle is drawn by the axis; not there: it is not.
 - A file that cannot be read is kept as `control_desks.json5.bad`.
 
 ## Code and tests
@@ -145,5 +177,6 @@ window, no Windows), `desk_window` the window, `desks` joins them.
 the same device is given by a file:
 
 - `OPENRTS_TEST_DESK=<file>`: a device and what happens to it, by seconds
-  (the format is in `desk_devices.hpp`); what the cab does goes to the log.
+  (the format is in `desk_devices.hpp`); what the cab does goes to the log,
+  `drawn` where the axis draws the handle.
 - `OPENRTS_TEST_DESK_WINDOW=<role or control>`: the window open on it.

@@ -25,4 +25,7 @@ namespace openrts::viewer {
 // cancelled.
 [[nodiscard]] std::optional<std::filesystem::path> open_folder_dialog(const std::filesystem::path& folder, std::wstring_view title);
 
+// One of the dialogs above is open: the frames wait for the player, they do not hang. From any thread.
+[[nodiscard]] bool system_dialog_open() noexcept;
+
 } // namespace openrts::viewer

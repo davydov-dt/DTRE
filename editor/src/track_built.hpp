@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <openrts/project/build.hpp>
+#include <openrts/project/signal_units.hpp>
 #include <openrts/project/train_paths.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/track/build.hpp>
@@ -44,6 +45,11 @@ public:
     // A step that changed train paths alone took the track scene from
     // revision `from` to `to`: the track built before it stays good.
     void train_paths_changed(std::uint64_t from, std::uint64_t to);
+    // What the build takes besides the scene (null without a project); what
+    // the project's own .rtsdb says of its signals (null: none; read when
+    // first asked, again when the file changed). Neither builds the track.
+    const project::TrackInputs* inputs(const TrackFrame& frame);
+    std::shared_ptr<const project::RouteSignalUnits> signal_units(const TrackFrame& frame);
     [[nodiscard]] const std::string& error() const noexcept { return error_; }
     [[nodiscard]] double took_ms() const noexcept { return took_ms_; }
     // Grows with every build (the windows' caches).
@@ -55,7 +61,11 @@ public:
 private:
     std::string project_;
     std::optional<project::TrackInputs> inputs_;
-    std::filesystem::file_time_type ids_stamp_{};
+    std::filesystem::file_time_type ids_stamp_{}, units_stamp_{};
+    std::shared_ptr<const project::RouteSignalUnits> units_;
+    bool units_read_ = false;
+    bool stale_ = false; // the inputs read again since the track was built
+    bool read_inputs(const TrackFrame& frame);
     std::uint64_t revision_ = 0;
     std::optional<track::BuiltTrack> built_;
     std::shared_ptr<simulation::TrackNetwork> network_;

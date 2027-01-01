@@ -123,7 +123,8 @@ void CrossingView::update(const float elapsed, const std::vector<renderer::Strea
             const auto* object = world_object(key);
             if (!object) continue;
             found = crossings_.emplace(key, Crossing{.object = *object}).first;
-            if (crossings_sim_) crossings_sim_->add(*object);
+            found->second.object.uid = ++last_number_;
+            if (crossings_sim_) crossings_sim_->add(found->second.object);
         }
         found->second.seen = true;
         found->second.position = glm::vec3{instance.transform[3]};

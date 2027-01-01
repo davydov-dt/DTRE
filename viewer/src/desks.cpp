@@ -89,6 +89,11 @@ void Desks::leave(CabHands& hands) {
     api_.leave(hands);
 }
 
+std::optional<float> Desks::drawn(const CabHands& hands, const std::size_t control) const {
+    const auto by_axis = controls_.drawn(hands, control);
+    return by_axis ? by_axis : api_.drawn(hands, control);
+}
+
 void Desks::answer(CabHands* hands, const CabPanel& panel, const double dt) {
     if (!port_.running()) {
         if (api_.clients() == 0) return;

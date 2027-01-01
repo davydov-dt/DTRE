@@ -24,7 +24,7 @@ constexpr float standing_speed = 0.05f;
     return load.object.empty();
 }
 
-constexpr std::uint32_t poured = formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas;
+constexpr std::uint32_t poured = formats::cargo_poured;
 
 // Two ids of the cargo files, any case.
 [[nodiscard]] bool same_id(const std::string_view a, const std::string_view b) {
@@ -196,6 +196,19 @@ float CarCargo::bulk_volume(int area) const {
     return sum;
 }
 
+namespace {
+[[nodiscard]] bool of_kinds(const CarLoad& load, const std::span<const std::uint16_t> kinds) noexcept {
+    return kinds.empty() || (load.own() && load.cargo == 0) || std::find(kinds.begin(), kinds.end(), load.cargo) != kinds.end();
+}
+} // namespace
+
+float CarCargo::bulk_volume_of(const std::span<const std::uint16_t> kinds) const {
+    float sum = 0.0f;
+    for (const auto& load : loads_)
+        if ((!load.own() || bulk(load)) && of_kinds(load, kinds)) sum += load.volume;
+    return sum;
+}
+
 float CarCargo::load_mass() const {
     float sum = 0.0f;
     for (const auto& load : loads_) sum += load.mass;
@@ -245,7 +258,7 @@ std::optional<int> CarCargo::area_at(float z, float margin) const {
     if (description_->areas.empty()) return 0;
     for (std::size_t i = 0; i < description_->areas.size(); ++i) {
         const auto& area = description_->areas[i];
-        if (area.loading && !(area.loading & (formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas))) continue;
+        if (area.loading && !(area.loading & poured)) continue;
         if (z >= area.box.low[2] - margin && z <= area.box.high[2] + margin) return static_cast<int>(i + 1);
     }
     return std::nullopt;
@@ -262,7 +275,7 @@ float CarCargo::space_for(const formats::CargoKind& kind, int area) const {
     return space;
 }
 
-float CarCargo::move_bulk(const formats::CargoKind& kind, float volume, int area) {
+float CarCargo::move_bulk(const formats::CargoKind& kind, float volume, int area, const std::span<const std::uint16_t> only) {
     if (!description_ || volume == 0.0f) return 0.0f;
     if (volume > 0.0f) {
         // rts1.exe 0x5020E0: capped by the car's room and its mass limit.
@@ -278,11 +291,11 @@ float CarCargo::move_bulk(const formats::CargoKind& kind, float volume, int area
         it->mass += volume * kind.density;
         return volume;
     }
-    // Taking: from the bulk loads of the area (any kind), the last first.
+    // Taking: from the bulk loads of the area (of `only`'s kinds), the last first.
     float wanted = -volume;
     float taken = 0.0f;
     for (auto it = loads_.rbegin(); it != loads_.rend() && wanted > 0.0f;) {
-        if (!bulk(*it) || (area >= 1 && it->area != area) || it->volume <= 0.0f) {
+        if (!bulk(*it) || (area >= 1 && it->area != area) || it->volume <= 0.0f || !of_kinds(*it, only)) {
             ++it;
             continue;
         }
@@ -474,7 +487,7 @@ std::optional<CarLoad> CarCargo::take_consist_load(const formats::ConsistFreight
     if (freight.cargo_type.empty()) return refuse("");
     if (!kind) return refuse("no such kind of cargo");
     // Mail, luggage, metal: no pickup pours them, they come as objects.
-    if (!(kind->loading & (formats::cargo_pile | formats::cargo_liquid | formats::cargo_gas))) return refuse("");
+    if (!(kind->loading & poured)) return refuse("");
     if (!description_) return refuse(no_loading);
     if (!(loading() & kind->loading)) return refuse(not_taken); // the pickups' own test (Pickup::step)
     float mass = (std::max)(freight.mass, 0.0f);
@@ -543,6 +556,24 @@ void CarCargo::unload_all(int area) {
 }
 
 Pickup::Pickup(formats::PickupDescription description, const formats::CargoKinds& kinds) : description_(std::move(description)) {
+    // A trestle loads nothing and keeps no stock: a cargo named in its file
+    // is what it takes (a tester, 2026-12-29: one for sand only). RTS reads
+    // none for it, and none of the installation's placed ones names any.
+    if (unloads()) {
+        const auto take = [&](const std::string& id) {
+            if (id.empty()) return;
+            const auto* kind = kinds.find(id);
+            if (!kind || !(kind->loading & formats::cargo_pile)) {
+                if (std::find(takes_unknown_.begin(), takes_unknown_.end(), id) == takes_unknown_.end()) takes_unknown_.push_back(id);
+            } else if (std::find(takes_.begin(), takes_.end(), kind->code) == takes_.end()) {
+                takes_.push_back(kind->code);
+            }
+        };
+        take(description_.cargo);
+        for (const auto& item : description_.table)
+            if (item.object.empty()) take(item.cargo);
+        return;
+    }
     cargo_ = description_.cargo.empty() ? nullptr : kinds.find(description_.cargo);
     if (!cargo_) {
         // MSTS's types name their cargo.
@@ -555,6 +586,7 @@ Pickup::Pickup(formats::PickupDescription description, const formats::CargoKinds
         case 10: cargo_ = kinds.find("sand"); break;
         case 5: cargo_ = kinds.find("water"); break;
         case 7: cargo_ = kinds.find("diesel"); break;
+        case 16: cargo_ = kinds.find("oil"); break; // rts1.exe 0x4E4208
         default: break;
         }
     }
@@ -735,6 +767,7 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
     struct Look {
         Service service = Service::none;
         bool suitable = false; // this pickup works such a car
+        bool other = false;    // a trestle: loaded, but with nothing it takes
         bool moving = false;   // outside SpeedRange (a trestle: over the car's DumpMaxVelocity too)
         float scale = 1.0f;    // its rate over the point's (a liquid rack's hundredth)
         float dump_rate{};     // a trestle: the car's DumpSpeed, m³/s (0: the point's rate)
@@ -758,6 +791,7 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
                 const float limit = d->dump_max_velocity >= 0.0f ? (std::max)(d->dump_max_velocity, standing_speed) : top;
                 look.moving = !in_range(car) || car.speed > limit;
                 look.dump_rate = (std::max)(d->dump_speed, 0.0f);
+                look.other = !takes_.empty() && car.cargo->bulk_volume() > tiny_amount && car.cargo->bulk_volume_of(takes_) <= tiny_amount;
             }
         } else if (supplies) {
             if (draining) continue; // Ctrl+Num3 drains tank cars, not a locomotive's tank
@@ -767,7 +801,9 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
             look.cost = 1.0f;
         } else if (cargo_ && (bulk || liquid)) {
             look.service = draining ? Service::drain : Service::load;
-            look.suitable = car.cargo && car.cargo->loadable() && (car.cargo->loading() & cargo_->loading) != 0;
+            // Any rack drains any tank, whatever it pours itself.
+            const auto takes = draining ? std::uint32_t{formats::cargo_tank} : cargo_->loading;
+            look.suitable = car.cargo && car.cargo->loadable() && (car.cargo->loading() & takes) != 0;
             look.moving = !in_range(car);
             look.scale = liquid ? 0.01f : 1.0f;
             look.cost = look.service == Service::load && cargo_->density > 0.0f ? cargo_->density : 0.0f;
@@ -787,7 +823,7 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
         switch (looks[i].service) {
         case Service::engine: return engine_room(car, type == 7);
         case Service::load: return car.cargo->space_for(*cargo_, area);
-        case Service::dump:
+        case Service::dump: return car.cargo->bulk_volume_of(takes_);
         case Service::drain: return car.cargo->bulk_volume();
         default: return 0.0f;
         }
@@ -824,6 +860,11 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
             continue;
         }
         if (cars[edge.car].taken) continue;
+        // Not emptied, for all it has nothing to give here: no "done" by it.
+        if (look.other) {
+            result.other_cargo = true;
+            continue;
+        }
         const bool roomy = edge.room > tiny_amount;
         if (look.moving) {
             if (roomy) result.too_fast = true;
@@ -972,7 +1013,7 @@ PickupStep Pickup::step(float dt, std::span<PickupCar> cars) {
                 w.pouring = bulk && w.volume > 0.0f;
                 break;
             case Service::dump:
-                w.volume = car.cargo->move_bulk(formats::CargoKind{}, -amounts[k]);
+                w.volume = car.cargo->move_bulk(formats::CargoKind{}, -amounts[k], 0, takes_);
                 w.pouring = w.volume < 0.0f;
                 break;
             case Service::drain: w.volume = car.cargo->move_bulk(*cargo_, -amounts[k]); break;

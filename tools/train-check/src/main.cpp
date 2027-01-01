@@ -41,6 +41,7 @@ int cab_check(const core::Vfs& vfs, const std::vector<std::string>& args);
 int shape_check(const core::Vfs& vfs, const std::vector<std::string>& args);
 int prim_flags_check(const core::Vfs& vfs, const std::vector<std::string>& args);
 int wheel_survey(const core::Vfs& vfs, const std::vector<std::string>& args);
+int tail_disc_survey(const core::Vfs& vfs, const std::vector<std::string>& args);
 int wheel_profile(const core::Vfs& vfs, const std::vector<std::string>& args);
 }
 
@@ -1249,6 +1250,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 2 && std::string(argv[2]) == "--brakes-survey") return brakes_survey(vfs);
     if (argc > 2 && std::string(argv[2]) == "--wheels") return wheel_survey(vfs, std::vector<std::string>(argv + 3, argv + argc));
+    if (argc > 2 && std::string(argv[2]) == "--tail-discs") return tail_disc_survey(vfs, std::vector<std::string>(argv + 3, argv + argc));
     if (argc > 2 && std::string(argv[2]) == "--wheel-profile") return wheel_profile(vfs, std::vector<std::string>(argv + 3, argv + argc));
     if (argc > 2 && std::string(argv[2]) == "--dll") {
         return dll_check(vfs, root, std::vector<std::string>(argv + 3, argv + argc));

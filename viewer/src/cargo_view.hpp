@@ -57,6 +57,8 @@ public:
     // A load's: its object's or its kind's; "cargo not named" for a loaded
     // file's own cargo nobody has named; "" neither known.
     [[nodiscard]] std::string name(const simulation::CarLoad& load) const;
+    // What a trestle takes (Pickup::takes): «песок, щебень»; "" any.
+    [[nodiscard]] std::string taken_names(const simulation::Pickup& pickup) const;
 
 private:
     std::shared_ptr<const core::Vfs> vfs_;
@@ -180,6 +182,7 @@ private:
         bool seen = false;          // among the visible ones at the last scan
         bool too_fast_said = false; // messages said once per approach
         bool unsuitable_said = false;
+        bool other_cargo_said = false;
         simulation::PickupState said_state = simulation::PickupState::off;
         bool window_shown = false;  // its window opened for this activation
         // pickup.sms: its sound, the triggers to fire, the loop it plays.

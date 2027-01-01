@@ -92,21 +92,26 @@ Slice slice(const signalling::RouteTrack& t, const signalling::DerivedStation& s
         sn.tile_x = n.tile_x;
         sn.tile_z = n.tile_z;
         sn.uid = n.uid;
+        sn.trap = n.junction ? n.trap : std::uint8_t{0};
         sn.line_junction = n.junction && std::find(station.line_junctions.begin(), station.line_junctions.end(), rn) != station.line_junctions.end();
         out.nodes.push_back(sn);
         node_of[rn] = static_cast<std::uint32_t>(out.nodes.size() - 1);
         return node_of[rn];
     };
-    const auto cut_node = [&](const std::uint32_t piece, const double at) {
+    const auto past_cut = [&](const signalling::StationCut& c) { return c.access ? signalling::works_title(c.beyond, station.name) : c.beyond; };
+    // `cut_at`: where the station's area ends on the piece; a short stub's cut is drawn past it.
+    const auto cut_node = [&](const std::uint32_t piece, const double at, const double cut_at) {
         Slice::Node sn;
         sn.kind = Slice::Node::Kind::cut;
         const auto p = t.point(piece, at);
         sn.x = p[0];
         sn.z = p[1];
         for (const auto& c : station.cuts)
-            if (c.piece == piece && std::abs(c.at - at) < 1.0) {
+            if (c.piece == piece && (std::abs(c.at - at) < 1.0 || std::abs(c.at - cut_at) < 1.0)) {
                 sn.signal = c.signal; // a RouteTrack signal for now; mapped below
-                sn.beyond = c.beyond;
+                sn.beyond = past_cut(c);
+                sn.access = c.access;
+                if (c.left_out != signalling::no_piece) sn.left_out = t.nodes[c.left_out].tdb;
             }
         out.nodes.push_back(sn);
         return static_cast<std::uint32_t>(out.nodes.size() - 1);
@@ -122,8 +127,8 @@ Slice slice(const signalling::RouteTrack& t, const signalling::DerivedStation& s
             e.to = to;
             e.length = to - from;
             e.line = clip(t, piece, from, to);
-            e.a = from == 0.0 ? route_node(p.a) : cut_node(piece, from);
-            e.b = to == p.length ? route_node(p.b) : cut_node(piece, to);
+            e.a = from == 0.0 ? route_node(p.a) : cut_node(piece, from, from);
+            e.b = to == p.length ? route_node(p.b) : cut_node(piece, to, to);
             out.edges.push_back(std::move(e));
             const auto id = static_cast<std::uint32_t>(out.edges.size() - 1);
             if (from == 0.0) port_edge[{p.a, piece, 0}] = id;
@@ -160,7 +165,7 @@ Slice slice(const signalling::RouteTrack& t, const signalling::DerivedStation& s
                 e.to = end == 0 ? stub : p.length;
                 e.length = stub;
                 e.line = clip(t, piece, e.from, e.to);
-                const auto cut = cut_node(piece, end == 0 ? stub : p.length - stub);
+                const auto cut = cut_node(piece, end == 0 ? stub : p.length - stub, end == 0 ? 0.0 : p.length);
                 e.a = end == 0 ? sn : cut;
                 e.b = end == 0 ? cut : sn;
                 out.edges.push_back(std::move(e));

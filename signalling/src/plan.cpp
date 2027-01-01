@@ -11,6 +11,7 @@
 #include <compare>
 #include <cstdio>
 #include <map>
+#include <set>
 
 namespace openrts::signalling {
 
@@ -402,6 +403,28 @@ StretchId Infrastructure::stretch(std::string_view name) const {
     return find_in<StretchId>(stretch_keys_, name);
 }
 
+void Infrastructure::find_turns() {
+    for (auto& n : nodes) {
+        n.turns = false;
+        if (n.sw != SwitchId::none) continue;
+        const auto* both = n.even[0] == no_edge ? n.odd : n.odd[0] == no_edge ? n.even : nullptr;
+        if (!both || both[0] == no_edge || both[1] == no_edge) continue;
+        // Two branches of a junction with no stem and no switch look the same: one piece of plain track.
+        const auto one = edges[both[0]].section, other = edges[both[1]].section;
+        n.turns = one != other || (one != SectionId::none && sections[ix(one)].kind == SectionKind::switch_area);
+    }
+}
+
+std::vector<std::uint32_t> Infrastructure::turns_along(const std::vector<std::uint32_t>& path, int dir) const {
+    std::vector<std::uint32_t> found;
+    for (std::size_t i = 0; i < path.size(); ++i)
+        if (nodes[far_node(path[i], dir)].turns) {
+            found.push_back(static_cast<std::uint32_t>(i));
+            dir = -dir;
+        }
+    return found;
+}
+
 SignalId Infrastructure::signal_at(std::uint32_t node, int dir) const {
     const auto it = signals_at_.find(static_cast<std::uint64_t>(node) * 2 + (dir > 0 ? 1 : 0));
     return it == signals_at_.end() ? SignalId::none : it->second;
@@ -454,13 +477,125 @@ const Route* Infrastructure::find_route(SignalId start, SignalId end_signal, Sec
         const auto& r = routes[ix(id)];
         if (r.kind != kind || !r.ends_at(end_signal, end_section)) continue;
         // Several paths between the two: the main one, with the fewest switches on the minus.
-        const int minus = static_cast<int>(std::count_if(r.switches.begin(), r.switches.end(), [](const SwitchSetting& w) { return w.minus && !w.flank; }));
+        const int minus = static_cast<int>(diverging_of(r));
         if (!found || minus < found_minus) {
             found = &r;
             found_minus = minus;
         }
     }
     return found;
+}
+
+std::uint32_t Infrastructure::diverging_of(const Route& route) const {
+    return static_cast<std::uint32_t>(
+        std::count_if(route.switches.begin(), route.switches.end(), [&](const SwitchSetting& w) { return !w.flank && diverges(w.sw, w.minus); }));
+}
+
+void Infrastructure::find_blocks() {
+    for (auto& s : signals) {
+        s.through = false;
+        s.block.clear();
+        s.block_next = SignalId::none;
+        if (s.kind != SignalKind::block) continue;
+        if (s.ahead != SectionId::none) s.block.push_back(s.ahead);
+        s.block_next = s.next;
+    }
+    for (auto& r : routes) {
+        r.block.clear();
+        if (r.cls == RouteClass::departure && r.beyond != SectionId::none) r.block.push_back(r.beyond);
+        r.block_signal = r.next_signal;
+    }
+    if (through.empty()) return;
+    std::set<std::pair<StretchId, std::uint8_t>> longer; // the stretches' tracks with such a signal
+    for (const auto id : through) {
+        auto& s = signals[ix(id)];
+        s.through = true;
+        s.block.clear();
+        s.block_next = SignalId::none;
+        if (s.stretch != StretchId::none) longer.insert({s.stretch, s.stretch_track});
+    }
+    // The block from a node: along the stretch's track, over the switches that stand on it.
+    const auto walk = [&](std::uint32_t node, const int dir, const StretchId stretch, const std::uint8_t track, std::vector<SectionId>& block, SignalId& next) {
+        const auto on_track = [&](const std::uint32_t edge) {
+            const auto& sec = sections[ix(edges[edge].section)];
+            return sec.kind == SectionKind::block && sec.stretch == stretch && sec.stretch_track == track;
+        };
+        // The way out of a node that stays on the track: of two, the one that comes back to it.
+        const auto plus_of = [&](const std::uint32_t at) {
+            const auto* ways = out(at, dir);
+            const auto sw = nodes[at].sw;
+            if (ways[1] == no_edge || sw == SwitchId::none) return ways[0];
+            const auto& w = switches[ix(sw)];
+            return (w.trap ? w.plus : w.minus) == ways[0] ? ways[1] : ways[0];
+        };
+        const auto onward = [&](const std::uint32_t at) {
+            const auto* ways = out(at, dir);
+            if (ways[0] == no_edge || ways[1] == no_edge) return ways[0];
+            for (const auto way : {ways[0], ways[1]}) {
+                auto edge = way;
+                for (int step = 0; step < 16 && edge != no_edge; ++step) {
+                    if (on_track(edge)) return way;
+                    edge = plus_of(far_node(edge, dir));
+                }
+            }
+            return plus_of(at);
+        };
+        std::vector<SectionId> found;
+        std::size_t blocks = 0; // `found` up to its last section of the stretch: a station's throat is no block's
+        for (std::size_t step = 0; step < edges.size(); ++step) {
+            const auto edge = onward(node);
+            if (edge == no_edge || sections[ix(edges[edge].section)].kind == SectionKind::track) break;
+            if (found.empty() || found.back() != edges[edge].section) found.push_back(edges[edge].section);
+            if (sections[ix(found.back())].kind == SectionKind::block) blocks = found.size();
+            node = far_node(edge, dir);
+            const auto at = signal_at(node, dir);
+            if (at == SignalId::none || signals[ix(at)].kind == SignalKind::shunt || signals[ix(at)].through) continue;
+            if (blocks == found.size()) next = at;
+            break;
+        }
+        if (blocks == 0) return;
+        found.resize(blocks);
+        block = std::move(found);
+    };
+    for (auto& s : signals)
+        if (s.kind == SignalKind::block && !s.through && longer.contains({s.stretch, s.stretch_track})) walk(s.node, s.dir, s.stretch, s.stretch_track, s.block, s.block_next);
+    for (auto& r : routes) {
+        if (r.cls != RouteClass::departure || r.path.empty() || !longer.contains({r.stretch, r.stretch_track})) continue;
+        r.block_signal = SignalId::none;
+        walk(far_node(r.path.back(), r.end_dir()), r.end_dir(), r.stretch, r.stretch_track, r.block, r.block_signal);
+    }
+}
+
+void Infrastructure::set_road_crossings(std::vector<RoadCrossing> crossings_given) {
+    road_crossings = std::move(crossings_given);
+    find_roads();
+}
+
+std::span<const RoadPass> Infrastructure::roads_of(const RouteId id) const {
+    return ix(id) < roads_of_.size() ? std::span<const RoadPass>(roads_of_[ix(id)]) : std::span<const RoadPass>();
+}
+
+// The level crossings each route runs over: by its locked edges, and by its destination's where it locks that too.
+void Infrastructure::find_roads() {
+    roads_of_.clear();
+    if (road_crossings.empty()) return;
+    std::map<std::uint32_t, std::vector<RoadId>> at_edge;
+    for (std::size_t c = 0; c < road_crossings.size(); ++c)
+        for (const auto& p : road_crossings[c].places) at_edge[p.edge].push_back(static_cast<RoadId>(c));
+    roads_of_.assign(routes.size(), {});
+    for (std::size_t i = 0; i < routes.size(); ++i) {
+        const auto& r = routes[i];
+        auto& passes = roads_of_[i];
+        for (const auto* list : {&r.path, &r.tail})
+            for (const auto e : *list) {
+                const auto it = at_edge.find(e);
+                if (it == at_edge.end()) continue;
+                const auto sec = std::find(r.sections.begin(), r.sections.end(), edges[e].section);
+                const auto k = static_cast<std::uint32_t>(sec - r.sections.begin());
+                for (const auto road : it->second)
+                    if (std::none_of(passes.begin(), passes.end(), [&](const RoadPass& x) { return x.road == road; })) passes.push_back({road, k});
+            }
+    }
 }
 
 void Infrastructure::finish() {
@@ -535,17 +670,21 @@ void Infrastructure::finish() {
             auto& r = routes[ix(id)];
             if (r.kind == RouteKind::train && r.destination == d.part) r.three_yellows = true;
         }
+    find_turns();
+    for (auto& r : routes) r.turns = turns_along(r.path, r.dir);
+    find_blocks();
     // A shunting route onto a track or behind a signal: that last section's edges past the route's own
     // (Route::tail), to where the section ends.
     for (auto& r : routes) {
         r.tail.clear();
         if (!r.locks_destination() || r.path.empty() || ix(r.destination) >= sections.size()) continue;
-        auto node = far_node(r.path.back(), r.dir);
-        for (int step = 0; step < 256 && node < nodes.size(); ++step) {
-            const auto* next = out(node, r.dir);
+        int dir = r.dir_at(r.path.size() - 1);
+        auto came = r.path.back();
+        for (int step = 0; step < 256; ++step) {
+            const auto next = ways(far_node(came, dir), dir, came);
             if (next[0] == no_edge || next[1] != no_edge || edges[next[0]].section != r.destination) break; // the buffer, a switch, another section
             r.tail.push_back(next[0]);
-            node = far_node(next[0], r.dir);
+            came = next[0];
         }
     }
     // The diamond crossings: in the hash, and each route's passes over them (its path and its tail).
@@ -577,6 +716,7 @@ void Infrastructure::finish() {
                 }
         }
     }
+    find_roads(); // not in the hash
     const auto digest = h.digest();
     char text[40];
     std::snprintf(text, sizeof text, "%016llx%016llx", static_cast<unsigned long long>(digest[1]), static_cast<unsigned long long>(digest[0]));

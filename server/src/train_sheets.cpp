@@ -3,6 +3,7 @@
 #include <openrts/server/train_sheets.hpp>
 
 #include <openrts/core/core.hpp>
+#include <openrts/etsng/etsng.hpp>
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
@@ -188,6 +189,7 @@ std::string TrainSheets::write(const sg::PapersAsk& ask, const std::vector<Car>&
         } else if (std::any_of(cars.begin(), cars.end(), [&](const Car& c) { return c.id == id; })) {
             auto& w = written_[id];
             w.texts[static_cast<std::size_t>(ask.field)] = ask.text;
+            if (ask.field == sg::CarField::cargo) w.code = ask.text.empty() ? std::string() : ask.code;
             w.seen_s = at_s;
             done = true;
         }
@@ -210,14 +212,19 @@ sg::TrainPapers TrainSheets::cars(const std::uint64_t train, const std::vector<C
         row.traction = d && d->engine;
         double loaded = 0.0;
         bool own_told = false; // what is left of the loaded file's own cargo is among the loads
+        bool coded = false;
         for (const auto& load : car.loads) {
             loaded += load.mass_kg;
             own_told = own_told || load.own;
             if (load.mass_kg <= 0.0) continue;
             row.dangerous = row.dangerous || dangerous_cargo(load.cargo);
             if (load.name.empty() || row.cargo.find(load.name) != std::string::npos) continue;
+            const auto code = etsng::code_of_kind(load.cargo);
+            coded = coded || !code.empty();
+            row.code += (row.cargo.empty() ? "" : ", ") + (code.empty() ? std::string("\xE2\x80\x94") : std::string(code));
             row.cargo += (row.cargo.empty() ? "" : ", ") + load.name;
         }
+        if (!coded) row.code.clear();
         if (d && d->mass > 0.0f) {
             // Its tare: its file's mass; the empty one's of the pair where the file is the loaded one,
             // which carries the difference. A freight car of no pair and with no load told may be
@@ -243,7 +250,10 @@ sg::TrainPapers TrainSheets::cars(const std::uint64_t train, const std::vector<C
                 row.tracks.clear();
                 row.action = 0;
             }
-            if (const auto& w = text(sg::CarField::cargo); !w.empty()) row.cargo = w;
+            if (const auto& w = text(sg::CarField::cargo); !w.empty()) {
+                row.cargo = w;
+                row.code = it->second.code;
+            }
             row.consignee = text(sg::CarField::consignee);
             row.oversize = text(sg::CarField::oversize);
             row.danger = text(sg::CarField::dangerous);
@@ -275,6 +285,22 @@ sg::TrainPapers TrainSheets::locos(const std::uint64_t train, const std::vector<
         out.locos.push_back(std::move(row));
     }
     return out;
+}
+
+void name_by_code(sg::PapersAsk& ask) {
+    if (ask.what != sg::PapersAsk::What::write_cars || ask.field != sg::CarField::cargo) {
+        ask.code.clear();
+        return;
+    }
+    const auto& all = etsng::classifier();
+    if (const auto* cargo = ask.code.empty() ? all.typed(ask.text) : all.find(ask.code)) {
+        ask.code = cargo->code;
+        ask.text = sg::car_text(cargo->name);
+    } else if (!etsng::is_code(ask.code)) {
+        ask.code.clear();
+    } else if (ask.text.empty()) {
+        ask.text = ask.code;
+    }
 }
 
 std::uint64_t papers_revision(const sg::TrainPapers& consist) {

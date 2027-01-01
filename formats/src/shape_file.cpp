@@ -1,10 +1,10 @@
 #include <openrts/formats/shape_file.hpp>
 #include <openrts/core/core.hpp>
 
+#include "simis_inflate.hpp"
+
 #include <fstream>
 #include <iterator>
-
-#include <zlib.h>
 
 namespace openrts::formats {
 namespace {
@@ -106,23 +106,11 @@ ShapeInflateResult inflate_narrow_compressed_shape(const std::string_view bytes)
     if (probe.representation != ShapeRepresentation::compressed_binary) {
         return {.error = "Shape is not a narrow compressed binary SIMIS file."};
     }
-    if (!probe.declared_inflated_size || *probe.declared_inflated_size == 0) {
-        return {.error = "Compressed shape has no valid declared inflated size."};
-    }
 
-    std::string output(*probe.declared_inflated_size, '\0');
-    uLongf output_size = static_cast<uLongf>(output.size());
-    const auto status = uncompress(
-        reinterpret_cast<Bytef*>(output.data()),
-        &output_size,
-        reinterpret_cast<const Bytef*>(bytes.data() + 16),
-        static_cast<uLong>(bytes.size() - 16));
-    if (status != Z_OK) {
-        return {.error = "zlib failed to inflate shape body (status " + std::to_string(status) + ")."};
-    }
-    if (output_size != output.size()) {
-        return {.error = "Inflated shape body size does not match the SIMIS envelope."};
-    }
+    std::string error;
+    auto body = inflate_simis(bytes.substr(16), probe.declared_inflated_size.value_or(0), error);
+    if (!body) return {.error = "zlib failed to inflate shape body (" + error + ")."};
+    std::string output = std::move(*body);
     // A packed text shape (openRTS's ZDS converter writes them): its text
     // read as a text shape's, given back as the binary body it makes.
     if (output.starts_with("JINX0s1t")) return transcode_text_shape("SIMISA@@@@@@@@@@" + output);

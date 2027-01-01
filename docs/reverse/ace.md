@@ -11,7 +11,9 @@ byte by byte on `GLOBAL\TEXTURES\7bridge1.ace`, `7bridge2.ace`,
 
 - Plain: `SIMISA@@@@@@@@@@` (16 bytes), then the body.
 - Packed: `SIMISA@F`, a u32 with the body's size, `@@@@`, then a zlib stream
-  (with its header) of the body. Most of RTS's files are packed.
+  (with its header) of the body. Most of RTS's files are packed. RTS does
+  not read the size (`rts1.exe` `0x4505E8`), and some files give a wrong one
+  ("@@@@"); openRTS takes them too (2026-12-29).
 
 Offsets inside the body count from the body's start (the header), in a
 plain file 16 bytes into it.

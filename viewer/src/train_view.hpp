@@ -78,6 +78,7 @@
 #include "cab_hands.hpp"
 #include "cab_view.hpp"
 #include "car_works.hpp"
+#include "hand_switches.hpp"
 #include "pantograph_arcs.hpp"
 #include "train_extra_sounds.hpp"
 #include "engineer.hpp"
@@ -1182,6 +1183,7 @@ public:
     // (SignalView's walk), a network game's as the server tells them.
     void find_car_works(std::shared_ptr<const formats::RouteDatabase> database, std::vector<assets::RoutePickup> pickups);
     [[nodiscard]] CarWorks& car_works() noexcept { return car_works_; }
+    [[nodiscard]] HandSwitches& hand_switches() noexcept { return hand_switches_; }
     [[nodiscard]] const CarWorks& car_works() const noexcept { return car_works_; }
     // The script mods' posed nodes of a car (Visual:Node), added to its
     // outside's before it is drawn: the car by its simulation id.
@@ -1528,6 +1530,9 @@ private:
     // Shapes whose file failed to load (never asked again), and how often a
     // shape that went missing on its way to the library was asked again.
     std::unordered_set<std::string> shapes_failed_;
+    // Whether a car's folder has an engine (assets::engine_folder), by folder.
+    [[nodiscard]] bool engine_folder(const std::string& folder);
+    std::unordered_map<std::string, bool> engine_folders_;
     std::unordered_map<std::string, int> shape_retries_;
     std::shared_ptr<const formats::Activity> pending_activity_;
     std::vector<std::pair<ActivityId, ActivityId>> activity_couplings_; // take_activity_couplings
@@ -1614,6 +1619,7 @@ private:
     void throw_by_hand(std::uint32_t node);
     std::vector<std::pair<std::uint32_t, simulation::TrackPoint>> junction_spots_; // junction node, its world object
     bool junction_spots_built_ = false;
+    HandSwitches hand_switches_;
     std::uint32_t test_hand_switch_ = 0; // stand_at_hand_switch
     std::vector<std::pair<std::uint32_t, std::uint32_t>> junction_throws_; // take_junction_throws
     std::vector<GuestAsk> guest_asks_;
@@ -2030,8 +2036,8 @@ private:
     std::shared_future<std::shared_ptr<const simulation::ElectronicMap>> electronic_map_;
     [[nodiscard]] const simulation::ElectronicMap* electronic_map();
     bool klub_map_ = true;
-    // The КЛУБ's next object line: platforms, crossings and limits in place
-    // of the target signal (Brakes.dll's); off by default, the target only
+    // The КЛУБ's next object line: platforms, crossings, limits and (by the
+    // map) switches in place of the target signal; off by default, the target only
     // (the testers, 2026-11-21: checking the ЭК). Remembered as klub_objects.
     bool klub_objects_ = false;
     void load_brake_choices();
@@ -2078,6 +2084,12 @@ private:
     };
     std::unordered_map<const void*, DisplayStation> display_stations_;
     std::vector<ScreenPlane> screen_planes_;  // their screens, scene coordinates
+    // The САВПЭ's display in a car's cab (USAVP_DISP of its .eng's
+    // AuxLibrary), whichever drives it, openRTS's or the installed one; none:
+    // no САВПЭ there. Kept for the car it was looked for last.
+    [[nodiscard]] std::optional<std::uint32_t> savpe_display(std::uint32_t car_key, const formats::WagonDefinition& definition);
+    std::uint32_t savpe_display_car_ = 0;
+    std::optional<std::uint32_t> savpe_display_;
     std::vector<renderer::MovingCar> drawn_cars_; // this frame's cars as drawn (drawn_cars())
     // The cab shape's placement in the last submitted frame: the mouse ray and
     // the captions use it with that frame's camera, so they keep still on the move.
@@ -2449,6 +2461,12 @@ private:
     bool informer_ = false;             // the driven cab has one
     std::uint64_t informer_train_ = 0;  // the train informer_number_ is of
     simulation::InformerNumber informer_number_;
+    // Its button (simulation::informer_button), of the cab it was looked for
+    // in: its ПУСК (simulation::savpe_keyed), as savpe_go_.
+    void press_informer(std::size_t car);
+    std::size_t informer_button_car_ = SIZE_MAX;
+    int informer_button_ = -1;
+    bool informer_held_ = false; // pressed last frame
     std::optional<simulation::SavpePanel> savpe_panel_;
     simulation::SavpeControls savpe_controls_;
     std::size_t savpe_car_ = SIZE_MAX;
@@ -2463,7 +2481,7 @@ private:
     // The cab's script's codes of that beep: a Usavp.dll kept for an ИТП
     // beeps on some keys itself, not heard twice (simulation::savpe_key_beep_codes).
     std::vector<std::uint32_t> savpe_beep_codes_;
-    bool savpe_go_ = false; // ПУСК taken by the screen this frame: the device's (SavpeVoice::go)
+    bool savpe_go_ = false; // ПУСК taken by the screen this frame, or an informer's button: the device's (SavpeVoice::go)
     mutable dllhost::CarOutput savpe_output_;
     // Stage 4: the timetable it goes by (made in the game, or taken by its
     // number on the keys), its maker's window.
@@ -2472,6 +2490,7 @@ private:
     bool savpe_chosen_ = false; // the train chosen on the САВПЭ's keys or by a timetable made: its welcome (SavpeDevice::chosen)
     std::uint64_t savpe_maker_train_ = 0; // the train the maker opened by itself for (the start menu's choice)
     SavpeMaker savpe_maker_;
+    bool savpe_maker_remembered_ = false; // its settings read
     [[nodiscard]] std::filesystem::path savpe_timetables_file() const;
     void open_savpe_maker();
     void draw_savpe_maker();
@@ -2533,6 +2552,7 @@ private:
     int own_klub_ = 0;
     bool no_brakes_dll_ = false; // Brakes.dll not loaded where all of it is openRTS's (the next train)
     int own_savpe_ = 0;
+    bool savpe_glow_ = true; // its screen's text blue-green with a glow (CabView::set_screen_glow), else as the cab's font
     mutable int passenger_gear_ = 0; // under openRTS's couplers: 0 the files' couplings, 1 Р-2П, 2 Р-5П
     mutable int own_couplers_ = 0;   // 1: openRTS's couplers (draft gears)
     mutable bool couplers_loaded_ = false; // the two above read (make_unit_from, before the first update)          // 1: openRTS's САВПЭ in place of Usavp.dll (the next train)
@@ -2706,6 +2726,11 @@ private:
     std::string message_;
     // The player's own control desk and the cab it works (step_desk).
     void step_desk(float dt, bool live, const std::optional<glm::vec3>& eye);
+    // The handles of car `car`'s cab drawn where the real ones stand
+    // (Desks::drawn). Asked as the cab is drawn: by what the desk and the
+    // programs said last. The picture here only: cab_state(), and with it
+    // the DLLs, the network and the saves, knows nothing of it.
+    [[nodiscard]] std::vector<CabView::DrawnSwitch> desk_drawn(std::size_t car) const;
     // The cab now, made again when it is another (its driving car, its DLLs, its plugin).
     void refresh_hands(bool live, const std::optional<glm::vec3>& eye);
     [[nodiscard]] bool hands_alive() const;

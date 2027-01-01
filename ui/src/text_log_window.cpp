@@ -10,6 +10,10 @@ namespace {
 
 constexpr TextPair texts[] = {
     // The window and the graphics (window_viewer.cpp).
+    {"the window: its images are made anew (%s)", "окно: изображение настроено заново (%s)"},
+    {"they were late", "опаздывало"},
+    {"the window's mode", "сменился режим окна"},
+    {"the window is back", "окно развёрнуто"},
     {"HDR output: the surface offers no RGBA16Float, SDR output", "вывод HDR: окно не принимает формат RGBA16Float, вывод в SDR"},
     {"texture cache: removed %llu files, %llu MB", "кэш текстур: удалено файлов — %llu, освобождено %llu МБ"},
     {"debug view saved: %s", "отладочный вид сохранён: %s"},
@@ -67,8 +71,8 @@ constexpr TextPair texts[] = {
      "(wgpu cannot read depth textures with textureLoad in GLSL); the RTS path only.",
      "OpenGL: новый рендер и копию глубины для ReShade включить нельзя "
      "(wgpu в GLSL не читает текстуры глубины через textureLoad); работает только рендер RTS."},
-    {"openRTS: the graphics device was lost (%s); the game ends. DirectX 12 may hold where Vulkan lost it.",
-     "openRTS: устройство видеокарты потеряно (%s); игра завершается. DirectX 12 может удержать его там, где Vulkan терял."},
+    {"openRTS: the graphics device was lost (%s); the game ends. Another graphics API may hold it.",
+     "openRTS: устройство видеокарты потеряно (%s); игра завершается. Другой графический API может его удержать."},
     {"DLSS: available", "DLSS: доступен"},
     {"Windowed viewer requires GLFW on Windows.", "Для окна игры в Windows нужен GLFW."},
     // Graphics presets, the settings (graphics_presets_ui.cpp, viewer_state.cpp).
@@ -156,6 +160,8 @@ constexpr TextPair texts[] = {
     {"the frame: handing the commands to the video card", "кадр: передача команд видеокарте"},
     {"the frame: showing the image", "кадр: показ картинки"},
     {"closing the game", "закрытие игры"},
+    {"the system's file dialog opened", "открыто системное окно выбора файла"},
+    {"the system's file dialog closed", "системное окно выбора файла закрыто"},
     {"hang watch: \"%s\" ended after %lld s", "сторож: шаг «%s» закончился через %lld с"},
     {"hang watch: no answer for %lld s at: %s (%s, limit %d s); the main thread waits there, most likely "
      "on the video card's driver",

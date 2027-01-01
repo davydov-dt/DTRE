@@ -20,6 +20,14 @@
 // where it is (the driver's valve in VI of a desk just plugged in is no
 // emergency braking) till the handle passes the cab's position, or is moved
 // further the safe way (more braking, less traction); said on the screen.
+//
+// Where the handle is and where it is drawn are two things (a tester,
+// 2026-12-29). With `follow_axis` the handle in the cab is drawn where the
+// axis is this frame, between the positions of a stepped control too, with
+// no smoothing; the cab is told its positions, as without it. The cab not
+// where the axis has it nor on its way there (it refuses, the mouse moved
+// the handle, it waits as above, the desk is gone): drawn where the cab has
+// it (drawn()).
 
 #include <cstdint>
 #include <optional>
@@ -77,6 +85,10 @@ struct DeskBinding {
     float low = 0.0f, high = 1.0f;
     bool inverted = false;
     std::optional<bool> smooth;
+    // The cab's handle drawn where the axis is (drawn()); nothing else
+    // changes. Off when not said: with the places of a real handle's
+    // detents not marked out it would stand beside its positions.
+    bool follow_axis = false;
     std::vector<DeskLayout> layouts;
     // A button.
     enum class Does : std::uint8_t {
@@ -149,6 +161,9 @@ public:
         std::string text; // what is in the way
     };
     [[nodiscard]] Status status(std::size_t control) const;
+    // Where a control of `hands` is drawn, in positions from 0, as of the
+    // last update: the axis's place, see the top. None: where the cab has it.
+    [[nodiscard]] std::optional<float> drawn(const CabHands& hands, std::size_t control) const;
     // The assignments of a control of this cab, by index in bindings().
     [[nodiscard]] std::vector<std::size_t> bindings_of(const CabHands& hands, std::size_t control) const;
 
@@ -157,6 +172,7 @@ private:
         bool here = false;
         int position = 0;
         float exact = 0.0f;
+        std::optional<float> drawn; // by an axis with `follow_axis`: its place now
     };
     struct Source { // one assignment on a control
         std::size_t binding = 0;
@@ -189,6 +205,7 @@ private:
         // On the way.
         int sent = -2, sent_from = -2;
         double sent_at = -1.0, next_at = 0.0;
+        float wished = 0.0f;  // a smooth one's `exact` when its wish last changed
         int turned_away = 0; // the cab sent it elsewhere than asked, since the wish
         double refused_since = -1.0;
         bool refused_said = false;
@@ -196,6 +213,8 @@ private:
         std::uint32_t touched = 0; // the mouse's and the keys' moves when it arrived
         double off_since = -1.0;
         Status status;
+        CabWay way;                 // for the picture alone
+        std::optional<float> drawn; // drawn()
     };
 
     void rebuild(const CabHands& hands);

@@ -54,6 +54,7 @@ std::span<const TextPair> desk_texts() {
         {"The positions on the handle", "Положения на ручке"},
         {"The other way round", "Наоборот"},
         {"Smoothly, between the positions too", "Плавно, и между положениями"},
+        {"The handle in the cab is drawn by the axis", "Ручка в кабине рисуется по оси"},
         {"The travel again", "Снять ход заново"},
         {"also works: %s", "назначено и на: %s"},
         {"pressed: \"%s\"", "нажата: «%s»"},

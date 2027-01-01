@@ -2820,20 +2820,22 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
     // The screen's track items (RTSGetTrackItems: under the train, then ahead
     // and behind outward) and the target signal's name.
     std::vector<simulation::KlubTrackItem> items;
+    const auto add_item = [&world](std::vector<simulation::KlubTrackItem>& list, const std::uint32_t index, const float distance,
+                                   const std::uint16_t pos) {
+        if (!world.tdb || index >= world.tdb->items.size()) return;
+        const auto spec = item_spec(world.tdb->items[index], world.route_speed_limit, world.limits_without_tolerance);
+        if (spec.type < 2 || spec.type > 5) return;
+        simulation::KlubTrackItem item;
+        item.type = static_cast<std::uint8_t>(spec.type);
+        item.distance = distance;
+        item.pos = pos;
+        item.name = spec.type == 3 ? spec.station : spec.name;
+        item.flags = spec.flags;
+        item.value = spec.value;
+        list.push_back(std::move(item));
+    };
     if (world.tdb) {
-        for (const auto& e : world.track_items) {
-            if (e.item >= world.tdb->items.size()) continue;
-            const auto spec = item_spec(world.tdb->items[e.item], world.route_speed_limit, world.limits_without_tolerance);
-            if (spec.type < 2 || spec.type > 5) continue;
-            simulation::KlubTrackItem item;
-            item.type = static_cast<std::uint8_t>(spec.type);
-            item.distance = e.distance;
-            item.pos = e.pos;
-            item.name = spec.type == 3 ? spec.station : spec.name;
-            item.flags = spec.flags;
-            item.value = spec.value;
-            items.push_back(std::move(item));
-        }
+        for (const auto& e : world.track_items) add_item(items, e.item, e.distance, e.pos);
         std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
             const int ra = (a.pos & 4) ? 0 : 1, rb = (b.pos & 4) ? 0 : 1;
             return ra != rb ? ra < rb : a.distance < b.distance;
@@ -3012,6 +3014,10 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         in.alsn_frequency = world.alsn_frequency;
         // openRTS's map in the leading cab: the entered track's target.
         std::u16string target_name = signal_name;
+        // The entered track's way's objects (KlubScreenInputs::way_items),
+        // both ways' bits: the way runs from the driven end.
+        std::vector<simulation::KlubTrackItem> way_items;
+        bool way_known = false;
         // К1s entered since the last step (KlubState::branch_entries): the map's to take or refuse.
         const std::uint32_t branch_commands = car.state.branch_entries - car.ek_branch_entries;
         car.ek_branch_entries = car.state.branch_entries;
@@ -3026,7 +3032,17 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                 car.ek_entries = car.state.track_entries;
             }
             car.ek.branch_requests += branch_commands;
-            const auto target = world.electronic_map(car.state.track & 0x7Fu, car.ek);
+            auto target = world.electronic_map(car.state.track & 0x7Fu, car.ek);
+            // Its sign entered wrong, till step_klub() puts it right: the
+            // entered track's signal the other way (testers 2026-12-28).
+            if (simulation::klub_real_rules() && world.electronic_map_other_way && simulation::klub_sign_back(car.state, car.ek.parity, in.powered))
+                target = world.electronic_map_other_way(car.state.track & 0x7Fu, car.ek, std::move(target));
+            way_known = target.objects_known;
+            for (const auto& o : target.objects) {
+                const auto metres = static_cast<float>(o.distance);
+                if (o.item < 0) way_items.push_back({.type = simulation::klub_switch_item, .distance = metres, .pos = 3});
+                else add_item(way_items, static_cast<std::uint32_t>(o.item), metres, 3);
+            }
             // К1's answer (testers 2026-12-23; the real КЛУБ-У's screen not
             // known to show it: the log alone).
             switch (target.branch) {
@@ -3080,7 +3096,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                     if (v == speed && std::abs(d - static_cast<double>(distance)) < 0.5) in.next_limit_switch = true;
             }
             in.ek = {.given = true, .matched = target.matched, .has_target = target.has_target, .distance = static_cast<float>(target.distance),
-                     .parity = car.ek.parity, .unit = target.unit};
+                     .parity = car.ek.parity, .unit = target.unit, .back = target.back};
             if (target.matched && target.has_target && world.route_database && target.unit >= 0
                 && static_cast<std::size_t>(target.unit) < world.route_database->signal_units.size())
                 target_name = u16(world.route_database->signal_units[static_cast<std::size_t>(target.unit)].name);
@@ -3195,6 +3211,9 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         si.items = items;
         si.station_names = station_names_;
         si.objects_line = world.klub_objects;
+        si.map = in.ek.given;
+        si.way_known = way_known;
+        si.way_items = way_items;
         for (std::size_t c = 0; c < p.cabs.size(); ++c) {
             si.working_cab = static_cast<int>(c) == working;
             si.direction = p.flip == static_cast<std::int32_t>(c) ? -1 : 1; // PB_FLIP: the cab (from 0) the other way

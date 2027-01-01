@@ -61,6 +61,7 @@ constexpr TextPair texts[] = {
     {"net: the server refused the cut of our train %u: %s", "сеть: сервер не разрешил расцепку нашего поезда %u: %s"},
     {"net: the server refused the coupling of our train %u: %s", "сеть: сервер не разрешил сцепку нашего поезда %u: %s"},
     {"net: our radio call reached %u", "сеть: наш вызов по радио дошёл до %u"},
+    {"net: the server's interlocking closes and opens %zu level crossings", "сеть: переездов, которыми управляет централизация сервера: %zu"},
     {"net: radio call from %s", "сеть: вызов по радио от %s"},
     {"radio call: no call tone in the installation, openRTS's own", "вызов по радио: сигнала вызова в установке нет, свой сигнал openRTS"},
     {"radio call: the call tone %s", "вызов по радио: сигнал вызова %s"},

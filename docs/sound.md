@@ -546,8 +546,17 @@ for variables no owner sends: only its wheels were heard.
     decay) landed in its last half second, so the horn cut off at the
     release (testers: RTS plays it out). Where the part after the loop is
     no longer than the part before it (the ЭР9П: 0.36 s after, 0.49 s
-    before), every place stays RTS's; let go in its attack (a tap), it
-    still plays as much of the end as was played.
+    before), every place stays RTS's.
+  - **Let go in its attack** (a tap; 2026-12-28), it goes on from the last
+    place of the part after the loop where it is as loud as at that moment
+    (within 3 dB, over 20 ms), never later than RTS's place. The ЭП2Д's
+    `x_tifon.wav` (attack 0.28 s, loop to 0.65 s, then 0.63 s of the horn
+    and its decay), tapped for 0.2 s, went by RTS's rule to the file's last
+    0.2 s, 23 dB quieter, and was cut off; in the cab the end is a file of
+    its own and was heard (testers: "cut off, from outside only", not so in
+    RTS). A short horn stays short (the ЭР9П: RTS's places). A part after
+    the loop longer than 4 s (a fan or a compressor running down): always
+    RTS's place.
   - **After a jump** the rest plays once, with a `Fade` too (RTS case 6).
     Until 2026-12-20 a jump with a `Fade` kept looping while it faded.
 - **`Fade`:** a started loop fades in, a released loop fades out and stops.

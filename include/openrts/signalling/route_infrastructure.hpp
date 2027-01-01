@@ -14,23 +14,32 @@
 // The odd direction. Every piece gets a way along the line: at a switch the
 // stem runs one way and both branches the other; the way of the trains that
 // «Н» signals serve is the odd one (+1). A wye's or a loop's leg that cannot
-// keep this is cut by a joint no route passes (a «twist»): a train still
-// occupies it, a route does not lead through it.
+// keep this (a «twist») has a joint beside its switch where the direction
+// turns: a route, a train and the interlocking go on over it, their way
+// called the other one from there (Node::turns).
 //
 // The joints. A signal with a name is an insulated joint (signals within
 // 3 m share one); so is a station's border. Where no signal stands, a joint
 // is assumed at the fouling point: 50 m from a switch on a track that has a
-// label, the middle between two switches.
+// label, the middle between two switches. A long piece with no label (between
+// two switches, a switch and a signal, a switch and a buffer) has its joints
+// where the track's shape puts them: on a switch's branch 3.5 m past the
+// place where the two branches' axes are 4.1 m apart, never nearer than 50 m;
+// 50 m from a switch's points. Between them is a section with no switch, when
+// it is 50 m long or more; a shorter piece is its switches' as before.
 //
 // The sections, named as the station diagrams' builder names them
 // (diagram/builder.hpp), so that the author's file renames both alike:
 // - «nСП»: a switch with its three ways up to the nearest joints;
+// - «К<tdb>», of the throat (Section::plain): the part of a long piece with
+//   no label past its switches' joints. Shunting routes run over it as over a
+//   switch's section; cars standing there hold no switch;
 // - «NП»: a station's track by its label («3П», «IП»); a second piece of it
 //   behind a signal is «3П(2)»;
 // - «<входной>П»: the track between an entry signal and the throat («НП»,
 //   «ЧДП»); it is what a shunting move toward the stretch must not take
 //   without a shunting signal (rules 5);
-// - «К<tdb>»: any other track, by its TDB node;
+// - «К<tdb>», a track: any other one, by its TDB node;
 // - a stretch's block sections next to a station, as its diagram's stubs:
 //   «<входной>-1», «<входной>-2»; the ones between, «I/3» under the
 //   stretch's name.
@@ -65,11 +74,21 @@ struct RouteNames {
 
 struct RouteBuildOptions {
     double fouling_m = 50.0; // from a switch to the joint assumed on its way
+    // A long piece of a throat with no label: its part past the switches' joints is a section of its own from
+    // this length on (0: never), a locomotive with a couple of cars. Its joint on a branch stands post_m past
+    // the place where the branches' axes are spacing_m apart (the fouling post's: simulation/diamonds.hpp).
+    double plain_m = 50.0;
+    double spacing_m = 4.1;
+    double post_m = 3.5;
     double joint_m = 3.0;    // signals this close stand at one joint
+    double block_end_m = 100.0; // a head this far from a joint between two blocks still ends the block there
     // The diamond crossings (RouteTrack::diamonds): over one only one route at a time (Infrastructure::
     // crossings). Off: none (only for comparing).
     bool diamonds = true;
-    RouteSearch search{.max_edges = 400, .max_variants = 3, .variant_slack = 2, .max_visits = 64, .max_crossover_mm = 150000};
+    // Every way with up to two crossovers more than the best one (dispatchers among the testers, 2026-12-27:
+    // Ведмидивка's Н5 by 30-24-22-20, Краснодар-1's НМ5БП by 122-100, buttons with no way behind them); the
+    // most between two ends of the installed routes is 36.
+    RouteSearch search{.max_edges = 400, .max_variants = 64, .variant_slack = 4, .max_visits = 64, .max_crossover_mm = 150000, .open_ends = true};
 };
 
 // What ties the graph to the game's track: where a train's place (a TDB
@@ -96,18 +115,22 @@ struct RouteBinding {
 struct RouteReport {
     std::size_t nodes = 0, edges = 0, sections = 0, switches = 0, signals = 0, routes = 0, stations = 0, stretches = 0;
     std::size_t track_sections = 0, switch_sections = 0, block_sections = 0;
+    std::size_t plain_sections = 0;    // of a throat, with no switch (Section::plain)
     std::size_t signals_named = 0;     // the track's signals with a name and a function
     std::size_t signals_unnamed = 0;   // left out: no name (a logical head, a marker)
     std::size_t signals_other = 0;     // left out: a name, no function found
-    std::size_t signals_repeaters = 0; // left out: a repeater inside a station («ПНI»)
+    std::size_t signals_repeaters = 0; // left out: a repeater inside a station («ПНI», «НЧ1»)
     std::size_t signals_doubled = 0;   // left out: a second one the same way at one joint
     std::size_t signals_made = 0;      // made here: a block's border against the stretch's direction
+    std::size_t signals_through = 0;   // on the stretches, made or the route's: the game has no block's end there
     std::size_t signals_off_station = 0; // an exit, route or shunting signal outside every station: it stands, no route starts at it
     std::size_t renamed_signals = 0;   // a second «М1» of a station: «М1(2)»
-    std::size_t twists = 0;            // ways cut for the routes (a wye, a loop)
-    std::size_t twists_by_names = 0;   // loops whose cut the «Н» and «Ч» signals moved (Builder::turn_by_names)
+    std::size_t twists = 0;            // ways the direction turns on (a wye, a loop)
+    std::size_t twists_by_names = 0;   // loops whose turn the «Н» and «Ч» signals moved (Builder::turn_by_names)
     std::size_t orientation_classes = 0; // parts of the track nothing ties the directions of
     std::size_t bad_junctions = 0;     // a junction without its three ways: no switch made
+    std::size_t traps = 0;             // trap switches (Switch::trap)
+    std::size_t works_switches = 0;    // past a station's access cuts, thrown on foot: no switch made (RouteStations::works)
     std::size_t slot_errors = 0;       // more than two ways from a point one way: an edge left unjoined
     std::size_t switches_off_station = 0; // outside every area: given to the nearest station
     std::size_t chains_stray = 0;         // runs of blocks ending at such a switch: no stretch's

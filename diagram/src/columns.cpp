@@ -26,6 +26,7 @@ struct Atom {
     double s_lo = 0.0, s_hi = 0.0;
     double mid = 0.0; // its piece's middle along the station (a node: its own s)
     std::uint32_t touch[2] = {none, none};
+    std::uint32_t run = none; // the line it is a piece of (none: a node)
 };
 
 bool shares(const Atom& a, const Atom& b) {
@@ -117,13 +118,132 @@ std::vector<std::size_t> longest(const std::size_t vars, const std::vector<Const
 
 } // namespace
 
+bool ends_access(const Work& w, const std::uint32_t node) {
+    const auto& n = w.nodes[node];
+    if (!w.options.spaced() || n.stub == 0 || n.slice_node == none || !w.slice || !w.slice->nodes[n.slice_node].access) return false;
+    return std::none_of(w.edges.begin(), w.edges.end(), [&](const auto& E) {
+        if (E.a == node || E.b == node) return false;
+        const auto &a = w.nodes[E.a], &b = w.nodes[E.b];
+        const auto [lo, hi] = std::minmax({a.row, b.row, E.bend == none ? E.home : a.row});
+        return lo <= n.row && n.row <= hi && (std::max(a.s * n.stub, b.s * n.stub) > n.s * n.stub);
+    });
+}
+
+bool names_two(const Work& w, const std::uint32_t node) {
+    const auto& n = w.nodes[node];
+    if (!ends_access(w, node)) return false;
+    const auto& mine = w.slice->nodes[n.slice_node];
+    return mine.left_out != 0 && std::any_of(w.nodes.begin(), w.nodes.end(), [&](const Node& o) {
+               return o.stub == n.stub && o.row == n.row - 1 && o.slice_node != none && w.slice->nodes[o.slice_node].left_out == mine.left_out;
+           });
+}
+
+double past_the_cut(const Work& w, const std::uint32_t node) {
+    return ends_access(w, node) ? access_columns : stub_columns;
+}
+
+std::vector<std::vector<std::uint32_t>> abreast_signals(const Work& w) {
+    constexpr double spread = 75.0; // metres along the lines, a group's first signal to its last
+    constexpr double apart = 60.0;  // metres across, from the group's nearest
+    struct Post {
+        std::uint32_t node = 0;
+        std::size_t line = 0; // the way in it stands on
+        SignalKind kind = SignalKind::shunt;
+        double x = 0.0, z = 0.0, tx = 0.0, tz = 0.0;
+    };
+    std::vector<std::vector<std::uint32_t>> groups;
+    if (!w.slice) return groups;
+    for (const int side : {-1, +1}) {
+        std::vector<Post> posts;
+        std::size_t lines = 0;
+        for (std::uint32_t c = 0; c < w.nodes.size(); ++c) {
+            if (w.nodes[c].kind != Node::Kind::cut || w.nodes[c].stub != side || w.adjacent[c].empty()) continue;
+            const std::size_t line = lines++;
+            std::uint32_t v = c, e = w.adjacent[c].front();
+            for (std::size_t guard = 0; guard <= w.nodes.size(); ++guard) {
+                const auto& n = w.nodes[v];
+                const auto& E = w.edges[e];
+                for (const auto si : n.signals) {
+                    const auto kind = w.slice->signals[si].kind;
+                    if ((kind != SignalKind::entry && kind != SignalKind::shunt) || w.signal_dir[si] != -side || (si < w.signal_hidden.size() && w.signal_hidden[si])) continue;
+                    if (E.line.size() < 2) continue;
+                    // The line's way where the signal stands.
+                    const std::size_t k = E.a == v ? 1 : E.line.size() - 1;
+                    const double dx = E.line[k][0] - E.line[k - 1][0], dz = E.line[k][1] - E.line[k - 1][1], l = std::hypot(dx, dz);
+                    if (l > 1e-6) posts.push_back({v, line, kind, n.x, n.z, dx / l, dz / l});
+                }
+                const auto next = w.other(E, v);
+                if (next == v || w.nodes[next].kind != Node::Kind::joint || w.adjacent[next].size() != 2) break;
+                e = w.adjacent[next][w.adjacent[next][0] == e ? 1 : 0];
+                v = next;
+            }
+        }
+        // Each with those not taken yet beside it, from the outermost in (in the order of the lines' ends).
+        std::vector<char> taken(posts.size(), 0);
+        for (std::size_t i = 0; i < posts.size(); ++i) {
+            if (taken[i]) continue;
+            const auto& P = posts[i];
+            struct Near {
+                std::size_t post = 0;
+                double along = 0.0, across = 0.0;
+            };
+            std::vector<Near> near;
+            for (std::size_t j = 0; j < posts.size(); ++j) {
+                const auto& Q = posts[j];
+                if (taken[j] || Q.kind != P.kind || (j != i && Q.line == P.line) || std::abs(P.tx * Q.tx + P.tz * Q.tz) < 0.9) continue;
+                const double dx = Q.x - P.x, dz = Q.z - P.z;
+                near.push_back({j, dx * P.tx + dz * P.tz, dz * P.tx - dx * P.tz});
+            }
+            // The fullest stretch of `spread` metres round it, its neighbours across no farther apart than `apart`.
+            std::vector<std::size_t> best;
+            std::sort(near.begin(), near.end(), [](const Near& a, const Near& b) { return std::tie(a.along, a.post) < std::tie(b.along, b.post); });
+            for (std::size_t a = 0; a < near.size() && near[a].along <= 0.0; ++a) {
+                std::vector<Near> in;
+                for (std::size_t b = a; b < near.size() && near[b].along <= near[a].along + spread; ++b) {
+                    const auto same = std::find_if(in.begin(), in.end(), [&](const Near& x) { return posts[x.post].line == posts[near[b].post].line; });
+                    if (same == in.end()) in.push_back(near[b]);
+                    else if (std::abs(near[b].along) < std::abs(same->along)) *same = near[b]; // of two on one line the nearer
+                }
+                std::sort(in.begin(), in.end(), [](const Near& x, const Near& y) { return x.across < y.across; });
+                const auto me = std::find_if(in.begin(), in.end(), [&](const Near& x) { return x.post == i; });
+                if (me == in.end()) continue;
+                auto lo = me, hi = me;
+                while (lo != in.begin() && lo->across - (lo - 1)->across <= apart) --lo;
+                while (hi + 1 != in.end() && (hi + 1)->across - hi->across <= apart) ++hi;
+                if (static_cast<std::size_t>(hi - lo) + 1 <= best.size()) continue;
+                best.clear();
+                for (auto it = lo; it <= hi; ++it) best.push_back(it->post);
+            }
+            if (best.size() < 2) continue;
+            std::vector<std::uint32_t> group;
+            for (const auto p : best) {
+                taken[p] = 1;
+                group.push_back(posts[p].node);
+            }
+            std::sort(group.begin(), group.end(), [&](const std::uint32_t a, const std::uint32_t b) { return std::tie(w.nodes[a].row, a) < std::tie(w.nodes[b].row, b); });
+            const bool rows = std::adjacent_find(group.begin(), group.end(), [&](const std::uint32_t a, const std::uint32_t b) { return w.nodes[a].row == w.nodes[b].row; }) == group.end();
+            if (rows) groups.push_back(std::move(group));
+        }
+    }
+    return groups;
+}
+
+std::size_t abreast_in_column(const Work& w, const std::vector<std::vector<std::uint32_t>>& groups) {
+    return static_cast<std::size_t>(std::count_if(groups.begin(), groups.end(), [&](const std::vector<std::uint32_t>& g) {
+        return std::all_of(g.begin(), g.end(), [&](const std::uint32_t v) { return std::abs(w.x[v] - w.x[g.front()]) < 1e-6; });
+    }));
+}
+
 void assign_columns(Work& w, const std::vector<double>* order) {
     const std::size_t N = w.nodes.size();
     const std::size_t B = w.bend_count;
     const std::size_t T = w.track_labels.size();
     const bool editing = !w.column_edits.empty();
-    const std::uint32_t anchor = static_cast<std::uint32_t>(N + B + T);
-    w.vars = N + B + T + (editing ? 1 : 0);
+    // The roads of the level crossings (road_rule, below): a column each, of no whole number.
+    const std::size_t roads = w.road_rule && w.slice ? w.slice->roads.size() : 0;
+    std::vector<std::vector<std::pair<std::uint32_t, double>>> road_at(roads); // the pieces it meets, and where along each (0 its low end, 1 its high one)
+    const std::uint32_t anchor = static_cast<std::uint32_t>(N + B + T + roads);
+    w.vars = N + B + T + roads + (editing ? 1 : 0);
     auto& cs = w.constraints;
     cs.clear();
     const auto is_node = [&](const std::uint32_t v) { return v < N + B; };
@@ -198,20 +318,50 @@ void assign_columns(Work& w, const std::vector<double>* order) {
     // with no number reads as a track, not a stub hanging off its switch.
     std::vector<char> middle(w.edges.size(), 0);
     std::vector<double> dead_end(w.edges.size(), 0.0);
+    // Out to a works' hand switch past the console's edge (Slice::Node::left_out): as long as it is. A dead end off
+    // the same switch that a locomotive fits in has room for one to be seen in it, two columns (Немцово's switch 4, a
+    // tester, 2026-12-29: «в него поместится целый тепловоз»).
+    constexpr double locomotive = 40.0;
+    const auto to_works = [&](const std::uint32_t v) { return ends_access(w, v) && w.slice->nodes[w.nodes[v].slice_node].left_out != 0; };
+    const auto beside_works = [&](const std::uint32_t v) {
+        return w.nodes[v].kind == Node::Kind::switch_ && std::any_of(w.runs.begin(), w.runs.end(), [&](const Run& R) {
+                   return (R.first == v && to_works(R.last)) || (R.last == v && to_works(R.first));
+               });
+    };
+    // From one switch of a ladder on to its next (streets.cpp): a piece of its slant, no dead end.
+    const auto on_ladder = [&](const Run& R) {
+        const auto by = [&](const std::uint32_t v) { return v < w.street_side.size() ? static_cast<std::size_t>(w.street_side[v]) : 0; };
+        const auto on = [&](const std::uint32_t v, const std::uint32_t e) { return by(v) != 0 && w.nodes[v].ports[0] != e && w.nodes[v].ports[by(v)] != e; };
+        return R.track < 0 && by(R.first) != 0 && by(R.last) != 0 && (on(R.first, R.edges.front()) || on(R.last, R.edges.back()));
+    };
     for (const auto& R : w.runs) {
         if (R.unit < 0) continue;
         double acc = 0.0;
-        for (const auto e : R.edges) {
+        for (std::size_t k = 0; k < R.edges.size(); ++k) {
+            auto e = R.edges[k];
             const double l = w.edges[e].length;
             if (acc + l >= R.length / 2) {
+                // A dead end's only signal stands by its switch, not by the stop: over its middle or not, the
+                // piece from the switch to the signal takes none of the slack, the one on to the stop does (a
+                // tester, 2026-12-29, Ильичёвская ГРЭС's М5, 69 m from switch 13 on a track of 130 m).
+                if (R.edges.size() == 2 && w.nodes[k == 0 ? R.first : R.last].kind == Node::Kind::switch_ &&
+                    w.nodes[k == 0 ? R.last : R.first].kind == Node::Kind::end)
+                    e = R.edges[1 - k];
                 middle[e] = 1;
-                if (w.nodes[R.first].kind == Node::Kind::end || w.nodes[R.last].kind == Node::Kind::end ||
-                    access[R.first] != none || access[R.last] != none)
-                    dead_end[e] = std::clamp(std::round(R.length / 90.0), 1.0, 5.0);
+                if (w.nodes[R.first].kind == Node::Kind::end || w.nodes[R.last].kind == Node::Kind::end || to_works(R.first) || to_works(R.last) ||
+                    ((access[R.first] != none || access[R.last] != none) && !on_ladder(R)))
+                    dead_end[e] = std::clamp(std::round(R.length / 90.0), R.length >= locomotive && (beside_works(R.first) || beside_works(R.last)) ? 2.0 : 1.0, 5.0);
                 break;
             }
             acc += l;
         }
+    }
+    // The first switch of a fan a ladder sends off: its other side has the ladder's slant a column away.
+    std::vector<char> by_slant(N, 0);
+    for (std::uint32_t v = 0; v < N && v < w.street_side.size(); ++v) {
+        if (w.street_side[v] == 0) continue;
+        const auto r = w.edges[w.nodes[v].ports[static_cast<std::size_t>(w.street_side[v])]].run;
+        if (r != none) by_slant[w.runs[r].first == v ? w.runs[r].last : w.runs[r].first] = 1;
     }
     std::vector<double> min_len(w.edges.size(), 0.0);
     for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
@@ -239,10 +389,13 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         const bool free_end = w.nodes[L].kind != Node::Kind::switch_ || w.nodes[H].kind != Node::Kind::switch_;
         double hmin = (c1 == 0 && c2 == 0) || free_end ? 1.0 : 0.0;
         if ((c1 == 0 && c2 > 0 && branch_at(L, e)) || (c2 == 0 && c1 > 0 && branch_at(H, e))) hmin = 1.0;
+        // A way over its row and back beside a ladder's slant: a column level, or its variant's button
+        // (draw.cpp) has no place there (Брянск-Льговский's В8 at 149-88, on the slant of 139-151).
+        if (c1 > 0 && c2 > 0 && (by_slant[L] || by_slant[H])) hmin = 1.0;
         // A body's middle (between two signals, or all of it): long enough to read as a track.
         const bool body = E.run != none && w.runs[E.run].unit >= 0;
         if (body && w.nodes[L].kind != Node::Kind::switch_ && w.nodes[H].kind != Node::Kind::switch_) hmin = E.track >= 0 ? 3.0 : 2.0;
-        hmin = std::max(hmin, dead_end[e]);
+        hmin = std::max({hmin, dead_end[e], static_cast<double>(E.lead_lo + E.lead_hi)});
         min_len[e] = c1 + c2 + hmin;
         add(L, H, min_len[e], 0);
     }
@@ -299,13 +452,22 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         } else
             piece_ends.emplace(w.low(E), w.high(E));
     }
+    // Lines that cross on site have no order between them on a row they share, they meet somewhere there:
+    // in the drawings tried so (build.cpp).
+    std::set<std::pair<std::uint32_t, std::uint32_t>> crossing;
+    if (w.free_crossings && w.real_edge_pairs)
+        for (const auto& [a, b] : *w.real_edge_pairs)
+            if (const auto ra = w.edges[a].run, rb = w.edges[b].run; ra != rb) crossing.insert({std::min(ra, rb), std::max(ra, rb)});
+    const auto cross_on_site = [&](const Atom& a, const Atom& b) {
+        return a.run != none && b.run != none && crossing.contains({std::min(a.run, b.run), std::max(a.run, b.run)});
+    };
     std::map<int, std::vector<Atom>> rows;
     for (std::uint32_t v = 0; v < N; ++v) {
         const auto& n = w.nodes[v];
         Atom a;
         a.var_lo = a.var_hi = v;
-        a.c_lo = n.stub < 0 ? -stub_columns : 0.0;
-        a.c_hi = n.stub > 0 ? stub_columns : 0.0;
+        a.c_lo = n.stub < 0 ? -past_the_cut(w, v) : 0.0;
+        a.c_hi = n.stub > 0 ? past_the_cut(w, v) : 0.0;
         a.s_lo = a.s_hi = a.mid = n.s;
         a.touch[0] = v;
         rows[n.row].push_back(a);
@@ -319,6 +481,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         if (E.bend != none) {
             const int d = std::abs(rh - rl);
             Atom first;
+            first.run = E.run;
             first.var_lo = L;
             first.var_hi = E.bend;
             first.s_lo = w.nodes[L].s;
@@ -329,6 +492,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             rows[rl].push_back(first);
             for (int j = 1; j < d; ++j) {
                 Atom a;
+                a.run = E.run;
                 a.var_lo = a.var_hi = E.bend;
                 a.c_lo = a.c_hi = j;
                 a.s_lo = a.s_hi = E.bend_s;
@@ -336,6 +500,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
                 rows[rl + (rh > rl ? j : -j)].push_back(a);
             }
             Atom last;
+            last.run = E.run;
             last.var_lo = E.bend;
             last.c_lo = d;
             last.var_hi = H;
@@ -351,6 +516,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         if (E.slip_cross || E.slip_curve) continue;
         const int c1 = std::abs(rl - E.home), c2 = std::abs(rh - E.home);
         Atom level;
+        level.run = E.run;
         level.var_lo = L;
         level.c_lo = c1;
         level.var_hi = H;
@@ -364,6 +530,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         const int d1 = E.home > rl ? 1 : -1;
         for (int j = 1; j < c1; ++j) {
             Atom a;
+            a.run = E.run;
             a.var_lo = a.var_hi = L;
             a.c_lo = a.c_hi = j;
             a.s_lo = a.s_hi = w.nodes[L].s + 0.001 * j;
@@ -373,6 +540,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         const int d2 = rh > E.home ? 1 : -1;
         for (int j = 1; j < c2; ++j) {
             Atom a;
+            a.run = E.run;
             a.var_lo = a.var_hi = H;
             a.c_lo = a.c_hi = -c2 + j;
             a.s_lo = a.s_hi = w.nodes[H].s - 0.001 * (c2 - j);
@@ -424,17 +592,41 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             }
             if (!moved) break;
         }
-        for (std::size_t i = 0; i + 1 < atoms.size(); ++i) {
-            const auto& a = atoms[i];
-            const auto& b = atoms[i + 1];
+        const auto in_order = [&](const Atom& a, const Atom& b) {
             const double gap = shares(a, b) ? 0.0 : 1.0;
-            if (a.var_hi == b.var_lo) continue;
+            if (a.var_hi == b.var_lo) return;
             // Two ways into one switch on its row (the level one and a
             // diagonal's end): the level piece does not begin after the
             // switch it ends at. Such an order contradicted the piece itself,
             // and the labels' room between its ends was dropped with it.
-            if (piece_ends.contains({b.var_lo, a.var_hi})) continue;
+            if (piece_ends.contains({b.var_lo, a.var_hi})) return;
             add(a.var_hi, b.var_lo, a.c_hi - b.c_lo + gap, 1);
+        };
+        // Each before the next one; past the ones it crosses on site, before the first it does not.
+        for (std::size_t i = 0; i + 1 < atoms.size(); ++i) {
+            std::size_t j = i + 1;
+            while (j < atoms.size() && cross_on_site(atoms[i], atoms[j])) ++j;
+            if (j < atoms.size()) in_order(atoms[i], atoms[j]);
+            if (j == i + 1) continue;
+            std::size_t k = i + 1; // and the next one after the last before it that it does not cross
+            while (k > 0 && cross_on_site(atoms[k - 1], atoms[i + 1])) --k;
+            if (k > 0) in_order(atoms[k - 1], atoms[i + 1]);
+        }
+        // A diagonal among others on its way over the row: before the next line or node there past those
+        // diagonals too, and after the last one before them. The order of two diagonals side by side may
+        // contradict another row's and be dropped, their room to what stands beyond them with it
+        // (Околицы: the buffer of ТЧэ 59 on the way from 65 to 71).
+        if (w.free_crossings) {
+            const auto passing = [](const Atom& a) { return a.var_lo == a.var_hi && a.c_lo == a.c_hi && a.c_lo != 0.0; };
+            for (std::size_t i = 0; i < atoms.size(); ++i) {
+                if (!passing(atoms[i])) continue;
+                std::size_t next = i + 1;
+                while (next < atoms.size() && passing(atoms[next])) ++next;
+                if (next > i + 1 && next < atoms.size() && !cross_on_site(atoms[i], atoms[next])) in_order(atoms[i], atoms[next]);
+                std::size_t last = i;
+                while (last > 0 && passing(atoms[last - 1])) --last;
+                if (last < i && last > 0 && !cross_on_site(atoms[last - 1], atoms[i])) in_order(atoms[last - 1], atoms[i]);
+            }
         }
     }
     // A unit moved off a cut's row past the cut (rows.cpp) is still past it:
@@ -454,6 +646,23 @@ void assign_columns(Work& w, const std::vector<double>* order) {
                     if (cut.stub > 0) add(c, v, 0.0, 5, 0.25);
                     else add(v, c, 0.0, 5, 0.25);
                 }
+    }
+    // On a console an access track ends no farther out than the station's entry signal on that side, the outermost
+    // one (a dispatcher among the testers, 2026-12-29: «подъездные пути не должны выходить за входные по
+    // расстоянию»; Немцово's way to the plywood works ran on eight columns past «Н»). Not one that ends farther out
+    // on the ground too: it would only draw the entries' tracks longer. Of the weakest kind.
+    for (const int side : {-1, +1}) {
+        std::uint32_t entry = none;
+        for (std::uint32_t v = 0; v < N; ++v) {
+            const auto& n = w.nodes[v];
+            if (n.stub != side || n.slice_node == none || !w.slice || ends_access(w, v) || w.slice->nodes[n.slice_node].signal < 0) continue;
+            if (entry == none || (n.s - w.nodes[entry].s) * side > 0.0) entry = v;
+        }
+        for (std::uint32_t v = 0; entry != none && v < N; ++v) {
+            if (w.nodes[v].stub != side || (w.nodes[v].s - w.nodes[entry].s) * side > 50.0 || !ends_access(w, v)) continue;
+            if (side > 0) add(v, entry, access_columns, 5, 0.25);
+            else add(entry, v, access_columns, 5, 0.25);
+        }
     }
     // The labels' room in each band. The whole station is an overview whose
     // labels hide by the zoom; a park's own view shows them all, so they get
@@ -653,6 +862,13 @@ void assign_columns(Work& w, const std::vector<double>* order) {
                     const double c1 = std::abs(w.nodes[tl.left].row - tl.row), c2 = std::abs(w.nodes[tl.right].row - tl.row);
                     num = (w.x[tl.left] + c1 + w.x[tl.right] - c2) / 2;
                     den = 1.0;
+                } else if (v < N + B + T + roads) {
+                    // A road: amid its places on the tracks as they are drawn.
+                    for (const auto& [e, along] : road_at[v - N - B - T]) {
+                        const auto& E = w.edges[e];
+                        num += w.x[w.low(E)] + along * (w.x[w.high(E)] - w.x[w.low(E)]);
+                        den += 1.0;
+                    }
                 }
                 if (den <= 0.0) continue;
                 double target = num / den;
@@ -908,6 +1124,171 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         }
     }
 
+    // The level crossings (a tester, 2026-12-28, Немцово's: «переезд должен быть в одну линию»): a road that
+    // crosses several tracks at one place on the ground met them in columns far apart, each track being laid
+    // out by its own things. Now what stands before the road on each of its tracks (a signal, a switch) is
+    // drawn before one column and what stands past it after that column, and in the bands between them the
+    // labels and the other lines are kept off it. Road by road, of the weakest kind: kept where nothing else
+    // is dropped for it, the drawing has no more faults and, on a console, no more labels over one another;
+    // else with no room from the labels; else for the tracks beside one another that take it, the most of
+    // them; else its pieces stay where they are (signalling/route_crossings.cpp draws them).
+    if (roads > 0) {
+        constexpr double margin = 0.35;      // columns from a signal, a switch (route_crossings.cpp, end_margin)
+        constexpr double half_road = 0.45;   // the road with its red bars, and a little
+        w.roads_drawn.assign(roads, {});
+        struct Meet {
+            std::uint32_t edge = 0;
+            double along = 0.0; // of its length from its low end
+            double s = 0.0;
+            int row = 0;
+            double before = 0.0, after = 0.0; // the columns of its slants at its low end and its high end
+            bool level = false;
+        };
+        const auto no_worse = [](const auto& a, const auto& b) {
+            return std::get<0>(a) <= std::get<0>(b) && std::get<1>(a) <= std::get<1>(b) && std::get<2>(a) <= std::get<2>(b);
+        };
+        auto best = faults();
+        std::size_t best_labels = w.label_pairs ? w.label_pairs(w) : 0;
+        for (std::size_t r = 0; r < roads; ++r) {
+            std::vector<Meet> meets;
+            for (const auto& place : w.slice->roads[r].places)
+                for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
+                    const auto& E = w.edges[e];
+                    if (E.a == E.b || E.slice_edge >= w.slice->edges.size()) continue;
+                    const auto& se = w.slice->edges[E.slice_edge];
+                    if (se.tdb != place.tdb || E.to - E.from < 1e-6) continue;
+                    const double at = (se.to >= se.from ? place.metres - se.from : se.from - place.metres);
+                    if (at < E.from || at > E.to) continue;
+                    const auto L = w.low(E), H = w.high(E);
+                    Meet m;
+                    m.edge = e;
+                    m.along = (at - E.from) / (E.to - E.from);
+                    if (L != E.a) m.along = 1.0 - m.along;
+                    m.s = w.nodes[L].s + m.along * (w.nodes[H].s - w.nodes[L].s);
+                    m.level = E.bend == none && !E.pure;
+                    m.row = m.level ? E.home : w.nodes[m.along < 0.5 ? L : H].row;
+                    if (m.level) {
+                        m.before = std::abs(w.nodes[L].row - E.home);
+                        m.after = std::abs(w.nodes[H].row - E.home);
+                    }
+                    meets.push_back(m);
+                    break;
+                }
+            w.roads_drawn[r].tracks = meets.size();
+            if (meets.size() < 2) continue;
+            std::stable_sort(meets.begin(), meets.end(), [](const Meet& a, const Meet& b) { return a.row < b.row; });
+            const auto column = static_cast<std::uint32_t>(N + B + T + r);
+            const auto attempt = [&](const std::size_t from, const std::size_t count, const bool labels) {
+                const std::vector<Meet> part(meets.begin() + static_cast<std::ptrdiff_t>(from), meets.begin() + static_cast<std::ptrdiff_t>(from + count));
+                const auto x_was = w.x;
+                const auto on_was = on;
+                const auto at_was = road_at[r];
+                const std::size_t cs_was = cs.size(), dropped_was = dropped;
+                road_at[r].clear();
+                for (const auto& m : part) {
+                    const auto& E = w.edges[m.edge];
+                    add(w.low(E), column, m.before + margin, 5, 0.25);
+                    add(column, w.high(E), m.after + margin, 5, 0.25);
+                    road_at[r].emplace_back(m.edge, m.along);
+                }
+                if (labels) {
+                    const int bottom = part.front().row, top = part.back().row;
+                    const auto s_on = [&](const int row) { // where the road is along the station by that row
+                        const auto near = std::min_element(part.begin(), part.end(), [&](const Meet& a, const Meet& b) { return std::abs(a.row - row) < std::abs(b.row - row); });
+                        return near->s;
+                    };
+                    const auto own = [&](const std::uint32_t var) { // a slant the road itself crosses
+                        return std::any_of(part.begin(), part.end(), [&](const Meet& m) {
+                            const auto& E = w.edges[m.edge];
+                            return !m.level && (E.a == var || E.b == var || E.bend == var);
+                        });
+                    };
+                    for (const auto& [band, items] : bands) {
+                        if (band < bottom - 1 || band > top) continue;
+                        for (const int part_of : {-1, +1}) {
+                            if ((band == bottom - 1 && part_of < 0) || (band == top && part_of > 0)) continue; // past the road's ends
+                            const double s = s_on(part_of < 0 ? band : band + 1);
+                            const BandItem *before = nullptr, *after = nullptr;
+                            for (const auto* it : items) {
+                                if ((it->half != 0 && it->half != part_of) || (it->owner == -2 && own(it->var))) continue;
+                                if (it->s < s) {
+                                    if (!before || w.x[it->var] + it->hi > w.x[before->var] + before->hi) before = it;
+                                } else if (!after || w.x[it->var] + it->lo < w.x[after->var] + after->lo)
+                                    after = it;
+                            }
+                            if (before && after && w.x[before->var] + before->hi > w.x[after->var] + after->lo) continue; // no order between them here
+                            if (before) add(before->var, column, before->hi + half_road, 5, 0.25);
+                            if (after) add(column, after->var, half_road - after->lo, 5, 0.25);
+                        }
+                    }
+                }
+                solve();
+                compact();
+                if (dropped == dropped_was)
+                    if (const auto now = faults(); no_worse(now, best))
+                        if (const std::size_t pairs = w.label_pairs ? w.label_pairs(w) : 0; pairs <= best_labels) {
+                            best = now;
+                            best_labels = pairs;
+                            w.roads_drawn[r].in_line = count;
+                            return true;
+                        }
+                w.x = x_was;
+                cs.resize(cs_was);
+                on = on_was;
+                road_at[r] = at_was;
+                dropped = dropped_was;
+                return false;
+            };
+            bool done = false;
+            int tries = 0;
+            for (std::size_t count = meets.size(); count >= 2 && !done; --count)
+                for (std::size_t from = 0; from + count <= meets.size() && !done && tries < 12; ++from, tries += 2)
+                    done = attempt(from, count, true) || attempt(from, count, false);
+        }
+    }
+
+    // The signals abreast before a throat (a dispatcher among the testers, 2026-12-29, Немцово: «М1 поставь в один
+    // ряд с М3, М5 и М7, входные Н и НД тоже»): each stood by its own line's things, М1 seven columns off the three
+    // beside it on the ground. Group by group in one column, of the weakest kind, as the roads above: kept where
+    // nothing else is dropped for it, the drawing has no more faults and, on a console, no more labels over one
+    // another; else the most of them on rows next to one another that take it.
+    if (w.abreast_rule) {
+        const auto no_worse = [](const auto& a, const auto& b) {
+            return std::get<0>(a) <= std::get<0>(b) && std::get<1>(a) <= std::get<1>(b) && std::get<2>(a) <= std::get<2>(b);
+        };
+        auto best = faults();
+        std::size_t best_labels = w.label_pairs ? w.label_pairs(w) : 0;
+        for (const auto& group : abreast_signals(w)) {
+            const auto attempt = [&](const std::size_t from, const std::size_t count) {
+                const auto x_was = w.x;
+                const auto on_was = on;
+                const std::size_t cs_was = cs.size(), dropped_was = dropped;
+                for (std::size_t i = from + 1; i < from + count; ++i) {
+                    add(group[i - 1], group[i], 0.0, 5, 0.25);
+                    add(group[i], group[i - 1], 0.0, 5, 0.25);
+                }
+                solve();
+                compact();
+                if (dropped == dropped_was)
+                    if (const auto now = faults(); no_worse(now, best))
+                        if (const std::size_t pairs = w.label_pairs ? w.label_pairs(w) : 0; pairs <= best_labels) {
+                            best = now;
+                            best_labels = pairs;
+                            return true;
+                        }
+                w.x = x_was;
+                cs.resize(cs_was);
+                on = on_was;
+                dropped = dropped_was;
+                return false;
+            };
+            bool done = false;
+            int tries = 0;
+            for (std::size_t count = group.size(); count >= 2 && !done; --count)
+                for (std::size_t from = 0; from + count <= group.size() && !done && tries < 12; ++from, ++tries) done = attempt(from, count);
+        }
+    }
+
     if (editing) {
         // An edit moves its switch by so many columns from where the
         // builder put it; the rest follows its constraints.
@@ -933,7 +1314,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
     }
     // From column 0.
     double lo = 1e300;
-    for (std::uint32_t v = 0; v < N; ++v) lo = std::min(lo, w.x[v] - (w.nodes[v].stub < 0 ? stub_columns : 0.0));
+    for (std::uint32_t v = 0; v < N; ++v) lo = std::min(lo, w.x[v] - (w.nodes[v].stub < 0 ? past_the_cut(w, v) : 0.0));
     if (N == 0) lo = 0.0;
     for (auto& v : w.x) v -= lo;
     for (std::uint32_t v = 0; v < N; ++v) w.nodes[v].col = w.x[v];

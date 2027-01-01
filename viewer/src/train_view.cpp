@@ -9,6 +9,7 @@
 #include <openrts/assets/car_model.hpp>
 #include <openrts/assets/height_field.hpp>
 #include <openrts/assets/model_loader.hpp>
+#include <openrts/assets/tail_disc.hpp>
 #include "car_attach.hpp"
 #include "cargo_view.hpp"
 #include "desks.hpp"
@@ -228,6 +229,7 @@ struct SignalLooks {
     struct Dot {
         std::uint32_t colour{};
         bool on = true; // a flashing light in its dark half
+        bool stripe = false; // a green stripe: a bar
     };
     std::vector<Dot> dots;
     std::string colour; // a display's SignalColour: red, yellow, green, white, blue or empty
@@ -277,7 +279,7 @@ struct SignalLooks {
     // A flashing light is on while the head's flash timer is in its lit part
     // (as SignalView draws it).
     const bool flash_lit = !head->type || head->flash_timer < head->type->flash_on;
-    for (const auto& light : lights) out.dots.push_back({.colour = dot_colour(light.colour), .on = !light.flashing || flash_lit});
+    for (const auto& light : lights) out.dots.push_back({.colour = dot_colour(light.colour), .on = !light.flashing || flash_lit, .stripe = light.stripe});
     const auto key = [](const C colour) -> const char* {
         switch (colour) {
         case C::red: return "red";
@@ -320,10 +322,13 @@ struct SignalLooks {
     std::vector<std::string> parts;
     for (std::size_t k = 0; k < lights.size();) {
         const auto& light = lights[k];
-        const char* pair = k + 1 < lights.size() && lights[k + 1].colour == light.colour && lights[k + 1].flashing == light.flashing
-                               ? two(light.colour)
-                               : nullptr;
-        if (pair) {
+        const bool twice = k + 1 < lights.size() && lights[k + 1].colour == light.colour && lights[k + 1].flashing == light.flashing &&
+                           lights[k + 1].stripe == light.stripe;
+        const char* pair = twice ? two(light.colour) : nullptr;
+        if (light.stripe) {
+            parts.push_back(twice ? tr("two green stripes") : tr("a green stripe"));
+            k += twice ? 2 : 1;
+        } else if (pair) {
             parts.push_back(light.flashing ? trf("%s, flashing", pair) : std::string(pair));
             k += 2;
         } else {
@@ -2035,6 +2040,12 @@ void TrainView::request_models(renderer::ModelLibrary& library) {
 // From the shape: bogie positions and wheel nodes (RTS 0x4F0BC8: BOGIE* and
 // WHEELS* nodes; bogies sorted by z), and the lift that puts the wheels on
 // the rail head.
+bool TrainView::engine_folder(const std::string& folder) {
+    const auto [at, fresh] = engine_folders_.try_emplace(folder, false);
+    if (fresh) at->second = assets::engine_folder(*vfs_, folder);
+    return at->second;
+}
+
 void TrainView::fit_shapes(renderer::ModelLibrary& library) {
     // A far train's shapes are not loaded: looked for again only once the
     // library has made another model.
@@ -2347,7 +2358,11 @@ void TrainView::fit_shapes(renderer::ModelLibrary& library) {
             }
         }
         {
-            const auto details = formats::load_exterior_details(*vfs_, formats::shape_description(*vfs_, car.shape));
+            auto details = formats::load_exterior_details(*vfs_, formats::shape_description(*vfs_, car.shape));
+            // A freight car without a tail disc of its own: the shared one, at
+            // its ends as the content's (testers 2026-12-28).
+            if (car.definition && assets::takes_shared_tail_disc(*car.definition, details) && !engine_folder(car.folder))
+                for (auto& disc : assets::shared_tail_discs(model->tail_discs())) details.wagon_objects.push_back(std::move(disc));
             if (details.walkable() || details.door_ways()) car.outside = std::make_shared<const formats::ExteriorDetails>(details);
             // A node's own key frames: the ED9M's doors move over frames
             // 0..5 of a 250-frame shape animation.
@@ -2763,6 +2778,7 @@ void TrainView::load_brake_choices() {
         physical_air_ = physical_air_run_ || remembered("physical_air").value_or("0") == "1";
         dll_64_ = remembered("dll_64").value_or("0") == "1";
         own_savpe_ = std::clamp(std::atoi(remembered("own_savpe").value_or("1").c_str()), 0, 1);
+        savpe_glow_ = remembered("savpe_glow").value_or("1") != "0";
         own_couplers_ = std::clamp(std::atoi(remembered("own_couplers").value_or("0").c_str()), 0, 1);
         passenger_gear_ = std::clamp(std::atoi(remembered("passenger_gear").value_or("0").c_str()), 0, 2);
     }
@@ -3799,6 +3815,16 @@ void TrainView::read_cab(CabReadout& out) const {
     }
 }
 
+std::vector<CabView::DrawnSwitch> TrainView::desk_drawn(const std::size_t car) const {
+    std::vector<CabView::DrawnSwitch> out;
+    // The keys' handles (KeyboardHands) are no switches of a cab.
+    if (!desks_ || !hands_ || hands_of_.kind == HandsOf::Kind::keys || hands_of_.car != car || !hands_alive()) return out;
+    const auto& controls = hands_->controls();
+    for (std::size_t i = 0; i < controls.size(); ++i)
+        if (const auto at = desks_->drawn(*hands_, i)) out.push_back({.id = controls[i].id, .state = state_between(controls[i], *at)});
+    return out;
+}
+
 void TrainView::step_desk(const float dt, const bool live, const std::optional<glm::vec3>& eye) {
     if (!desks_ || (!desks_->active() && !hands_)) return;
     refresh_hands(live && desks_->active(), eye);
@@ -3820,9 +3846,11 @@ void TrainView::step_desk(const float dt, const bool live, const std::optional<g
             if (controls.bindings_of(*hands_, i).empty()) continue;
             const auto s = hands_->state(i);
             const auto status = controls.status(i);
+            char by_axis[24] = "";
+            if (const auto drawn = controls.drawn(*hands_, i)) std::snprintf(by_axis, sizeof by_axis, " drawn %.2f", static_cast<double>(*drawn));
             char text[160];
-            std::snprintf(text, sizeof text, "at %d asked %d frame %.2f, %d %s", s.at, s.asked, static_cast<double>(s.exact), static_cast<int>(status.state),
-                          status.text.c_str());
+            std::snprintf(text, sizeof text, "at %d asked %d frame %.2f%s, %d %s", s.at, s.asked, static_cast<double>(s.exact), by_axis,
+                          static_cast<int>(status.state), status.text.c_str());
             if (auto& last = shown[i]; last != text) {
                 last = text;
                 const auto& all = units_.front().train->cars();
@@ -5171,6 +5199,7 @@ void TrainView::apply_brake_settings(const BrakeSettings& s) {
     physical_air_ = s.physical_air;
     dll_64_ = s.dll_64;
     own_savpe_ = s.own_savpe;
+    savpe_glow_ = s.savpe_glow;
     trainplugin::LegacyConsist::set_own_savpe(own_savpe_ == 1);
     own_couplers_ = s.own_couplers;
     passenger_gear_ = s.passenger_gear;
@@ -10945,8 +10974,8 @@ void TrainView::update_engineer(const SceneInput& input, ViewerCamera& camera, c
 // The switch the engineer on foot stands by (RTS 0x414D24): the nearest
 // junction whose world object is within 5 m of his eye. In a network game or
 // a scenario only hand switches (tsection's ManualJunctionShape, TrackShape
-// flag 0x10), in a scenario only those no train's path holds; in a free run
-// any.
+// flag 0x10, and a works' past a station's edge: HandSwitches), in a scenario
+// only those no train's path holds; in a free run any.
 std::optional<std::uint32_t> TrainView::junction_at_hand(const glm::vec3& eye) {
     if (!network_) return std::nullopt;
     if (!junction_spots_built_) {
@@ -10967,7 +10996,7 @@ std::optional<std::uint32_t> TrainView::junction_at_hand(const glm::vec3& eye) {
         const auto* node = network_->node(n);
         const auto* state = network_->junction(n);
         if (!node || !state) continue;
-        if (hand_only && !(node->shape && node->shape->manual_junction)) continue;
+        if (hand_only && !hand_switches_.by_hand(*network_, n)) continue;
         if (activity_ && !state->reservations.empty()) continue;
         nearest = distance;
         best = n;
@@ -11280,9 +11309,11 @@ void TrainView::stand_at_hand_switch() {
     const glm::vec3 head{body->transform[3]};
     const simulation::TrackPoint* spot = nullptr;
     float nearest = std::numeric_limits<float>::max();
+    // OPENRTS_TEST_HAND_SWITCH=<node>: that one, else the nearest hand one.
+    const char* asked = std::getenv("OPENRTS_TEST_HAND_SWITCH");
     for (const auto& [n, at] : junction_spots_) {
         const auto* node = network_->node(n);
-        if (!node || !node->shape || !node->shape->manual_junction) continue;
+        if (!node || !node->shape || (asked ? n != static_cast<std::uint32_t>(std::atoi(asked)) : !node->shape->manual_junction)) continue;
         const float d = glm::length(local(at) - head);
         if (d < nearest) {
             nearest = d;
@@ -15312,7 +15343,10 @@ void TrainView::update_lights(const float elapsed, const glm::vec3& eye) {
             const float level = runner.level;
             if (level <= 0.0f || !body) continue;
             const auto& s = light.states[(std::min)(runner.state, light.states.size() - 1)];
-            const glm::mat4 world = body->transform * car_light_local(light, s, (flags & 16u) != 0);
+            glm::mat4 lamp_local = car_light_local(light, s, (flags & 16u) != 0);
+            if (!out && simulation::tail_lamp_turned(*car.definition, light, lamp_local[3].z, i, each.cars.size(), car.flipped))
+                lamp_local = glm::rotate(glm::mat4{1.0f}, pi, glm::vec3{0.0f, 1.0f, 0.0f}) * lamp_local;
+            const glm::mat4 world = body->transform * lamp_local;
             const glm::vec3 at{world[3]};
             const glm::vec3 forward = glm::normalize(glm::vec3{world[2]});
             // Its colour, in its temperature's hue when one is given (openRTS's ORTSKelvin).
@@ -16476,8 +16510,9 @@ void TrainView::update_savpe(const float elapsed, audio::AudioEngine* sound) {
                                   .timetable_version = savpe_timetable_version_,
                                   // The number on its keys: the train's own recordings where they fit.
                                   .number = savpe_panel_ ? savpe_panel_->train() : 0u};
-    // Driven by ПУСК when the cab has the key (USAVP_STB, USAVP_START).
-    const bool keyed = savpe_panel_ && (savpe_controls_.go >= 0 || savpe_controls_.go_desk >= 0);
+    // Driven by ПУСК when the cab has the key (USAVP_STB, USAVP_START), an
+    // informer by its button.
+    const bool keyed = savpe_panel_ ? simulation::savpe_keyed(savpe_controls_) : informer_ && simulation::savpe_keyed({}, informer_button_);
     if (!savpe_ || !savpe_->fits(setup)) {
         // The same train, its path edited: it goes on from there.
         std::unique_ptr<SavpeVoice> before;
@@ -16519,8 +16554,9 @@ void TrainView::update_savpe(const float elapsed, audio::AudioEngine* sound) {
         }
     }
     // The train chosen on the keys or by a timetable made: driven by ПУСК,
-    // the welcome now (testers 2026-12-21: the old one says it then).
-    if (chosen) savpe_->chosen();
+    // the welcome now (testers 2026-12-21: the old one says it then). Not an
+    // informer's: its number is entered on the КЛУБ, its button gives it.
+    if (chosen && !informer_) savpe_->chosen();
     std::optional<double> along;
     if (route == placed_route_.get() || route == savpe_timetable_route_.get()) along = savpe_->locate(*unit.train);
     else if (const auto* progress = dispatcher_->progress(id); progress && progress->on_route) {
@@ -16649,11 +16685,13 @@ SavpeTimetableWindow::Now TrainView::savpe_window_now() {
         now.number = savpe_timetable_->number;
         now.path = savpe_timetable_->path;
     }
-    if (savpe_panel_) {
-        now.keyed = savpe_controls_.go >= 0 || savpe_controls_.go_desk >= 0;
-        now.powered = savpe_panel_->powered();
-    }
     now.informer = informer_;
+    if (savpe_panel_) {
+        now.keyed = simulation::savpe_keyed(savpe_controls_);
+        now.powered = savpe_panel_->powered();
+    } else if (informer_) {
+        now.keyed = simulation::savpe_keyed({}, informer_button_);
+    }
     if (!savpe_) return now;
     now.voices = savpe_->train_voices();
     now.started = savpe_->device().started();
@@ -16665,6 +16703,7 @@ SavpeTimetableWindow::Now TrainView::savpe_window_now() {
     const auto* stations = savpe_window_station_made_ != savpe_made_ && savpe_window_.is_open() ? savpe_station_names(false) : nullptr;
     if (stations) {
         auto marked = stops;
+        for (const auto& pass : savpe_->passes()) marked.push_back(savpe_->all_stops()[pass.stop]); // after the train's own
         simulation::savpe_mark_halts(marked, *stations);
         savpe_window_station_.assign(marked.size(), 0);
         for (std::size_t i = 0; i < marked.size(); ++i) savpe_window_station_[i] = marked[i].station ? 1 : 0;
@@ -16673,14 +16712,29 @@ SavpeTimetableWindow::Now TrainView::savpe_window_now() {
     const auto lengths = savpe_->lengths();
     const auto& arrival = savpe_->arrival();
     const auto& departure = savpe_->departure();
-    for (std::size_t i = 0; i < stops.size() && i < along.size(); ++i)
+    const auto station = [&](const std::size_t marked, const simulation::SavpeStop& stop) {
+        return marked < savpe_window_station_.size() && savpe_window_station_made_ == savpe_made_ ? savpe_window_station_[marked] != 0 : stop.station;
+    };
+    // The platforms gone through, each before the stop it lies before.
+    const auto& passes = savpe_->passes();
+    std::size_t pass = 0;
+    for (std::size_t i = 0; i < stops.size() && i < along.size(); ++i) {
+        for (; pass < passes.size() && passes[pass].before <= i; ++pass) {
+            const auto& stop = savpe_->all_stops()[passes[pass].stop];
+            now.stops.push_back({.name = stop.name,
+                                 .station = station(stops.size() + pass, stop),
+                                 .along = savpe_->all_along()[passes[pass].stop],
+                                 .length = stop.length,
+                                 .departure = passes[pass].passing,
+                                 .through = true});
+        }
         now.stops.push_back({.name = stops[i].name,
-                             .station = i < savpe_window_station_.size() && savpe_window_station_made_ == savpe_made_ ? savpe_window_station_[i] != 0
-                                                                                                                      : stops[i].station,
+                             .station = station(i, stops[i]),
                              .along = along[i],
                              .length = i < lengths.size() ? lengths[i] : stops[i].length,
                              .arrival = i < arrival.size() ? arrival[i] : -1.0,
                              .departure = i < departure.size() ? departure[i] : -1.0});
+    }
     return now;
 }
 
@@ -16764,7 +16818,7 @@ void TrainView::update_savpe_panel(const float elapsed) {
     };
     auto& panel = *savpe_panel_;
     const auto& c = savpe_controls_;
-    panel.set_keyed(c.go >= 0 || c.go_desk >= 0);
+    panel.set_keyed(simulation::savpe_keyed(c));
     panel.set_power(c.power < 0 || held(c.power));
     // Its keys: a press each time one goes down.
     struct Key {
@@ -16780,19 +16834,15 @@ void TrainView::update_savpe_panel(const float elapsed) {
                              {c.minus, simulation::SavpeKey::minus, 0}};
     for (int d = 0; d < 10; ++d) keys.push_back({c.digits[static_cast<std::size_t>(d)], simulation::SavpeKey::digit, d});
     savpe_keys_.resize(keys.size(), 0);
-    bool go_pressed = false, first_go = false;
+    bool go_pressed = false;
     for (std::size_t k = 0; k < keys.size(); ++k) {
         const bool now = held(keys[k].id);
         if (now && !savpe_keys_[k]) {
             // Every key beeps while it has power (testers 2026-12-20: on an
             // ЭД9М only ПУСК, ТЕСТ, Ф1, Ф2 and ДОП did).
             if (panel.powered()) ++savpe_beeps_;
-            const bool started = panel.started();
             const bool was_paused = panel.paused();
-            if (panel.press(keys[k].key, keys[k].digit)) {
-                savpe_go_ = true;
-                first_go = first_go || !started;
-            }
+            if (panel.press(keys[k].key, keys[k].digit)) savpe_go_ = true;
             // ТЕСТ's pause in the log (testers 2026-12-21: "следующая" waits for it).
             if (keys[k].key == simulation::SavpeKey::test && panel.paused() != was_paused)
                 std::cout << tr(panel.paused() ? "САВПЭ: ТЕСТ: the pause on, the next stop waits"
@@ -16821,7 +16871,7 @@ void TrainView::update_savpe_panel(const float elapsed) {
     panel.update(elapsed, in);
     // ПУСК in the log: the way it counts, or why none (testers 2026-12-18:
     // an ЭД2Т with a made timetable showed no way after ПУСК).
-    if (go_pressed && !first_go) {
+    if (go_pressed) {
         using Page = simulation::SavpePanel::Page;
         if (!panel.powered()) std::cout << tr("САВПЭ: ПУСК without its «Сеть» does nothing") << '\n';
         else if (panel.page() != Page::run) std::cout << tr("САВПЭ: ПУСК off the run screen does nothing") << '\n';
@@ -16846,6 +16896,21 @@ std::size_t TrainView::informer_car() const {
     return SIZE_MAX;
 }
 
+std::optional<std::uint32_t> TrainView::savpe_display(const std::uint32_t car_key, const formats::WagonDefinition& definition) {
+    if (savpe_display_car_ == car_key) return savpe_display_;
+    savpe_display_car_ = car_key;
+    savpe_display_.reset();
+    if (!definition.engine) return savpe_display_;
+    for (const auto& library : definition.engine->aux_libraries) {
+        if (!trainplugin::LegacyConsist::is_savpe_library(library)) continue;
+        if (const int screen = simulation::savpe_controls(library.parameters).screen; screen >= 0) {
+            savpe_display_ = static_cast<std::uint32_t>(screen);
+            break;
+        }
+    }
+    return savpe_display_;
+}
+
 void TrainView::update_informer() {
     informer_ = false;
     if (own_savpe_ != 1 || helping_ || units_.empty() || units_.front().role != Role::driven || savpe_panel_) return;
@@ -16858,10 +16923,40 @@ void TrainView::update_informer() {
     if (const auto id = unit.train->id(); id != informer_train_) {
         informer_train_ = id;
         informer_number_.reset();
+        informer_button_car_ = SIZE_MAX;
+        informer_button_ = -1;
     }
     const auto* klub = legacy_ ? legacy_->klub_state(car) : nullptr;
-    if (const auto number = informer_number_.step(klub ? klub->train_number : 0u, savpe_timetable_ ? savpe_timetable_->number : 0u))
+    if (const auto number = informer_number_.step(klub ? klub->train_number : 0u, savpe_timetable_ ? savpe_timetable_->number : 0u)) {
         take_savpe_train(*number);
+        if (savpe_timetable_ && informer_button_ >= 0) show_note(trf("Informer: train %u, press «ИНФОРМАТОР»", *number), 5.0);
+    }
+    press_informer(car);
+}
+
+void TrainView::press_informer(const std::size_t car) {
+    if (!legacy_ || !cab_ || car != cab_car_) {
+        informer_held_ = false;
+        return;
+    }
+    if (car != informer_button_car_) {
+        informer_button_car_ = car;
+        informer_button_ = simulation::informer_button(cab_->description());
+        informer_held_ = false;
+    }
+    const auto* out = legacy_->output(car);
+    const bool held = out && informer_button_ >= 0 && static_cast<std::size_t>(informer_button_) < out->switches.size() &&
+                      out->switches[static_cast<std::size_t>(informer_button_)].set_state != 0;
+    if (held && !informer_held_) {
+        // As ПУСК (a tester, 2026-12-28).
+        if (savpe_timetable_) {
+            savpe_go_ = true;
+            std::cout << tr("САВПЭ: the informer's button pressed (its ПУСК)") << '\n';
+        } else {
+            show_note(tr("The informer has no timetable: enter the train's number on the КЛУБ, or make one in the Train window."), 5.0);
+        }
+    }
+    informer_held_ = held;
 }
 
 std::filesystem::path TrainView::savpe_timetables_file() const {
@@ -16939,6 +17034,20 @@ void TrainView::open_savpe_maker() {
     source.voices = savpe_->voices_text();
     source.voice_choices = savpe_->voice_choices(*vfs_);
     source.file = savpe_timetables_file();
+    // Its ticks and voice as they were left (the viewer's state), read once.
+    if (!savpe_maker_remembered_) {
+        savpe_maker_remembered_ = true;
+        const auto flag = [](const char* key) -> std::optional<bool> {
+            const auto text = remembered(key);
+            return text ? std::optional(*text == "1") : std::nullopt;
+        };
+        savpe_maker_.set_settings({.voice = remembered("savpe_maker_voice"),
+                                   .doors_first = flag("savpe_maker_doors_first"),
+                                   .arrival_alone = flag("savpe_maker_arrival_alone"),
+                                   .terminus_ahead = flag("savpe_maker_terminus_ahead"),
+                                   .strict = flag("savpe_maker_strict"),
+                                   .express = flag("savpe_maker_express")});
+    }
     savpe_maker_.open(std::move(source), savpe_timetable_ ? &*savpe_timetable_ : nullptr);
 }
 
@@ -16950,6 +17059,17 @@ void TrainView::draw_savpe_maker() {
         savpe_chosen_ = true;
         if (savpe_panel_) savpe_panel_->set_train(savpe_timetable_->number);
         std::cout << trf("САВПЭ: train %u made and saved; it goes by it now", savpe_timetable_->number) << '\n';
+    }
+    if (savpe_maker_.settings_changed()) {
+        const auto& chosen = savpe_maker_.settings();
+        if (chosen.voice) remember("savpe_maker_voice", *chosen.voice);
+        const std::pair<const char*, std::optional<bool>> flags[] = {{"savpe_maker_doors_first", chosen.doors_first},
+                                                                     {"savpe_maker_arrival_alone", chosen.arrival_alone},
+                                                                     {"savpe_maker_terminus_ahead", chosen.terminus_ahead},
+                                                                     {"savpe_maker_strict", chosen.strict},
+                                                                     {"savpe_maker_express", chosen.express}};
+        for (const auto& [key, value] : flags)
+            if (value) remember(key, *value ? "1" : "0");
     }
 }
 
@@ -17532,8 +17652,9 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
                 const CabView::Blend blend{&cab_switch_frames_before_, &cab_display_values_before_, alpha(),
                                            legacy_ ? legacy_->dragged_switch() : std::nullopt};
                 const auto gauges = air_for(unit, i);
+                const auto by_desk = &unit == &units_.front() ? desk_drawn(i) : std::vector<CabView::DrawnSwitch>{};
                 inside->adjustments(&unit == &units_.front() ? cab_state(i) : nullptr, adjustments, signal_aspect(unit),
-                                    i == cab_before_car_ ? &blend : nullptr, gauges ? &*gauges : nullptr);
+                                    i == cab_before_car_ ? &blend : nullptr, gauges ? &*gauges : nullptr, by_desk);
                 const glm::mat4 to_scene = transform * inside->placement();
                 // TextureChanges a DLL switched on (TexChange SetState): the
                 // cab's image TexID drawn as the change's file. With Change 1
@@ -17605,6 +17726,7 @@ void TrainView::submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary
                 if (auto* cab = engineer_cab()) {
                     const auto first = screen_batches_.size();
                     const auto first_plane = screen_planes_.size();
+                    cab->set_screen_glow(savpe_glow_ && !cab->salon() ? savpe_display(car.key, *car.definition) : std::nullopt);
                     cab->screens(cab_state(i), frame_elapsed_, screen_batches_, &screen_planes_);
                     for (auto b = first; b < screen_batches_.size(); ++b) {
                         for (auto& v : screen_batches_[b].vertices) v.position = glm::vec3{to_scene * glm::vec4{v.position, 1.0f}};
@@ -18437,7 +18559,7 @@ void TrainView::draw_panel() {
             if (legacy_ && legacy_->without_brakes_dll())
                 ImGui::Text(tr("Brakes.dll is not loaded on %d cars of this train."), static_cast<int>(legacy_->without_brakes_dll()));
             if (can_own && own_klub_ == 1) {
-                if (ImGui::Checkbox(tr("КЛУБ: platforms, crossings and limits in the next object line"), &klub_objects_))
+                if (ImGui::Checkbox(tr("КЛУБ: platforms, crossings, switches and limits in the next object line"), &klub_objects_))
                     remember("klub_objects", klub_objects_ ? "1" : "0");
                 ImGui::TextDisabled("%s", klub_objects_ ? tr("(as Brakes.dll's: one within 500 m in place of the target signal)")
                                                         : tr("(off: the line always shows the target signal and its distance)"));
@@ -18472,6 +18594,10 @@ void TrainView::draw_panel() {
                 remember("gauges_openrts_air", gauges_air_ ? "1" : "0");
             ImGui::TextDisabled("%s", tr(gauges_air_ ? "(the gauges named DTM, DTC1, DTC2, DGR show what F5 shows; the others stay the DLL's)"
                                                      : "(as the DLL draws them: its own needles, which may lag or run ahead of F5)"));
+            ImGui::TextDisabled("%s", tr("САВПЭ's screen"));
+            ImGui::SameLine();
+            if (ImGui::Checkbox(tr("blue-green, with a glow##savpe_glow"), &savpe_glow_))
+                remember("savpe_glow", savpe_glow_ ? "1" : "0");
         }
         {
             // The rails' adhesion (adhesion.hpp): traction and, with the realistic
@@ -18593,8 +18719,10 @@ void TrainView::draw_panel() {
             if (savpe_panel_ && !savpe_panel_->powered())
                 ImGui::TextWrapped("%s", tr("The САВПЭ is switched off (its «Сеть» in the cab): it says nothing and shows nothing."));
             else if (savpe_panel_ && !savpe_->device().started())
-                ImGui::TextWrapped("%s", tr("The САВПЭ waits for ПУСК: the first ПУСК gives the welcome; then ТЕСТ takes the pause (the star) off, "
-                                            "the next stop comes 15 s before the departure."));
+                ImGui::TextWrapped("%s", tr("The САВПЭ waits for ПУСК: it gives the welcome and counts the way to the next stop; "
+                                            "then ТЕСТ takes the pause (the star) off, the next stop comes 15 s before the departure."));
+            else if (informer_ && informer_button_ >= 0 && savpe_timetable_ && !savpe_->device().started())
+                ImGui::TextWrapped("%s", tr("The informer waits for its button «ИНФОРМАТОР»: it gives the welcome."));
             // The timetable while driving (also Ctrl+F11).
             if (!coaches && ImGui::Button(savpe_window_.is_open() ? tr("Hide the САВПЭ timetable (Ctrl+F11)") : tr("Show the САВПЭ timetable (Ctrl+F11)")))
                 toggle_savpe_timetable();

@@ -73,6 +73,10 @@ if(WIN32)
             set(_wasmtime_implib "${_wasmtime_dll}")
         endif()
     endif()
+    if(MSVC AND EXISTS "${_wasmtime_implib}")
+        openrts_import_lib_in_build_tree(_wasmtime_implib_local "${_wasmtime_implib}")
+        set(_wasmtime_implib "${_wasmtime_implib_local}")
+    endif()
     add_library(openrts_wasmtime_runtime SHARED IMPORTED GLOBAL)
     set_target_properties(openrts_wasmtime_runtime PROPERTIES
         IMPORTED_LOCATION "${_wasmtime_dll}"

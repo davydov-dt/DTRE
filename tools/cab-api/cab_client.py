@@ -6,6 +6,7 @@
     python cab_client.py set train_brake V        a control into a position
     python cab_client.py set independent_brake 2.4
     python cab_client.py press horn 1.5           a button down for 1.5 s
+    python cab_client.py draw train_brake 2.4     the handle drawn between two positions
 
 In the game: Esc, "Controls", "Desks and joysticks", "Other programs on this
 computer may read and work the cab".
@@ -18,6 +19,13 @@ As a module (a board with needles over a serial port, with pyserial):
             pipe = state.get("train", {}).get("brake_pipe")
             if pipe is not None:
                 port.write(f"{pipe:.3f}\\n".encode())
+
+A real handle: `at` is its place, in the cab's positions from 0:
+
+    if round(at) != position:                     # to the cab: the positions alone
+        position = round(at)
+        cab.say(type="set", control="train_brake", at=position)
+    cab.draw("train_brake", at)                   # to the picture: each time it moves
 """
 
 import argparse
@@ -76,6 +84,11 @@ class Cab:
         where = {"at": position} if isinstance(position, (int, float)) else {"position": position}
         return self.command(type="set", control=control, **where)
 
+    def draw(self, control, at):
+        """Where the real handle stands, in positions from 0, for the picture only; None: the cab's own.
+        Without an answer to wait for: as often as the handle moves."""
+        self.say(type="draw", control=control, at=at)
+
     def press(self, control):
         return self.command(type="press", control=control)
 
@@ -100,7 +113,7 @@ def wait_for_cab(cab):
 
 def main():
     parser = argparse.ArgumentParser(description="openRTS's cab for other programs")
-    parser.add_argument("what", choices=["list", "watch", "set", "press"])
+    parser.add_argument("what", choices=["list", "watch", "set", "press", "draw"])
     parser.add_argument("names", nargs="*")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--hz", type=float, help="changes a second at most (25)")
@@ -146,6 +159,14 @@ def main():
             print("done")
             if smooth:
                 input("held between its positions till this program ends; Enter to end ")
+        elif options.what == "draw":
+            if len(options.names) != 2:
+                parser.error("draw <control> <place, in positions from 0>")
+            control, at = options.names
+            wrong = cab.command(type="draw", control=control, at=float(at))
+            if wrong:
+                sys.exit(wrong)
+            input("drawn there till this program ends or the control moves away; Enter to end ")
         elif options.what == "press":
             if not options.names:
                 parser.error("press <control> [seconds]")

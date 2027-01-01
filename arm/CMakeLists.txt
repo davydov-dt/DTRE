@@ -9,8 +9,9 @@ set_target_properties(openrts_arm PROPERTIES OUTPUT_NAME openrts-arm)
 # openrts_audio: the bells (miniaudio and Opus, nothing of the renderer).
 target_link_libraries(openrts_arm PRIVATE openrts_dispatch openrts_signalling_sim openrts_net openrts_imgui_gl openrts_formats openrts_audio glfw)
 # A real route as the trainer's line (src/route_source.cpp): the route's track database and the
-# line built on it, as the server builds it. No renderer comes with these.
-target_link_libraries(openrts_arm PRIVATE openrts_signalling_route openrts_simulation openrts_core openrts_text openrts_timetables_rts openrts_platform)
+# line built on it, as the server builds it. No renderer comes with these. openrts_assets: the
+# world's tiles (the level crossings on the diagrams).
+target_link_libraries(openrts_arm PRIVATE openrts_signalling_route openrts_simulation openrts_assets openrts_core openrts_text openrts_timetables_rts openrts_platform)
 if(WIN32)
     target_link_libraries(openrts_arm PRIVATE opengl32)
 endif()

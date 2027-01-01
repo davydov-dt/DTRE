@@ -15,6 +15,7 @@ add_library(openrts_viewer_core STATIC
     src/track_view.cpp
     src/crossing_view.cpp
     src/car_works.cpp
+    src/hand_switches.cpp
     src/cargo_view.cpp
     src/object_bounds.cpp
     src/road_traffic.cpp
@@ -48,6 +49,7 @@ add_library(openrts_viewer_core STATIC
     src/editor_pick.cpp
     src/editor_brush_decal.cpp
     src/editor_overlay_decal.cpp
+    src/editor_map_lines.cpp
     src/editor_thumbnails.cpp
     src/consist_look.cpp
     src/consist_pictures.cpp
@@ -74,6 +76,7 @@ add_library(openrts_viewer_core STATIC
     src/cab_view.cpp
     src/cab_screens.cpp
     src/screen_glyphs.cpp
+    src/screen_glow.cpp
     src/engineer.cpp
     src/walk_rules.cpp
     src/rml_render.cpp
@@ -103,10 +106,17 @@ add_library(openrts_viewer_core STATIC
     src/mod_shader_passes.cpp
     src/log_console.cpp)
 openrts_configure_target(openrts_viewer_core)
+# train_view.cpp has more functions and templates than a plain COFF object's 65,279
+# sections hold (C1128).
+if(MSVC)
+    set_source_files_properties(src/train_view.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
 target_include_directories(openrts_viewer_core PUBLIC src)
 target_link_libraries(openrts_viewer_core PUBLIC openrts_assets openrts_industry openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
 # Luau: the trains' displays' scripts (docs/train-displays.md, "The canvas").
 target_link_libraries(openrts_viewer_core PRIVATE openrts_script)
+# The works' switches thrown on foot (hand_switches.cpp).
+target_link_libraries(openrts_viewer_core PRIVATE openrts_signalling_derive)
 # The player's script mods (docs/mods-api.md, game_mods.cpp).
 target_link_libraries(openrts_viewer_core PRIVATE openrts_mods openrts_mods_engine)
 # The helper's cab streams (net_session.cpp) are zlib-packed.

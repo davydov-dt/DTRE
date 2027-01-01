@@ -161,6 +161,7 @@ private:
     void build_status();
     void build_object();
     [[nodiscard]] std::vector<Act> acts(const diagram::Pick& pick) const;
+    [[nodiscard]] std::string routes_over(signalling::RoadId road) const;
 
     void set_directive(Directive directive);
     // The permission to shunt beyond this entry signal that stands (or is being set); null: none.
@@ -212,9 +213,13 @@ private:
         signalling::StretchId stretch = signalling::StretchId::none;
         std::uint8_t track = 0;
         bool farther = false; // the last block drawn past this border: the track's control stands over it
+        int out = 0;          // the way off the station here: +1 to the right, -1 to the left (0: not told)
+        int odd = +1;         // the way the stretch's odd direction (StretchTrack::dir +1) runs here on the diagram
     };
     std::vector<Stub> stubs_;
     [[nodiscard]] const std::string* drawn_as(signalling::SectionId section) const; // its name on this diagram; none: not drawn
+    // The way the interlocking's odd direction runs over the section on this diagram: +1 to the right, -1 to the left.
+    [[nodiscard]] int odd_on_diagram(signalling::SectionId section) const;
     Directive directive_ = Directive::train_route;
     Pending pending_;
     std::vector<Sent> sent_;

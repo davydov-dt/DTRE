@@ -289,7 +289,8 @@ public:
     [[nodiscard]] bool step_held() const noexcept { return stepping() && end_step_; }
 
     // Whole steps.
-    std::vector<ObjectKey> duplicate(std::span<const ObjectKey> keys);
+    // (`commit_now` false: the step left open, the copies dragged on in it.)
+    std::vector<ObjectKey> duplicate(std::span<const ObjectKey> keys, bool commit_now = true);
     void destroy(std::span<const ObjectKey> keys);
     [[nodiscard]] std::string copy(std::span<const ObjectKey> keys);
     // Pasted into the tile of `at` (route metres from its tile), each root

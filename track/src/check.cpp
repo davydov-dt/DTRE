@@ -555,6 +555,7 @@ const char* track_issue_kind_key(const TrackIssueKind kind) noexcept {
     case TrackIssueKind::road: return "road";
     case TrackIssueKind::platform: return "platform";
     case TrackIssueKind::fence: return "fence";
+    case TrackIssueKind::signal_values: return "signal_values";
     }
     return "joint";
 }
@@ -579,6 +580,7 @@ const char* track_issue_kind_name(const TrackIssueKind kind) noexcept {
     case TrackIssueKind::road: return "Roads";
     case TrackIssueKind::platform: return "Platforms";
     case TrackIssueKind::fence: return "Fences";
+    case TrackIssueKind::signal_values: return "Signals' letters";
     }
     return "";
 }

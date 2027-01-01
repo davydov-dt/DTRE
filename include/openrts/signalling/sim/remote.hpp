@@ -59,6 +59,8 @@ public:
     [[nodiscard]] const TrainerState& trainer() const;
     // A real route's line (Line::route): its trains as the server tells them.
     [[nodiscard]] const std::vector<LineTrain>& trains() const;
+    // ... and its level crossings closing and closed.
+    [[nodiscard]] const diagram::CrossingStates& crossings() const;
     // A ДНЦ's console gives a train its number.
     void give_number(const NumberAsk& ask);
     // Where a train's cars go to be worked: the places asked, or an order; the

@@ -217,7 +217,7 @@ namespace {
 
 } // namespace
 
-std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& in) {
+std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& in, const diagram::CrossingStates& crossings) {
     Value v = canon::object();
     Value list = canon::array();
     for (const auto& t : trains) {
@@ -253,10 +253,19 @@ std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructu
         list.items.push_back(std::move(row));
     }
     canon::put(v, "trains", std::move(list));
+    if (!crossings.empty()) {
+        Value rows = canon::array();
+        for (const auto& [id, state] : crossings) {
+            Value row = canon::array();
+            row.items = {canon::number(id), canon::number(static_cast<double>(state))};
+            rows.items.push_back(std::move(row));
+        }
+        canon::put(v, "crossings", std::move(rows));
+    }
     return core::json5::write(v);
 }
 
-std::string trains_from(const std::string_view text, const Infrastructure& in, std::vector<LineTrain>& out) {
+std::string trains_from(const std::string_view text, const Infrastructure& in, std::vector<LineTrain>& out, diagram::CrossingStates* crossings) {
     std::string error;
     const Value v = parse(text, "sig_trains", error);
     if (!error.empty()) return error;
@@ -296,6 +305,15 @@ std::string trains_from(const std::string_view text, const Infrastructure& in, s
             trains.push_back(std::move(t));
         }
     out = std::move(trains);
+    if (crossings) {
+        crossings->clear();
+        if (const Value* list = v.find("crossings"); list && list->is_array())
+            for (const auto& row : list->items) {
+                if (!row.is_array() || row.items.size() < 2) continue;
+                const auto state = canon::integer(&row.items[1]);
+                if (state == 1 || state == 2) (*crossings)[static_cast<int>(canon::integer(&row.items[0]))] = static_cast<diagram::CrossingState>(state);
+            }
+    }
     return {};
 }
 
@@ -491,6 +509,7 @@ struct Room::Impl {
     Tick trains_sent_at = 0;
     // A real line's trains: the host's last list, what the consoles have, the numbers asked.
     std::vector<LineTrain> real_trains;
+    diagram::CrossingStates real_crossings, crossings_sent;
     std::vector<LineTrain> real_sent;
     bool real_known = false;
     Tick real_sent_at = 0;
@@ -792,7 +811,7 @@ struct Room::Impl {
             send(m, T::line, line_text(offer));
             send(m, T::people, wire::people_text(people(), in()));
             if (options.trainer) send(m, T::trainer, trainer_text(trainer_state(*sim), in()));
-            if (options.outside) send(m, T::trains, trains_text(real_trains, in()));
+            if (options.outside) send(m, T::trains, trains_text(real_trains, in(), real_crossings));
             if (m.seated) seat_session(m); // the console came anew on its seat
             return;
         }
@@ -944,12 +963,13 @@ struct Room::Impl {
                 return list;
             };
             const bool changed = !(real_trains == real_sent);
-            const bool due = !real_known || (changed && (sim->tick() >= real_sent_at + trains_period || !(steady(real_trains) == steady(real_sent))));
+            const bool due = !real_known || real_crossings != crossings_sent || (changed && (sim->tick() >= real_sent_at + trains_period || !(steady(real_trains) == steady(real_sent))));
             if (due) {
                 real_known = true;
                 real_sent_at = sim->tick();
                 real_sent = real_trains;
-                const auto text = trains_text(real_trains, in());
+                crossings_sent = real_crossings;
+                const auto text = trains_text(real_trains, in(), real_crossings);
                 for (const auto& m : members)
                     if (m->joined) send(*m, wire::Type::trains, text);
             }
@@ -1110,6 +1130,10 @@ void Room::restart() {
 
 void Room::set_trains(std::vector<LineTrain> trains) {
     impl_->real_trains = std::move(trains);
+}
+
+void Room::set_crossings(diagram::CrossingStates crossings) {
+    impl_->real_crossings = std::move(crossings);
 }
 
 std::vector<Room::NumberGiven> Room::take_numbers() {

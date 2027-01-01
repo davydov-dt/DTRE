@@ -260,6 +260,43 @@ dividing signal") and the third, which is what a straight reception
 shows anyway. The first, a train route through the dividing signal with
 its blue, is not built.
 
+**A mast opens with the lights it has** (rules 19, 2026-12-27; a dispatcher
+among the testers: Краснодар-1's НII onto the stretch, two yellows with the
+upper one flashing in the game and not one lamp lit on the console's diagram).
+The rules above are for a mast with every lens they speak of; the routes'
+authors stand masts with fewer, and the game's own head draws only what it has:
+- two yellows and no green (НII, ЧМI; an additional entry signal «Ж К Ж»): two
+  yellows whatever the way, the upper one flashing with the next signal open;
+  onto the wrong track the yellow and the lunar white;
+- one yellow and no green: the yellow, flashing with the next signal open; for a
+  departure from a mast with a lunar white and no blue, the two together. A
+  route signal with such a mast shows one yellow (Немцово's НМ2А onto track II,
+  2026-12-28, a dispatcher among the testers), its white being the invitation
+  and the shunting;
+- a green and no yellow: the green, whatever is ahead.
+
+**A block ends where the game's does** (rules 20, 2026-12-27; a dispatcher among
+the testers: Краснодар-1's НII open on the console and red in the game). A
+stretch is cut into sections at every joint: at the block signals either way, at
+a switch on the stretch, at a barrier signal of a crossing. The game's own signals
+know fewer borders: a head looks along the track up to the next head of
+`SIGFN_NORMAL` facing the same way, and stays red while a train is anywhere before
+it. So the block is that long here too. НII looks over ЧД-1, the switch section
+9СП and ЧД-2, up to the block signal 1; before, only ЧД-1 was asked for, and НII
+opened on the console with a train still on ЧД-2.
+- A border is a head of `SIGFN_NORMAL` with a name or without one: the dark heads
+  against the traffic, for the cab signal, are borders as well.
+- A barrier signal (`SIGFN_INFO`) and a joint with no head of its own that way are
+  none: the block runs on past them, and the console shows such a signal dark.
+- A route whose sigcfg does not read keeps a border at every joint.
+
+**A green and red mast onto a depot's track** (въездной, rules 21, 2026-12-28; a
+dispatcher among the testers). Where such a mast stands before a depot's or a park's
+tracks and no train has a way on past it, it is no exit signal: it shows green for a
+shunting route onto the track past it, whichever signal that route starts from, and
+red otherwise. How it is told from an exit signal is in
+`native-signalling-implementation.md`, "A signal onto a depot's track".
+
 **Luau:** a rules module may be Luau (a pure function, no writes to the
 world, a time budget), for other countries. The CIS module is C++ with
 tables. The automation (a dispatcher algorithm, an LLM on top) is a
@@ -371,6 +408,17 @@ station's topology:
   holds empty rows across the whole of it; kept only where no crossing,
   overlap or bad switch is added (on a console, no label over another
   either).
+- **Main tracks straight, crossovers short, at every station** (a
+  dispatcher among the testers, 2026-12-27, by a photo of a real panel):
+  a main track goes straight at a switch and over switches, the branch is
+  what turns off («Сверху 1 и 2 главные пути изломаны. Это нормально… а
+  вот стрелками и по стрелкам ломать нельзя!!!»); it bends only between
+  two switches. A crossover is short, between rows side by side, never
+  drawn across the whole park (Околицы's 63/69: «можно левее перенести и
+  не делать его таким длинным»). A way goes beside its neighbours, with no
+  needless climb over empty rows («зачем такое корыто», 2026-12-28). What is done and what is left:
+  native-signalling-implementation.md, "The main lines straight over
+  their switches".
 - **What it shows**, as a workstation's diagram (a dispatcher among the
   testers, 2026-12-13): a train route set green, a shunting route yellow,
   a track or section occupied red, free grey, an occupancy shown within

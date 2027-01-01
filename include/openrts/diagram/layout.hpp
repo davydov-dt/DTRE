@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -53,6 +54,10 @@ struct SwitchGlyph {
     float stroke_from = 0.32f;
     float stroke_to = 1.0f;
     bool other_side = false;
+    // A trap switch («сбрасывающая», «СС»): its plus leads into a short dead end, drawn as a stub with no stop; its
+    // number is red with «СС» after it (a console's photograph from a dispatcher among the testers, 2026-12-29).
+    bool trap = false;
+    [[nodiscard]] std::string text() const { return trap ? number + "СС" : number; } // as drawn
 };
 
 enum class SignalKind : std::uint8_t { entry, exit, block, shunt, route };
@@ -120,6 +125,30 @@ struct BareLine {
     Point b;
 };
 
+// A level crossing over the station's tracks (a tester 2026-12-28; signalling/route_crossings.hpp): a road drawn
+// across them, no lamps and no buttons. Tracks far apart along the diagram have a piece of it each.
+struct LevelCrossing {
+    int id = -1;           // its number in what the server tells of the crossings' states; -1: none is told
+    std::string text;      // its name; empty: the console's own word for one
+    std::vector<Point> at; // on each track it crosses
+    // From one of its places to the next in the list the road goes on, the second under the first: straight
+    // down however far, or aslant no farther than this.
+    static constexpr double rows = 3.0, least_rows = 0.4, columns = 1.5;
+    [[nodiscard]] static bool straight(const Point upper, const Point lower) noexcept {
+        const double aside = upper.x - lower.x;
+        return upper.y - lower.y > least_rows - 1e-6 && aside < 1e-3 && aside > -1e-3;
+    }
+    [[nodiscard]] static bool goes_on(const Point upper, const Point lower) noexcept {
+        const double down = upper.y - lower.y, aside = upper.x - lower.x;
+        return straight(upper, lower) || (down > least_rows - 1e-6 && down < rows + 1e-6 && aside < columns + 1e-6 && aside > -columns - 1e-6);
+    }
+};
+// What its road shows (a dispatcher among the testers, 2026-12-28): no red bars at its ends, open; flashing,
+// it is closing; steady, closed.
+enum class CrossingState : std::uint8_t { open, closing, closed };
+// By LevelCrossing::id, those not open.
+using CrossingStates = std::map<int, CrossingState>;
+
 // A route of the mock-ups (stand-in for the interlocking's, stage 1): its
 // path through the grid and its switches' positions.
 struct RouteDef {
@@ -142,6 +171,7 @@ struct Layout {
     std::vector<DirectionMark> direction_marks;
     WireCover wire = WireCover::unknown;
     std::vector<BareLine> bare; // straight stretches of the tracks with no wire over them, each on a piece's line
+    std::vector<LevelCrossing> level_crossings;
     std::vector<RouteDef> routes;
     // The whole station's window, grid units: x0, y0 (bottom), x1, y1 (top).
     double view[4] = {-3.4, -5.9, 64.2, 7.5};
@@ -159,13 +189,22 @@ struct Layout {
         int stretch_dir = 0;
     };
     std::vector<Piece> pieces;  // the tracks cut at the switches' points
-    std::vector<Point> joints;  // insulated joints: where two sections meet, not at a switch
+    std::vector<Point> joints;  // insulated joints: where two sections meet, not at a switch nor inside a double slip
+    // Of them, where two lines cross with a joint in each (a crossing of two crossovers): a console shows an
+    // upright gap there, the halves on either side of it ending in it, not two lines one over the other.
+    std::vector<Point> crossings;
 
     [[nodiscard]] const SwitchGlyph* find_switch(std::string_view number) const noexcept;
     [[nodiscard]] const SignalGlyph* find_signal(std::string_view name) const noexcept;
     [[nodiscard]] const RouteDef* find_route(std::string_view name) const noexcept;
     // The switch whose point is at p.
     [[nodiscard]] const SwitchGlyph* switch_at(Point p) const noexcept;
+    // What a switch's number keeps to the other side of its plus way from: its minus way. A double slip's four
+    // switches have theirs along the plus one as far as the slip's middle, to no side of it: there the other
+    // line's switch at the same end, so that each number stands in one of the two wide angles.
+    [[nodiscard]] Point number_away_from(const SwitchGlyph& sw) const noexcept;
+    // A double slip's switch: the other line's switch at the same end of it; else none.
+    [[nodiscard]] const SwitchGlyph* slip_partner(const SwitchGlyph& sw) const noexcept;
     // Which way of switch `sw` a piece from `from` (its point) towards `to` takes.
     [[nodiscard]] static Branch branch_of(const SwitchGlyph& sw, Point from, Point to) noexcept;
     // The track's direction at p (unit, x >= 0), from the pieces it lies on:

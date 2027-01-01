@@ -31,6 +31,7 @@
     src/route_world.cpp
     src/route_file_writer.cpp
     src/world_binary.cpp
+    src/simis_inflate.cpp
     src/environment.cpp
     src/route_grass.cpp
     src/terrain.cpp
@@ -46,6 +47,8 @@
     src/jpeg_file.cpp
     src/msts_geo.cpp
     src/route_geo.cpp
+    src/xml_reader.cpp
+    src/geo_marks.cpp
     "${PROJECT_SOURCE_DIR}/third_party/basisu/basisu_transcoder.cpp")
 openrts_configure_target(openrts_formats)
 target_include_directories(openrts_formats PRIVATE "${PROJECT_SOURCE_DIR}/third_party/basisu")

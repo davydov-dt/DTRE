@@ -605,4 +605,21 @@ RouteContent::Stats RouteContent::stats() const {
     return impl_->stats;
 }
 
+std::vector<formats::WorldObjectPlacement> level_crossing_objects(const core::Vfs& vfs, const core::VirtualPath& route, const formats::TrackDatabase& tdb) {
+    std::set<RouteContent::TileKey> tiles;
+    for (const auto& item : tdb.items)
+        if (item.kind == formats::TrackItemKind::level_crossing && item.has_position) tiles.emplace(item.tile_x, item.tile_z);
+    std::vector<formats::WorldObjectPlacement> out;
+    if (tiles.empty()) return out;
+    const auto content = RouteContent::open(vfs, route);
+    for (const auto& [x, z] : tiles) {
+        const auto file = content->world_tile_file(x, z);
+        if (!file) continue;
+        auto tile = content->read_world_tile(*file);
+        for (auto& object : tile.objects)
+            if (object.kind == formats::WorldObjectKind::level_crossing) out.push_back(std::move(object));
+    }
+    return out;
+}
+
 } // namespace openrts::assets

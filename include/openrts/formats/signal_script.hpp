@@ -77,7 +77,7 @@ struct SignalScriptFile {
 // scripts of its signal types are compiled, as RTS does; a second script for
 // a type is reported and skipped.
 [[nodiscard]] SignalScriptFile compile_signal_scripts(std::string_view bytes, const SignalConfig* config = nullptr);
-// Every ScriptFile of the config, in order (paths relative to the route).
+// The config's script files, in order (paths relative to the route).
 [[nodiscard]] SignalScriptFile load_signal_scripts(const core::Vfs& vfs, const core::VirtualPath& route,
                                                    const SignalConfig& config);
 

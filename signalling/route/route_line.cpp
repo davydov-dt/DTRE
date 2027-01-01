@@ -2,7 +2,10 @@
 
 #include <openrts/signalling/route_line.hpp>
 
+#include <openrts/signalling/crossing_watch.hpp>
+
 #include <openrts/formats/route_database.hpp>
+#include <openrts/formats/route_world.hpp>
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
@@ -28,6 +31,83 @@ double since(const std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
 }
 
+// The binding's spans as a station's console draws them. A switch's part before a throat's part with no
+// switch (Section::plain) is some 50 m, on a long piece less than the gap a way not set is drawn with
+// (diagram/src/draw.cpp): their joint is drawn this many columns from the switch at least, but no farther
+// than a third of a piece between two switches, a half of any other. A drawing only: a train is found by
+// the metres of the binding.
+struct DrawnSpans {
+    using Spans = std::vector<RouteBinding::Span>;
+    const RouteBinding& binding;
+    std::map<std::uint32_t, Spans> moved;
+
+    DrawnSpans(const RouteLine& line, const diagram::BuildResult& built) : binding(line.binding) {
+        constexpr double least = 0.8;
+        const auto& in = *line.infra;
+        struct Run {
+            double lo, hi, columns;
+        };
+        std::map<std::uint32_t, std::vector<Run>> drawn; // by TDB node, along it
+        for (std::size_t k = 0; k < built.layout.tracks.size() && k < built.source.pieces.size(); ++k) {
+            const auto& src = built.source.pieces[k];
+            const auto& t = built.layout.tracks[k];
+            if (src.edge == diagram::no_edge || std::abs(src.to - src.from) < 1e-6) continue;
+            drawn[src.tdb].push_back({std::min(src.from, src.to), std::max(src.from, src.to), std::hypot(t.b.x - t.a.x, t.b.y - t.a.y)});
+        }
+        const auto section = [&](const RouteBinding::Span& s) -> const Section& { return in.at(in.edges[s.edge].section); };
+        // Is the joint at a span's end an assumed one, no signal there, and a switch's part past it?
+        const auto assumed = [&](const RouteBinding::Span& s, const bool at_from, const RouteBinding::Span& past) {
+            const auto& e = in.edges[s.edge];
+            const auto node = s.forward == at_from ? e.a : e.b;
+            return in.signal_at(node, +1) == SignalId::none && in.signal_at(node, -1) == SignalId::none && !section(past).switches.empty();
+        };
+        for (auto& entry : drawn) {
+            const auto tdb = entry.first;
+            auto& runs = entry.second;
+            const auto it = binding.pieces.find(tdb);
+            if (it == binding.pieces.end() || std::none_of(it->second.begin(), it->second.end(), [&](const auto& s) { return section(s).plain(); })) continue;
+            std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.lo < b.lo; });
+            const auto columns_to = [&](const double metres) {
+                double c = 0.0;
+                for (const auto& r : runs) c += r.columns * std::clamp((metres - r.lo) / (r.hi - r.lo), 0.0, 1.0);
+                return c;
+            };
+            const auto metres_at = [&](double c) {
+                for (const auto& r : runs) {
+                    if (c <= r.columns && r.columns > 0.0) return r.lo + (r.hi - r.lo) * c / r.columns;
+                    c -= r.columns;
+                }
+                return runs.back().hi;
+            };
+            auto spans = it->second;
+            for (std::size_t i = 0; i < spans.size(); ++i) {
+                if (!section(spans[i]).plain()) continue;
+                // The part is spans i to j, a switch's parts k to i - 1 before it and j + 1 to n after it.
+                std::size_t j = i, k = i, n = i;
+                while (j + 1 < spans.size() && &section(spans[j + 1]) == &section(spans[i])) ++j;
+                n = j;
+                if (i > 0 && assumed(spans[i], true, spans[i - 1]))
+                    while (k > 0 && &section(spans[k - 1]) == &section(spans[i - 1])) --k;
+                if (j + 1 < spans.size() && assumed(spans[j], false, spans[j + 1]))
+                    while (n + 1 < spans.size() && &section(spans[n + 1]) == &section(spans[j + 1])) ++n;
+                const double begin = columns_to(spans[k].from), end = columns_to(spans[n].to);
+                const double want = std::min(least, (end - begin) / (k < i && n > j ? 3.0 : 2.0));
+                if (want > 1e-3 && k < i && columns_to(spans[i].from) - begin < want)
+                    spans[i - 1].to = spans[i].from = std::min(metres_at(begin + want), (spans[i].from + spans[i].to) / 2);
+                if (want > 1e-3 && n > j && end - columns_to(spans[j].to) < want)
+                    spans[j].to = spans[j + 1].from = std::max(metres_at(end - want), (spans[j].from + spans[j].to) / 2);
+                i = j;
+            }
+            moved.emplace(tdb, std::move(spans));
+        }
+    }
+    [[nodiscard]] const Spans* find(const std::uint32_t tdb) const {
+        if (const auto it = moved.find(tdb); it != moved.end()) return &it->second;
+        const auto it = binding.pieces.find(tdb);
+        return it != binding.pieces.end() ? &it->second : nullptr;
+    }
+};
+
 } // namespace
 
 void add_white_lenses(RouteTrack& track, const formats::TrackDatabase& tdb, const formats::SignalConfig& config) {
@@ -51,6 +131,20 @@ void add_white_lenses(RouteTrack& track, const formats::TrackDatabase& tdb, cons
             white = simulation::white_lens_apart(types, types_of(o), config);
         }
         if (white) s.lenses += "Б";
+    }
+}
+
+void mark_block_ends(RouteTrack& track, const formats::TrackDatabase& tdb, const formats::SignalConfig& config) {
+    using BlockEnd = RouteTrack::Signal::BlockEnd;
+    for (auto& s : track.signals) {
+        bool unknown = s.items.empty();
+        s.block_end = BlockEnd::no;
+        for (const auto item : s.items) {
+            const auto* type = item < tdb.items.size() ? config.find_type(tdb.items[item].name) : nullptr;
+            if (!type) unknown = true;
+            else if (type->function == formats::SignalFunction::normal) s.block_end = BlockEnd::yes;
+        }
+        if (unknown && s.block_end == BlockEnd::no) s.block_end = BlockEnd::unknown;
     }
 }
 
@@ -93,21 +187,22 @@ diagram::Layout console_layout(const RouteLine& line, const std::size_t station,
             if (other.starts_with(prefix)) return other.substr(prefix.size());
         return {};
     };
+    const DrawnSpans drawn(line, built);
     // The builder's name of a section: the interlocking's names of its track, by the metres under each.
     std::map<std::string, std::map<std::string, double>> renamed;
     std::vector<diagram::TrackPiece> tracks;
     for (std::size_t k = 0; k < built.layout.tracks.size(); ++k) {
         const auto& piece = built.layout.tracks[k];
         const auto* src = k < source.pieces.size() && source.pieces[k].edge != diagram::no_edge ? &source.pieces[k] : nullptr;
-        const auto spans = src ? line.binding.pieces.find(src->tdb) : line.binding.pieces.end();
+        const auto* spans = src ? drawn.find(src->tdb) : nullptr;
         struct Part {
             double t0 = 0.0, t1 = 0.0; // along the piece, a to b
             std::string section;
         };
         std::vector<Part> parts;
-        if (src && spans != line.binding.pieces.end() && std::abs(src->to - src->from) > 1e-6) {
+        if (spans && std::abs(src->to - src->from) > 1e-6) {
             const double lo = std::min(src->from, src->to), hi = std::max(src->from, src->to);
-            for (const auto& span : spans->second) {
+            for (const auto& span : *spans) {
                 const double a = std::max(lo, span.from), b = std::min(hi, span.to);
                 if (b - a < 0.5 && b - a < (hi - lo) * 0.5) continue; // a touch at a joint
                 auto name = name_of(in.edges[span.edge].section);
@@ -156,7 +251,16 @@ diagram::Layout console_layout(const RouteLine& line, const std::size_t station,
         if (text_too && label.text == label.section) label.text = best->first;
         label.section = best->first;
     };
-    for (auto& l : out.track_labels) follow(l, false);
+    for (auto& l : out.track_labels) {
+        const auto was = l.section;
+        follow(l, false);
+        // Of two tracks of one number each label has its own one's section, the one it stands over.
+        if (std::count_if(built.layout.track_labels.begin(), built.layout.track_labels.end(), [&](const diagram::Label& o) { return o.section == was; }) < 2) continue;
+        const auto under = std::find_if(out.tracks.begin(), out.tracks.end(), [&](const diagram::TrackPiece& t) {
+            return std::abs(t.a.y - l.at.y) < 1e-6 && std::abs(t.b.y - l.at.y) < 1e-6 && std::min(t.a.x, t.b.x) <= l.at.x && std::max(t.a.x, t.b.x) >= l.at.x;
+        });
+        if (under != out.tracks.end() && renamed[was].contains(under->section)) l.section = under->section;
+    }
     for (auto& l : out.section_labels) follow(l, true);
     // The switches by their junctions.
     std::map<std::uint32_t, SwitchId> by_junction;
@@ -194,6 +298,7 @@ diagram::Layout console_layout(const RouteLine& line, const std::size_t station,
     out.wire = line.wire.cover;
     out.bare = bare_lines(built, line.wire);
     out.finish();
+    out.level_crossings = crossing_signs(built, out, line.crossings);
     return out;
 }
 
@@ -266,6 +371,7 @@ std::map<std::uint32_t, std::vector<diagram::Point>> console_shapes(const RouteL
     if (station >= line.diagrams.size() || !line.diagrams[station].made) return shapes;
     const auto& built = line.diagrams[station].built;
     const auto& source = built.source;
+    const DrawnSpans drawn(line, built);
     // A part of an edge on one drawn piece: its ends as the edge runs (a to b), and how far along the edge's own span.
     struct Part {
         std::uint32_t tdb = 0;
@@ -277,14 +383,14 @@ std::map<std::uint32_t, std::vector<diagram::Point>> console_shapes(const RouteL
         const auto& piece = built.layout.tracks[k];
         const auto& src = source.pieces[k];
         if (src.edge == diagram::no_edge || std::abs(src.to - src.from) < 1e-6) continue;
-        const auto spans = line.binding.pieces.find(src.tdb);
-        if (spans == line.binding.pieces.end()) continue;
+        const auto* spans = drawn.find(src.tdb);
+        if (!spans) continue;
         const double lo = std::min(src.from, src.to), hi = std::max(src.from, src.to);
         const auto at = [&](const double offset) {
             const float t = static_cast<float>((offset - src.from) / (src.to - src.from));
             return diagram::Point{piece.a.x + (piece.b.x - piece.a.x) * t, piece.a.y + (piece.b.y - piece.a.y) * t};
         };
-        for (const auto& span : spans->second) {
+        for (const auto& span : *spans) {
             const double a = std::max(lo, span.from), b = std::min(hi, span.to);
             if (b - a < 1e-3) continue;
             if (span.forward) parts[span.edge].push_back({src.tdb, a - span.from, at(a), at(b)});
@@ -375,14 +481,20 @@ ConsoleFiles console_files(const RouteLine& line, const std::string_view name, c
 
 RouteLineResult build_route_line(const simulation::TrackNetwork& network, const formats::RouteDatabase& database,
                                  const std::span<const diagram::Edit> edits, const RouteBuildOptions& options, const formats::SignalConfig* lamps,
-                                 const simulation::Electrification* wire) {
+                                 const simulation::Electrification* wire, const std::vector<formats::WorldObjectPlacement>* world,
+                                 const float route_limit, const RouteCorrections& corrections) {
     RouteLineResult result;
     auto line = std::make_shared<RouteLine>();
     auto t0 = std::chrono::steady_clock::now();
     line->track = route_track(network, database);
-    if (lamps && lamps->ok()) add_white_lenses(line->track, network.database(), *lamps);
+    line->correction_notes = mark_trap_switches(line->track, corrections);
+    if (lamps && lamps->ok()) {
+        add_white_lenses(line->track, network.database(), *lamps);
+        mark_block_ends(line->track, network.database(), *lamps);
+    }
     line->stations = derive_stations(line->track, network, database);
     if (wire) line->wire = route_wire(line->track, *wire);
+    if (world) line->crossings = route_crossings(network.database(), *world);
     line->derive_ms = since(t0);
     t0 = std::chrono::steady_clock::now();
     line->diagrams.resize(line->stations.stations.size());
@@ -393,6 +505,7 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
         try {
             d.slice = diagram::slice(line->track, line->stations.stations[i]);
             if (d.slice.edges.empty()) return;
+            d.slice.roads = crossing_roads(line->crossings);
             // For the ДСП's console: its own spacing (the testers on the first real station:
             // the switches and the signals were pressed into one another).
             d.built = diagram::build(d.slice, edits, diagram::console_spacing);
@@ -424,6 +537,8 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
         result.error = std::move(built.error);
         return result;
     }
+    if (world && !line->crossings.empty())
+        built.infra->set_road_crossings(road_crossings(network, line->crossings, *world, *built.infra, built.binding, route_limit));
     line->infra = std::move(built.infra);
     line->binding = std::move(built.binding);
     result.line = std::move(line);

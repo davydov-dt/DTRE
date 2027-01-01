@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -177,8 +178,17 @@ public:
     // What the needle of `display` shows: `value` of its DLL, or for the air
     // gauges by their names the model's air (null: none).
     [[nodiscard]] static float gauge_value(const formats::CabDisplay& display, float value, const AirGauges* air);
+    // A switch drawn where the player's own desk or program has its real
+    // handle (Desks::drawn), not where `state` has it: its State, between
+    // two as well. As it is, not blended: any easing is seen as a handle
+    // behind the hand. A key that is out stays out.
+    struct DrawnSwitch {
+        std::uint32_t id{};
+        float state{};
+    };
     void adjustments(const dllhost::CarOutput* state, std::vector<renderer::NodeAdjustment>& out,
-                     std::uint32_t aspect = 0, const Blend* blend = nullptr, const AirGauges* air = nullptr) const;
+                     std::uint32_t aspect = 0, const Blend* blend = nullptr, const AirGauges* air = nullptr,
+                     std::span<const DrawnSwitch> drawn = {}) const;
     // The displays' blinking (DisplayFade's second value) over `elapsed` s.
     void step_displays(float elapsed);
     // The driver's seat (Pos1 of the first chair), in the engine's shape coordinates.
@@ -197,6 +207,10 @@ public:
         screens_->build(state, elapsed, out, &off, planes);
         // The wheel's pick_screen reads these: a caller's list is kept here too.
         if (planes != &screen_planes_) screen_planes_ = *planes;
+    }
+    // The SCREEN display whose texts glow (CabScreens::set_glow); none: none of them.
+    void set_screen_glow(const std::optional<std::uint32_t> display) noexcept {
+        if (screens_) screens_->set_glow(display);
     }
     // The SCREEN labels the last screens() call laid out (CabScreens::labels_seen); null: no screens.
     [[nodiscard]] const CabScreens* screen_layout() const noexcept { return screens_.get(); }

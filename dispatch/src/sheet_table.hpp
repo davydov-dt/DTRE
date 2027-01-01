@@ -20,6 +20,7 @@ struct SheetTable {
     std::vector<int> right;          // the columns of figures: to the right
     int freeze = 0;                  // the first columns that stay in sight when it scrolls sideways
     bool total = false;              // the last row is the sum of the others
+    std::vector<std::size_t> heads;  // rows that head those under them, with their sum
     // Rows that a click marks; none: they are only read.
     std::function<bool(std::size_t row)> marked;
     std::function<void(std::size_t row)> click;

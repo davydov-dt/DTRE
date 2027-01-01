@@ -29,6 +29,7 @@ inline constexpr double reference_yscale = 1.22;
 // column) takes about half the columns it takes at reference_unit.
 inline constexpr double park_label_room = 0.55;
 inline constexpr double stub_columns = 3.0; // a stretch's two arrows past the entry
+inline constexpr double access_columns = 1.0; // a console's: an access track past the last thing on it, its name beside its end
 
 struct Node {
     enum class Kind : std::uint8_t { switch_, end, cut, joint };
@@ -73,7 +74,7 @@ struct Edge {
     // crosses between the rows; none: the diagonal at an end.
     std::uint32_t bend = none;
     double bend_s = 0.0;
-    int lead_lo = 0, lead_hi = 0; // a bend's least level part at the low and high end
+    int lead_lo = 0, lead_hi = 0; // a bend's least level part at the low and high end (no bend: the level part's in all)
     bool pure = false;            // one diagonal end to end (it diverges at both its switches)
     // The rows the geometry gives along it, from its low end: (s, row).
     std::vector<std::array<double, 2>> profile;
@@ -92,7 +93,10 @@ struct Edge {
 // curve to the line across. Laid out as one symbol: the level line's two
 // switches on its row, the other line's a row over it at one end and a row
 // under it at the other, its two pieces crossing as an X, the two ends
-// each in one column.
+// each in one column. The crossing line runs a step along the level one in
+// the middle, as a console on site has it: a slip, not a crossing without
+// switches (a photograph from the author of the consoles' rules, 2026-12-28).
+inline constexpr double slip_step = 0.4; // columns
 struct Slip {
     std::uint32_t lw = 0xFFFFFFFFu, le = 0xFFFFFFFFu; // the level line's switches, low s and high s
     std::uint32_t dw = 0xFFFFFFFFu, de = 0xFFFFFFFFu; // the crossing line's
@@ -144,6 +148,22 @@ struct BandItem {
     int half = 0;
 };
 
+// A ladder of switches (стрелочная улица): each sends a track off to one side, the same one all along, and
+// the line goes on to the next switch by its other way. Drawn as one slanting line, each switch on the row
+// of the track it sends off (testers 2026-12-28, Краснодар-1's 37, 39, 45 and 59-75: some lay level, and
+// their tracks climbed from them one after another; its 47-53 «сделаны отлично»). streets.cpp.
+inline constexpr std::size_t least_ladder = 2; // its switches: three tracks
+struct Street {
+    struct Switch {
+        std::uint32_t node = 0;
+        int side = 0;                    // the port of the way it sends off
+        std::uint32_t run = 0xFFFFFFFFu; // the body run whose row that way lies on
+    };
+    int dir = 0; // the way its rows go from the first switch (entered by its stem) to the last: +1 up, -1 down
+    std::vector<Switch> switches;
+    std::uint32_t last = 0xFFFFFFFFu; // the run the last switch's other way leads to
+};
+
 struct Work {
     const Slice* slice = nullptr;
     BuildOptions options;
@@ -174,9 +194,19 @@ struct Work {
         bool below = false; // under its line: a platform's bar over it (labels_off_platforms)
     };
     std::vector<TrackLabel> track_labels;
+    // Two tracks of one number, each on a line of its own: the number over the longest only, over those with a
+    // level piece between two nodes of their row too, over all of them (labels.cpp; build.cpp, on the finished
+    // drawing).
+    enum class Numbers : std::uint8_t { one, level, each };
+    Numbers numbers = Numbers::one;
     std::vector<std::pair<int, int>> row_edits;    // unit, amount
     std::vector<std::pair<std::uint32_t, int>> column_edits; // node, amount
     bool keep_blocks = false; // a node's block on its row kept whole (columns.cpp)
+    // Where the main lines may step a row (main_steps' joints), in the drawings held against one that is
+    // there already (build.cpp); anywhere at a switch without.
+    std::optional<std::set<std::pair<std::uint32_t, std::uint32_t>>> main_joints;
+    bool join_slips = false; // a double slip's level line one line through it, whatever its two sides are (rows.cpp)
+    bool free_crossings = false; // lines that cross on site have no order between them on a row they share (columns.cpp)
     // Every numbered track at the station's scale (columns.cpp; build.cpp sets it for the
     // finished drawing's last solution only).
     bool length_rule = false;
@@ -184,6 +214,16 @@ struct Work {
     // in its window on the drawing as the columns stand; each try of the length rule kept only where
     // this does not grow, as its faults.
     std::function<std::size_t(Work&)> label_pairs;
+    // The level crossings' roads each in one column, on the finished drawing's columns (columns.cpp; build.cpp
+    // sets it for one more solution). By the slice's road: the tracks it meets here, those in its column.
+    bool road_rule = false;
+    struct RoadDrawn {
+        std::size_t tracks = 0, in_line = 0;
+    };
+    std::vector<RoadDrawn> roads_drawn;
+    // The signals that stand abreast before a throat (abreast_signals) each group in one column, on the finished
+    // drawing's columns (columns.cpp; build.cpp sets it for one more solution).
+    bool abreast_rule = false;
     // The labels' order along each row the finished drawing's columns were solved with (build.cpp).
     std::vector<double> column_order;
     // A track's labels on the side of its line with no platform's bar near it (labels.cpp,
@@ -242,6 +282,13 @@ struct Work {
     // them (null: count_crossings works them out itself).
     std::shared_ptr<const std::set<std::pair<std::uint32_t, std::uint32_t>>> real_edge_pairs;
     std::vector<std::vector<std::uint32_t>> adjacent; // node -> edges
+    // The ladders drawn as slanting lines (find_streets; build.cpp), and by node the port of the way that
+    // leaves its switch level there, 0 none (place_free_nodes).
+    std::vector<Street> streets;
+    std::vector<char> street_side;
+    // The edges of the main lines (main_lines.cpp): level at the switches they pass, a bend only
+    // between them (choose_drawing). Empty: none.
+    std::vector<char> main_edges;
     std::vector<bool> placed;                       // a node's row is known
     Report* report = nullptr;
     int min_row = 0, max_row = 0;
@@ -269,6 +316,13 @@ void find_runs(Work& w);
 // The double slips: four switches whose through pieces cross (found by the
 // geometry, told from a scissors crossover by which pieces go straight on).
 void find_slips(Work& w);
+// Which of a slip's two through pieces is its level line: `level`, and `crossing` across it. find_slips
+// takes the one along the station's way there; build() turns a slip where the station lies better so.
+// The ways to two slips' crossing lines cross on site (Околицы's 126-118 and 128-120, to the slips of
+// the tracks 43-64 and 42-63): their level lines three rows apart, a row for each slip's half and one
+// for that crossing.
+[[nodiscard]] bool slip_ways_cross(const Work& w, const Slip& a, const Slip& b);
+void set_slip_lines(Work& w, Slip& sp, std::uint32_t level, std::uint32_t crossing);
 void assign_rows(Work& w);
 // The rows' empty rows between neighbours: over the relations, (the empty rows between the
 // two)² / (1 + metres across / 6)², as the rows' descent weighs them.
@@ -320,6 +374,21 @@ struct DrawnFaults {
     std::set<std::uint32_t> switches;
 };
 
+// columns.cpp
+// The columns drawn past a cut (Node::stub not 0), and whether it is an access track's end on a console with
+// nothing of the station farther out on its row, as the rows are now: that ends right there and its name stands
+// past it. One amid the station (a depot's) is drawn as a stretch's: its name over it.
+[[nodiscard]] bool ends_access(const Work& w, std::uint32_t node);
+[[nodiscard]] double past_the_cut(const Work& w, std::uint32_t node);
+// The other track to the same works' hand switch (Slice::Node::left_out), on the row right under this end's: one name
+// between the two.
+[[nodiscard]] bool names_two(const Work& w, std::uint32_t node);
+// The signals of one kind that face the station side by side on its lines in, before the first switch: the
+// entries, the shunting ones (Немцово's М1, М3, М5 and М7). Each group's nodes by their rows, one a line.
+[[nodiscard]] std::vector<std::vector<std::uint32_t>> abreast_signals(const Work& w);
+// Those of the groups drawn in one column.
+[[nodiscard]] std::size_t abreast_in_column(const Work& w, const std::vector<std::vector<std::uint32_t>>& groups);
+
 // near_rows.cpp
 // The empty rows between near neighbours (2.5-8 m apart on the ground, no platform between)
 // closed: the rows with the least of them, no platform's gap wider, no line out of its order,
@@ -344,17 +413,74 @@ struct NearRuns {
     double metres = 0.0;
 };
 [[nodiscard]] std::vector<NearRuns> near_runs(const Work& w);
+// The ways between the lines no higher than they must be (a dispatcher among the testers, 2026-12-27, on
+// Околицы's 67-73: «зачем такое корыто»): the rows as close_near_gaps finds them, and each row over one that
+// a way climbs between the lines at its ends costs too. A line held up, or down, by nothing comes to
+// its neighbours. nullopt: no line moves.
+[[nodiscard]] std::optional<Work> close_climbs(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held,
+                                               const std::vector<std::vector<std::uint32_t>>& mains);
+// The rows the ways climb on a drawing, the first of each not counted (Report::Climbs).
+[[nodiscard]] std::size_t climbs(const Work& w);
+// The rows a line goes up over what it leads to on both its sides, or down under it, and comes back by the
+// straight ways («корыто»: Околицы's 38-34 four rows over 22 and М5's track): of stretches shorter than `metres`.
+[[nodiscard]] std::size_t humps(const Work& w, double metres);
+// What the rows cost by the terms of near_rows.cpp's sums, in metre-rows: the empty ones between near
+// neighbours, the ones the ways climb, the ones the main lines step; and the humps.
+[[nodiscard]] long long rows_cost(const Work& w, const std::vector<std::vector<std::uint32_t>>& mains);
 // Why each gap left is there (SpacingGap::why, `by`): what the rows found from `from` with `held`
 // would pay with that pair closed; `kept`: the drawing on them is the one the gaps are of.
 void near_gap_reasons(const Work& from, const std::vector<NearRuns>& near, const HeldFaults& held, bool kept, std::vector<SpacingGap>& gaps);
-[[nodiscard]] std::optional<Work> close_near_gaps(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held);
+// `mains`: the station's main lines (main_lines), which step no more than they do.
+[[nodiscard]] std::optional<Work> close_near_gaps(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held,
+                                                  const std::vector<std::vector<std::uint32_t>>& mains);
+// The rows with the main lines level wherever what is above what allows it, the rest moved round them
+// as little as it may be; the station may grow taller. `only`: that line alone, the others as they are
+// (none: all of them); `joint`: that place of it alone, before its run of that number (none: all of
+// it). nullopt: they step nowhere, or nothing helps.
+[[nodiscard]] std::optional<Work> straighten_mains(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held,
+                                                   const std::vector<std::vector<std::uint32_t>>& mains, std::uint32_t only,
+                                                   std::uint32_t joint);
+
+// main_lines.cpp
+// The station's lines from a way out on one side to one on the other, each by its runs in order: the
+// way with the fewest switches by the minus (one at most), then the shortest, a main track's metres
+// counting less; no two over one run. A way out with no other side (a terminus): straight on to the end of the rails,
+// where that is a main track.
+[[nodiscard]] std::vector<std::vector<std::uint32_t>> main_lines(const Work& w);
+// The port a main line leaves a switch's stem by (1 plus, 2 minus); 0: none passes it, or it is a
+// double slip's (its lines are drawn along its X).
+[[nodiscard]] int main_port(const Work& w, std::uint32_t v);
+// The places on the drawing where a main line turns at a switch it passes; `at`: their switches' numbers.
+[[nodiscard]] std::size_t main_turns(const Work& w, std::vector<std::string>* at = nullptr);
+// The rows the lines step between their level runs, all of them; `joints`: before which runs (line, number).
+[[nodiscard]] std::size_t main_steps(const Work& w, const std::vector<std::vector<std::uint32_t>>& lines,
+                                     std::vector<std::pair<std::uint32_t, std::uint32_t>>* joints = nullptr);
+
+// streets.cpp
+// The station's ladders by the rows as they stand: three switches or more, the tracks they send off and
+// what is past the last one on rows one after another; no main line along one, no double slip in it.
+// The ones of `least` switches or more, a switch in one only, the longest first; `least` 1: the switches by
+// themselves too, entered from a line on the far side of both their ways.
+[[nodiscard]] std::vector<Street> find_streets(const Work& w, std::size_t least = 1);
+// The row a ladder's switch takes: of the way it sends off.
+[[nodiscard]] int street_row(const Work& w, const Street::Switch& s);
+// Its rows go one way all along, past the last switch too.
+[[nodiscard]] bool street_in_order(const Work& w, const Street& street);
+// near_rows.cpp
+// The rows as close_climbs finds them, with these ladders' switches on the rows of the ways they send off
+// and what leads to a ladder not past its first row; a ladder with no room for that is left out
+// (Work::streets has the ones kept). nullopt: none is left.
+[[nodiscard]] std::optional<Work> straighten_streets(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held,
+                                                     const std::vector<std::vector<std::uint32_t>>& mains, std::vector<Street> streets);
 
 // crossings.cpp
 struct Polyline {
     std::uint32_t edge = 0;
     std::vector<Point> points;
 };
-[[nodiscard]] std::vector<Polyline> drawn_edges(const Work& w);
+// With `slip_steps` a double slip's slanting line has its step (slip_step): the finished drawing's. The
+// faults are counted without it (a third line over a slip crosses the slanting one there, not lies on it).
+[[nodiscard]] std::vector<Polyline> drawn_edges(const Work& w, bool slip_steps = false);
 // The pairs of edges (the lower first) whose lines cross on site: the plan's lines, the same for
 // every drawing of the station (Work::real_edge_pairs).
 [[nodiscard]] std::set<std::pair<std::uint32_t, std::uint32_t>> real_crossing_edges(const Work& w);
@@ -378,6 +504,8 @@ void label_items(Work& w);
 // The pairs of overlapping texts count_labels counts, by their labels' names (a switch's number by
 // its number and place, a section's "c", a neighbour's name "e" and its text).
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> overlapping_labels(const Layout& layout, const LabelView& view);
+// The labels over a signal's lamps in a view (count_labels' over_lamps), by the same names.
+[[nodiscard]] std::vector<std::string> labels_over_lamps(const Layout& layout, const LabelView& view);
 
 // edits.cpp
 void read_edits(Work& w, std::span<const Edit> edits, Report& report);

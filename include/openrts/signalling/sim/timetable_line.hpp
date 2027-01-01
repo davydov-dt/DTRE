@@ -20,6 +20,8 @@
 
 namespace openrts::signalling::sim {
 
+class Simulator;
+
 // Something a line's data lacks, or that is odd in it.
 struct DataIssue {
     enum class Area : std::uint8_t { speed, grade, station, timetable };

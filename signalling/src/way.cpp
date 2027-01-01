@@ -92,8 +92,8 @@ Way way_over(const Infrastructure& in, const RouteBinding& binding, const std::s
         std::size_t longest = 0;
         for (const auto id : standing) {
             const auto& r = in.at(id);
-            if (r.dir != w.dirs[0]) continue;
             const auto at = static_cast<std::size_t>(std::find(r.path.begin(), r.path.end(), w.edges[0]) - r.path.begin());
+            if (r.dir_at(at) != w.dirs[0]) continue;
             std::size_t k = 0;
             while (at + k < r.path.size() && k < n && r.path[at + k] == w.edges[k]) ++k;
             if (k <= longest || (at + k < r.path.size() && k < n)) continue; // the way leaves it
@@ -154,9 +154,8 @@ std::vector<RouteId> standing_over(const Infrastructure& in, const Way& way, con
         std::size_t length = 0;
         for (const auto id : standing) {
             const auto& r = in.at(id);
-            if (r.dir != way.dirs[i]) continue;
             const auto at = static_cast<std::size_t>(std::find(r.path.begin(), r.path.end(), way.edges[i]) - r.path.begin());
-            if (at == r.path.size() || (at != 0 && i != 0)) continue;
+            if (at == r.path.size() || r.dir_at(at) != way.dirs[i] || (at != 0 && i != 0)) continue;
             std::size_t k = 0;
             while (at + k < r.path.size() && i + k < n && r.path[at + k] == way.edges[i + k]) ++k;
             if (at + k < r.path.size() && i + k < n) continue; // the way leaves it

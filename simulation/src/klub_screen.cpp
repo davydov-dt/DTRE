@@ -237,19 +237,23 @@ void draw_klub(const KlubState& s, const KlubSettings& k, const KlubScreenInputs
     }
     if (!klub_ek(s)) text(b[27], u"");
     // The next object within 500 m (an odd track number: its bit 0); not
-    // with the objects' line off (the target signal only).
-    if ((s.track & 1) && in.epk_key && in.objects_line) {
+    // with the objects' line off (the target signal only). By openRTS's map
+    // the entered track's, whatever its number, none "без ЭК".
+    const bool by_map = in.map && in.way_known && klub_ek(s);
+    const bool objects = by_map || ((s.track & 1) && (!in.map || klub_ek(s)));
+    if (objects && in.epk_key && in.objects_line) {
+        const auto list = by_map ? in.way_items : in.items;
         bool first = true;
-        for (std::size_t i = 0; i < in.items.size(); ++i) {
-            const auto& item = in.items[i];
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const auto& item = list[i];
             if (!(item.pos & ahead) || item.distance > 4000.0f) continue;
             if (item.type == 3) {
                 const auto name = upper(item.name);
                 if ((item.distance < next || first) && item.distance <= 500.0f) {
                     // Its other end: the same name at another distance.
                     bool pair = false;
-                    for (std::size_t j = 0; j < in.items.size() && !pair; ++j) {
-                        const auto& other = in.items[j];
+                    for (std::size_t j = 0; j < list.size() && !pair; ++j) {
+                        const auto& other = list[j];
                         if (j == i || other.type != 3 || !(other.pos & ahead) || other.distance > 4000.0f) continue;
                         pair = other.distance != item.distance && upper(other.name) == name;
                     }
@@ -270,6 +274,14 @@ void draw_klub(const KlubState& s, const KlubSettings& k, const KlubScreenInputs
             if (item.type == 5 && (item.distance < next || first) && item.distance <= 500.0f) {
                 kind = u"ПЕРЕЕЗД";
                 what = ascii("%d", static_cast<int>(static_cast<std::int64_t>(in.milepost))) + u" КМ";
+                next = item.distance;
+                first = false;
+            }
+            // A switch only short of the target signal: a station's throat
+            // past its exit has them all the time.
+            if (item.type == klub_switch_item && item.distance < next && item.distance <= 500.0f) {
+                kind = u"СТРЕЛКА";
+                what.clear();
                 next = item.distance;
                 first = false;
             }

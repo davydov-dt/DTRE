@@ -35,8 +35,7 @@ are flowers: a thin stem with a flat star of five white, yellow, blue or red pet
 the lush clumps. Smooth noise
 makes clumps and bare spots. Blades are grown on the CPU in 4×4 m cells
 around the eye, cached, and drawn instanced per ground patch. The missing
-cells grow the nearest first, for about 1 ms a frame (at least 8 cells); the
-rest in the next frames. When the objects round the eye change (a model
+cells grow the nearest first, on a thread of their own (below). When the objects round the eye change (a model
 loaded, objects placed), only the cells under the changed boxes grow again:
 each 16 m square of the blockers keeps a sum of its boxes, and a cell whose
 square's sum is the same keeps its blades. Till 2026-12-20 the whole field
@@ -78,3 +77,26 @@ fortieth of the reach past 80 m (2 m nearer). The Uspensk flight (MSAA 4x,
 RTX 4070 Ti SUPER, 9800X3D): 0.25 to 120 m 98.9 FPS, the frames that build
 the field 1.1 ms (were 1.7), 0.1 ms a frame on average; 0.35 to 200 m 88.4
 FPS, the GPU 1.4 ms more than at 120 m, those frames 2.3 ms (were 4.3).
+
+**At speed** (2026-12-28; testers: at the greatest settings and a high speed
+the grass was drawn only 50–100 m ahead). Till then the frame grew the cells
+itself, 1 ms a frame; a level flight over Kuban at 60 FPS, the cells in reach
+not grown yet, on average:
+
+| Density, reach, speed | Before | Now | The grass in a frame, before → now |
+|---|---|---|---|
+| 0.25, 120 m, 160 km/h | 0 | 0 | not measured → 0.05 ms |
+| 1, 120 m, 160 km/h | 565 of 3005 | 0 | 2.5 → 0.2 ms |
+| 2, 200 m, 160 km/h | 6503 of 8149 | 0 | 4.0 → 0.8 ms |
+| 1, 200 m, 250 km/h | 5173 of 8156 | 0 | not measured → 0.6 ms |
+
+(9800X3D, RTX 4070 Ti SUPER, other programs running; "before" is one frame's
+reading.) Now a thread grows the cells and builds the field
+(`GrassGrower`); the frame says where the eye is, takes the field that is
+ready and uploads it. The field is grown for the way the eye covers in the
+next 0.1 s (12 m at most) as well as for its place now. A cell with no way
+nor object near asks for them once, not for each tuft. All the tufts in reach
+being there now, the greatest settings cost the GPU at speed what they cost
+standing: 2.5 million tufts at density 2 to 200 m (0.66 million were drawn
+at 160 km/h before). `OPENRTS_GRASS_TRACE=1` prints the field's counts. The
+test: `openrts.grass_growing`.

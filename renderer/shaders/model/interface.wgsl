@@ -215,11 +215,16 @@ fn rain_on_glass(world: vec3<f32>, n_world: vec3<f32>, colour: vec4<f32>, is_ble
     }
     var uv = vec2<f32>(p.x, p.y);
     var side = false;
-    // A window: at the room's wall (within 0.4 m of the box's front or back,
+    // A window: at the room's wall (within 0.6 m of the box's front or back,
     // 0.25 m of its side); deeper in, a gauge's glass stays dry.
     let wall = min(p - lo, hi - p);
     if (abs(n.z) >= abs(n.x)) {
-        if (wall.z > 0.6) {
+        // A sloping windscreen goes back into the box as it rises (the
+        // ЭП2Д's by 0.9 m over its 1 m: snow lay on its lower half alone,
+        // a tester, 2026-12-29): deeper by that much. Its outer side looks
+        // up; a desk's panel, which slopes the other way, stays dry.
+        let slope = max(n.y * sign(n.z) * sign(rel.z) / abs(n.z), 0.0);
+        if (wall.z > 0.6 + 1.2 * slope) {
             return colour;
         }
     } else {

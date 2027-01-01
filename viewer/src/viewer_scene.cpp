@@ -1310,6 +1310,7 @@ public:
                 if (!alsn_) alsn_ = std::make_unique<simulation::AlsnSystem>();
                 alsn_->update(*signals_->system(), trains, clock.elapsed);
             }
+            if (train_ && !train_->hand_switches().sought()) train_->hand_switches().seek(track_->network(), signals_->database());
             if (train_) {
                 train_->set_alsn(alsn_.get());
                 if (auto found = signals_->take_pickups()) train_->find_car_works(std::move(found->database), std::move(found->pickups));
@@ -1565,6 +1566,7 @@ public:
         }
         if (crossings_) {
             const auto trains = train_ ? train_->trains() : std::vector<const simulation::Train*>{};
+            crossings_->set_commands(net_ && !net_->down() ? &net_->level_crossings() : nullptr);
             crossings_->update(clock.elapsed, streamer_->visible_instances(), scene_lists_.crossings(), trains, camera.eye(), audio_, outside_gain,
                                train_ ? &train_->speed_limits() : nullptr);
         }
@@ -1760,7 +1762,7 @@ public:
                 if (lighting.rain) lighting.rain->snow = precipitation_->snow();
             }
         }
-        lighting.snow_cover = effects_.precipitation ? snow_cover_ : 0.0f;
+        lighting.snow_cover = effects_.precipitation && effects_.body_snow ? snow_cover_ : 0.0f;
         lighting.fog_colour = sky_state_->fog_colour;
         lighting.fog_start = sky_state_->fog_start;
         lighting.fog_end = sky_state_->fog_end;
@@ -2434,7 +2436,8 @@ public:
         std::vector<renderer::ScreenQuadDraw> draws;
         std::vector<renderer::ScreenSurface> surfaces;
         for (const auto& batch : train_->screen_batches()) {
-            const auto texture = screen_texture(batch.texture, supersampled && batch.blend);
+            const auto texture = batch.image ? screen_image(*batch.image, supersampled && batch.blend)
+                                             : screen_texture(batch.texture, supersampled && batch.blend);
             if (texture == 0 || batch.vertices.empty()) continue;
             draws.push_back({texture, batch.blend, static_cast<std::uint32_t>(vertices.size()),
                              static_cast<std::uint32_t>(batch.vertices.size()), batch.screen});
@@ -3077,6 +3080,15 @@ public:
             const char* levels[] = {tr("Snow from the wheels: off"), tr("Snow from the wheels: little"), tr("Snow from the wheels: normal")};
             ImGui::SetNextItemWidth(230.0f);
             if (ImGui::Combo("##snow_dust", &effects_.snow_dust, levels, 3)) remember("world_snow_dust", std::to_string(effects_.snow_dust));
+        }
+        {
+            // The snow maps' snow (the bodies'): none without "Rain and snow",
+            // nor in RTS's renderer (all_material_maps).
+            const char* label = tr("Snow on the bodies (new renderer)");
+            ui::same_line_if_fits(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x);
+            ImGui::BeginDisabled(!effects_.precipitation || !experimental_);
+            if (ImGui::Checkbox(label, &effects_.body_snow)) remember("world_body_snow", effects_.body_snow ? "1" : "0");
+            ImGui::EndDisabled();
         }
         ImGui::SameLine();
         if (ImGui::Checkbox(tr("Raindrops on the cab's glass"), &effects_.rain_glass))
@@ -4651,6 +4663,18 @@ private:
         screen_textures_.emplace(key, id);
         return id;
     }
+
+    // An image made for a cab screen (a glowing font: screen_glow.hpp), by
+    // its name; each of the frame's encodings has its own.
+    std::uint32_t screen_image(const ScreenImage& image, const bool premultiplied) {
+        const bool linear = renderer::frame_linear();
+        const auto key = image.name + (premultiplied ? "|p" : "") + (linear ? "|l" : "");
+        if (const auto it = screen_textures_.find(key); it != screen_textures_.end()) return it->second;
+        const auto pixels = screen_image_pixels(image, linear);
+        const auto id = screens_->add_texture({.width = image.width, .height = image.height, .pixels = &pixels}, premultiplied);
+        screen_textures_.emplace(key, id);
+        return id;
+    }
     std::unique_ptr<renderer::OcclusionProbe> probe_;
     mutable std::vector<renderer::WideLine> pending_lines_;
     // A request of the probe: its tag, the labels tested first, then this
@@ -5177,6 +5201,7 @@ private:
         bool precipitation = true;
         bool smoke = true;
         int snow_dust = 2; // the snow from under the wheels: 0 none, 1 little, 2 normal
+        bool body_snow = true; // the snow maps' snow on the trains' bodies (docs/pbr-materials.md)
         bool rain_glass = true; // raindrops on the cab's glass, the wipers wiping them (openRTS)
         // How hard it rains or snows: 0 the weather's, 1 a drizzle, 2 rain,
         // 3 a downpour, 4 the player's (`strength_custom`, 0.1..3), 5 a
@@ -5263,6 +5288,7 @@ private:
         effects.precipitation = remembered("world_precipitation").value_or("1") != "0";
         effects.smoke = remembered("world_smoke").value_or("1") != "0";
         effects.snow_dust = std::clamp(std::atoi(remembered("world_snow_dust").value_or("2").c_str()), 0, 2);
+        effects.body_snow = remembered("world_body_snow").value_or("1") != "0";
         effects.rain_glass = remembered("world_rain_glass").value_or("1") != "0";
         effects.strength = std::clamp(std::atoi(remembered("world_precipitation_strength").value_or("0").c_str()), 0, 5);
         effects.strength_custom = std::clamp(static_cast<float>(std::atof(remembered("world_precipitation_custom").value_or("1").c_str())), 0.1f, 3.0f);

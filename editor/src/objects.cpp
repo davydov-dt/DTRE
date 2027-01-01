@@ -194,12 +194,39 @@ double number_of(const json5::Value* value, const double fallback) {
     return value && value->is_number() ? value->number : fallback;
 }
 
+// ImGuizmo takes a click only where no item of ImGui's is under the pointer,
+// and the whole Edit picture is one (host.cpp, picture: a button, so that a
+// drag keeps the mouse). While this stands the picture's button is not there
+// for it; any other item over the picture still is.
+class PictureAside {
+public:
+    explicit PictureAside(const ImGuiID picture)
+        : g_(*ImGui::GetCurrentContext()), hovered_(g_.HoveredId), hovered_before_(g_.HoveredIdPreviousFrame), active_(g_.ActiveId) {
+        if (picture == 0) return;
+        if (hovered_ == picture) g_.HoveredId = g_.HoveredIdPreviousFrame = 0;
+        if (active_ == picture) g_.ActiveId = 0;
+    }
+    ~PictureAside() {
+        g_.HoveredId = hovered_;
+        g_.HoveredIdPreviousFrame = hovered_before_;
+        g_.ActiveId = active_;
+    }
+    PictureAside(const PictureAside&) = delete;
+    PictureAside& operator=(const PictureAside&) = delete;
+
+private:
+    ImGuiContext& g_;
+    ImGuiID hovered_, hovered_before_, active_;
+};
+
 } // namespace
 
 // The gizmo's drag: the objects moved, each one's matrix at its start.
 struct ObjectsEditor::Gesture {
     std::vector<std::pair<ObjectKey, glm::mat4>> start;
     glm::mat4 pivot{1.0f};
+    glm::mat4 now{1.0f}; // the pivot as dragged so far (a turn comes in each frame's part)
+    std::vector<ObjectKey> copied; // Shift: what was chosen, its copies are dragged
     ImGuizmo::OPERATION operation = ImGuizmo::TRANSLATE;
 };
 
@@ -364,6 +391,7 @@ std::vector<ObjectKey> ObjectsEditor::movable() {
 void ObjectsEditor::draw_in_picture(const ImVec2 pos, const ImVec2 size, const bool hovered) {
     if (!world_.active() || frame_.tab != Tab::edit || !frame_.frame || !frame_.frame->edit_camera.valid) return;
     const auto& io = ImGui::GetIO();
+    const ImGuiID picture = ImGui::GetItemID();
     // A model or a prefab dragged from the Assets window: its object follows
     // the ground under the cursor, made with the first frame over the picture.
     if (ImGui::BeginDragDropTarget()) {
@@ -405,10 +433,12 @@ void ObjectsEditor::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
         ImGui::EndDragDropTarget();
     }
 
-    ImGuizmo::BeginFrame();
+    // (ImGuizmo's frame is begun once, by the viewer: begun again here it
+    // forgot that the pointer is over a gizmo, this one or a car's.)
     const bool gizmo_tool = frame_.tool == Tool::move || frame_.tool == Tool::rotate || frame_.tool == Tool::scale;
-    if (gizmo_tool) draw_gizmo(pos, size);
-    const bool gizmo_mouse = gizmo_tool && (ImGuizmo::IsOver() || ImGuizmo::IsUsing() || (gesture_ && !gesture_->start.empty()));
+    gizmo_over_ = false;
+    if (gizmo_tool) draw_gizmo(pos, size, picture);
+    const bool gizmo_mouse = gizmo_tool && (gizmo_over_ || (gesture_ && !gesture_->start.empty()));
     has_mouse_ = has_mouse_ || gizmo_mouse || boxing_;
 
     // A click chooses what it meets, a drag a box (the GPU's ids); Alt
@@ -493,7 +523,7 @@ void ObjectsEditor::choose_picked(const PickResult& result, const ChooseMode mod
     scroll_to_ = world_.active_choice();
 }
 
-void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size) {
+void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiID picture) {
     const auto& camera = frame_.frame->edit_camera;
     const auto& io = ImGui::GetIO();
     const auto& snap = *frame_.snap;
@@ -528,7 +558,7 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size) {
             pivot[3] = at;
         }
         gesture_ = std::make_unique<Gesture>();
-        gesture_->pivot = pivot;
+        gesture_->pivot = gesture_->now = pivot;
         gesture_->operation = operation;
         gesture_->start.clear();
         // Not yet a drag: kept only for this frame (start filled when it begins).
@@ -540,17 +570,30 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size) {
     const float steps[3] = {operation == ImGuizmo::TRANSLATE ? snap.move : operation == ImGuizmo::SCALE ? snap.scale : snap.rotate,
                             operation == ImGuizmo::TRANSLATE ? snap.move : operation == ImGuizmo::SCALE ? snap.scale : snap.rotate,
                             operation == ImGuizmo::TRANSLATE ? snap.move : operation == ImGuizmo::SCALE ? snap.scale : snap.rotate};
-    glm::mat4 place = gesture_->pivot;
-    glm::mat4 delta{1.0f};
     const bool was_using = !gesture_->start.empty();
+    glm::mat4& place = gesture_->now;
+    // The left button is the view's with Alt, and while another turns it.
+    const bool views = io.KeyAlt || ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
     ImGuizmo::PushID(0x0b1ec7);
-    ImGuizmo::Manipulate(&view[0][0], &projection[0][0], operation, snap.space == Space::world ? ImGuizmo::WORLD : ImGuizmo::LOCAL,
-                         &place[0][0], &delta[0][0], snapping ? steps : nullptr);
+    {
+        const PictureAside aside(views ? 0 : picture);
+        // A drag goes on over the other windows too.
+        ImGuizmo::SetAlternativeWindow(was_using ? ImGui::GetCurrentContext()->HoveredWindow : nullptr);
+        ImGuizmo::Manipulate(&view[0][0], &projection[0][0], operation, snap.space == Space::world ? ImGuizmo::WORLD : ImGuizmo::LOCAL,
+                             &place[0][0], nullptr, snapping ? steps : nullptr);
+        ImGuizmo::SetAlternativeWindow(nullptr);
+    }
+    // Let go where ImGuizmo does not look (a ring, outside every window).
+    if (ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        ImGuizmo::Enable(false);
+        ImGuizmo::Enable(true);
+    }
     const bool using_now = ImGuizmo::IsUsing();
+    gizmo_over_ = using_now || (!views && ImGuizmo::IsOver(operation));
     ImGuizmo::PopID();
     if (!using_now) {
         if (was_using && !gizmo_cancelled_) {
-            world_.commit(operation == ImGuizmo::TRANSLATE ? tr("Move") : operation == ImGuizmo::SCALE ? tr("Scale") : tr("Turn"));
+            world_.commit(!gesture_->copied.empty() ? tr("Duplicate") : operation == ImGuizmo::TRANSLATE ? tr("Move") : operation == ImGuizmo::SCALE ? tr("Scale") : tr("Turn"));
             scroll_to_ = world_.active_choice();
         }
         gizmo_cancelled_ = false;
@@ -560,7 +603,10 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size) {
     if (gizmo_cancelled_) return;
     if (!was_using) {
         // The drag begins: Shift copies first, the copies move.
-        if (io.KeyShift) world_.duplicate(movable());
+        if (io.KeyShift) {
+            const std::vector<ObjectKey> chosen(world_.choice().begin(), world_.choice().end());
+            if (!world_.duplicate(movable(), false).empty()) gesture_->copied = chosen;
+        }
         for (const auto& key : movable()) {
             const auto m = scene_matrix(key);
             if (!m) continue;
@@ -1161,6 +1207,7 @@ bool ObjectsEditor::escape() {
     if (!world_.active()) return false;
     if (gesture_ && !gesture_->start.empty() && !gizmo_cancelled_) {
         world_.cancel();
+        if (!gesture_->copied.empty()) world_.choose(gesture_->copied);
         gizmo_cancelled_ = true;
         return true;
     }

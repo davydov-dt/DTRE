@@ -342,7 +342,11 @@ void step(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOutput&
                 s.saut_stop_timer = 0.0f;
             }
         }
-        // The target.
+        // The target: by the signal ahead itself while the КЛУБ waits for its
+        // code (KlubState::code_held), as САУТ always had it.
+        const float limit = s.code_held ? s.ahead_limit : s.limit;
+        const float target_speed = s.code_held ? s.ahead_speed : s.target_speed;
+        const float target_distance = s.code_held ? s.ahead_distance : s.target_distance;
         float shown_distance = s.saut_from_50;
         double gone = 0.0;
         if (!(s.flags & f::train_mode) && klub_real_rules()) {
@@ -356,10 +360,10 @@ void step(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOutput&
             s.saut_mode_distance = 0.0f;
             shown_distance = 0.0f;
         } else if (aspect > 1) {
-            if (s.limit <= s.target_speed || static_cast<double>(whole(s.limit - s.target_speed)) * 12.49999999999999974 <= s.target_distance)
-                s.saut_target = s.limit;
+            if (limit <= target_speed || static_cast<double>(whole(limit - target_speed)) * 12.49999999999999974 <= target_distance)
+                s.saut_target = limit;
             else
-                s.saut_target = static_cast<float>(static_cast<double>(s.target_distance) * 0.08 + s.target_speed);
+                s.saut_target = static_cast<float>(static_cast<double>(target_distance) * 0.08 + target_speed);
             s.saut_flags &= ~modes;
             s.saut_mode_start = 0.0f;
             s.saut_mode_distance = 0.0f;
@@ -382,8 +386,8 @@ void step(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOutput&
                     if (s.saut_flags & k20) s.saut_target = static_cast<float>((44.0 - over) * 0.5);
                     if (s.saut_flags & otp) s.saut_target = static_cast<float>((104.0 - over) * 0.5);
                 }
-            } else if (static_cast<double>(whole(s.limit)) * 12.49999999999999974 <= s.saut_from_50) {
-                s.saut_target = (std::max)(s.limit - 1.0f, 0.0f);
+            } else if (static_cast<double>(whole(limit)) * 12.49999999999999974 <= s.saut_from_50) {
+                s.saut_target = (std::max)(limit - 1.0f, 0.0f);
             } else {
                 s.saut_target = static_cast<float>(static_cast<double>(s.saut_from_50) * 0.08);
                 if (s.saut_flags & pod) s.saut_target += 17.0f;

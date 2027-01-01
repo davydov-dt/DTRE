@@ -175,9 +175,16 @@ std::optional<SavpeHauled> savpe_hauled(const std::vector<const formats::WagonDe
 
 double savpe_running_time(const SavpeLimits& limits, const double from, const double to, const double train_length, const float max_speed,
                           const SavpeDriving driving, const SavpeHauled* hauled) {
+    return savpe_running_times(limits, from, to, train_length, max_speed, driving, hauled, {}).back();
+}
+
+std::vector<double> savpe_running_times(const SavpeLimits& limits, const double from, const double to, const double train_length,
+                                        const float max_speed, const SavpeDriving driving, const SavpeHauled* hauled,
+                                        const std::span<const double> through) {
+    std::vector<double> times(through.size() + 1, 0.0);
     // A loco-hauled train by its traction; else (a multiple unit) one rate.
     const bool by_traction = hauled && hauled->usable();
-    if (!(to > from) || (!by_traction && driving.acceleration <= 0.0f)) return 0.0;
+    if (!(to > from) || (!by_traction && driving.acceleration <= 0.0f)) return times;
     constexpr double cell = 5.0; // m
     const auto n = static_cast<std::size_t>(std::ceil((to - from) / cell));
     const double ds = (to - from) / static_cast<double>(n);
@@ -247,11 +254,16 @@ double savpe_running_time(const SavpeLimits& limits, const double from, const do
     const double b2 = driving.braking > 0.0f ? 2.0 * driving.braking * ds : by_traction ? 2.0 * savpe_passenger_braking_strict * ds : a2;
     for (std::size_t i = n; i-- > 0;) v[i] = (std::min)(v[i], std::sqrt(v[i + 1] * v[i + 1] + b2));
     double seconds = 0.0;
+    std::size_t next = 0; // of `through`
     for (std::size_t i = 0; i < n; ++i) {
         const double mean = 0.5 * (v[i] + v[i + 1]);
-        if (mean > 1.0e-6) seconds += ds / mean;
+        const double took = mean > 1.0e-6 ? ds / mean : 0.0;
+        for (; next < through.size() && through[next] <= from + static_cast<double>(i + 1) * ds; ++next)
+            times[next] = seconds + took * std::clamp((through[next] - from) / ds - static_cast<double>(i), 0.0, 1.0);
+        seconds += took;
     }
-    return seconds;
+    for (; next < times.size(); ++next) times[next] = seconds;
+    return times;
 }
 
 SavpeTimetable savpe_new_timetable(const std::vector<SavpeStop>& stops) {
@@ -279,13 +291,17 @@ void savpe_make_times(SavpeTimetable& timetable, const std::vector<double>& alon
     double t = timetable.start;
     for (std::size_t i = 0; i < timetable.stops.size(); ++i) {
         auto& stop = timetable.stops[i];
-        stop.arrival = stop.departure = stop.earliest = -1.0;
+        stop.arrival = stop.departure = stop.earliest = stop.passing = -1.0;
         if (!stop.stops || i >= along.size()) continue;
         if (last) {
-            t += savpe_running_time(limits, along[*last], along[i], train_length, most, driving, hauled);
+            const double left = t;
+            const std::span<const double> through(along.data() + *last + 1, i - *last - 1);
+            const auto run = savpe_running_times(limits, along[*last], along[i], train_length, most, driving, hauled, through);
+            t += run.back();
             stop.earliest = savpe_round_arrival(t);
-            if (!std::exchange(tried, true)) t += savpe_brake_test;
-            if (i == final_stop) t += savpe_red_ahead;
+            const double before = std::exchange(tried, true) ? 0.0 : savpe_brake_test;
+            const double after = i == final_stop ? savpe_red_ahead : 0.0;
+            t += before + after;
             t = savpe_round_arrival(t);
             if (stop.set_arrival >= 0.0) {
                 // Its day: within half a day of the earliest.
@@ -293,6 +309,15 @@ void savpe_make_times(SavpeTimetable& timetable, const std::vector<double>& alon
                 if (hand < t - 43200.0) hand += 86400.0;
                 else if (hand > t + 43200.0) hand -= 86400.0;
                 t = hand;
+            }
+            // Those it goes through on the way; an arrival by hand earlier
+            // than the train can be there: all of the way in proportion.
+            if (run.back() > 0.0) {
+                const double took = (std::max)(t - left, 0.0);
+                const double share = (std::min)(took / (before + run.back() + after), 1.0);
+                const double pace = (took - (before + after) * share) / run.back();
+                for (std::size_t k = 0; k < through.size(); ++k)
+                    timetable.stops[*last + 1 + k].passing = std::round(left + before * share + run[k] * pace);
             }
             stop.arrival = t;
             t += stop.standing;
@@ -370,9 +395,12 @@ double savpe_parse_clock(const std::string_view text) {
 //   driving strict | easy
 //   voice <folder>   (another voice of the route; none: the main one)
 //   doors first      (before the next stop's name; none: after it)
+//   arrival alone    (the stop's name, no next one's; none: with it)
+//   terminus arrival (the last stop not told of ahead; none: it is)
 //   start hh:mm:ss
 //   stop <1 ticked | 0> <standing s> <km> <s station | h halt> <arrival> <departure> <name>   (tabs between)
 //   arrive hh:mm:ss   (after a stop: its arrival set by hand)
+//   pass hh:mm:ss     (after a stop not made: when the train goes through it)
 //   kind passenger   (a loco-hauled passenger train; none: a multiple unit)
 //   hauled <cars> <mass t> <force kN> <power kW> <locomotive>
 //   resistance <N at 0 km/h> <at 10> <at 20> ...
@@ -386,6 +414,8 @@ std::string savpe_write_timetables(const std::vector<SavpeTimetable>& timetables
         if (t.express) out += "express\t1\n";
         if (!t.voice.empty()) out += "voice\t" + t.voice + "\n";
         if (t.doors_first) out += "doors\tfirst\n";
+        if (t.arrival_alone) out += "arrival\talone\n";
+        if (!t.terminus_ahead) out += "terminus\tarrival\n";
         if (t.kind == SavpeTrainKind::passenger) {
             out += "kind\tpassenger\n";
             if (t.hauled) {
@@ -408,6 +438,7 @@ std::string savpe_write_timetables(const std::vector<SavpeTimetable>& timetables
             out += "stop\t" + std::string(s.stops ? "1" : "0") + "\t" + std::to_string(s.standing) + "\t" + km + "\t" + (s.station ? "s" : "h") +
                    "\t" + savpe_clock_text(s.arrival) + "\t" + savpe_clock_text(s.departure) + "\t" + s.name + "\n";
             if (s.set_arrival >= 0.0) out += "arrive\t" + savpe_clock_text(s.set_arrival) + "\n";
+            if (!s.stops && s.passing >= 0.0) out += "pass\t" + savpe_clock_text(s.passing) + "\n";
         }
         out += "end\n";
     }
@@ -455,6 +486,10 @@ std::vector<SavpeTimetable> savpe_read_timetables(const std::string_view text) {
             open->voice = std::string(value);
         } else if (key == "doors") {
             open->doors_first = value == "first";
+        } else if (key == "arrival") {
+            open->arrival_alone = value == "alone";
+        } else if (key == "terminus") {
+            open->terminus_ahead = value != "arrival";
         } else if (key == "kind") {
             open->kind = value == "passenger" ? SavpeTrainKind::passenger : SavpeTrainKind::multiple_unit;
         } else if (key == "hauled" && f.size() >= 6) {
@@ -488,6 +523,8 @@ std::vector<SavpeTimetable> savpe_read_timetables(const std::string_view text) {
             open->stops.push_back(std::move(s));
         } else if (key == "arrive" && !open->stops.empty()) {
             open->stops.back().set_arrival = savpe_parse_clock(value);
+        } else if (key == "pass" && !open->stops.empty()) {
+            open->stops.back().passing = savpe_parse_clock(value);
         } else if (key == "end") {
             out.push_back(std::move(*open));
             open.reset();

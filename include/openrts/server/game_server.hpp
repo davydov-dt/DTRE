@@ -1104,6 +1104,11 @@ public:
         [[nodiscard]] virtual bool track_taken(const std::vector<Stretch>&) const { return false; }
     };
     void set_route_system(RouteSystem* system) noexcept;
+    // The level crossings the interlocking runs, each by its LevelCrItems (none:
+    // not its to run), and their states as they are now (0 open, 1 closing,
+    // 2 closed): the players of revision 7 are told both, a joiner all of them.
+    void set_level_crossings(std::vector<std::vector<std::uint32_t>> items);
+    void level_crossings_now(std::span<const std::uint8_t> states);
     [[nodiscard]] RouteSystem* route_system() const noexcept;
     // Who asks the routes set while it lives: a player from his map, a mod, the server's console.
     // The interlocking's consoles show it beside a route that waits in their queue («Поставил»).

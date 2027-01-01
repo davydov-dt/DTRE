@@ -69,6 +69,7 @@ public:
 private:
     struct Written {
         std::array<std::string, signalling::car_fields> texts;
+        std::string code; // of the cargo written, if it was by a code
         double seen_s = 0.0;
     };
     struct Engine {
@@ -90,6 +91,11 @@ private:
     std::map<std::uint64_t, Engine> engines_;
     std::map<std::uint64_t, Train> trains_;
 };
+
+// A cargo is written by its ЕТСНГ code (etsng/etsng.hpp) or by words: words that are a code are it (a console
+// that knows no codes), and the name is the classifier's, as much of it as is kept. A code of a newer edition than
+// this program's stays with the console's words for it.
+void name_by_code(signalling::PapersAsk& ask);
 
 // Its revision: the same text has the same one.
 [[nodiscard]] std::uint64_t papers_revision(const signalling::TrainPapers& consist);

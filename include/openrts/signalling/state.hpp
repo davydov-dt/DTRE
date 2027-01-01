@@ -44,6 +44,7 @@ struct SwitchState {
     bool blocked = false;
     bool local = false;
     bool run_through = false; // trailed against its position: no control until repaired
+    Tick return_at = 0;       // a trap switch (Switch::trap) let go off its normal position: it goes back then (0: it does not)
     friend bool operator==(const SwitchState&, const SwitchState&) = default;
 };
 
@@ -113,6 +114,19 @@ struct StretchTrackState {
     std::int8_t asked = 0;   // a change to this direction waits for the neighbour's consent
     Tick changing_until = 0; // the change runs (the lamps flash) until then
     friend bool operator==(const StretchTrackState&, const StretchTrackState&) = default;
+};
+
+// A level crossing (Infrastructure::road_crossings). Closing: the notice is given, the lights for the road burn;
+// closed: the notice has run out, or a train is on it.
+enum class RoadState : std::uint8_t { open, closing, closed };
+
+struct RoadCrossingState {
+    std::uint32_t rev = 0;
+    RoadState state = RoadState::open;
+    bool held = false;  // closed by the directive ЗП, until ОП
+    Tick closed_at = 0; // closing: when it is closed
+    Tick opens_at = 0;  // nothing holds it any more: when it opens (0: something does)
+    friend bool operator==(const RoadCrossingState&, const RoadCrossingState&) = default;
 };
 
 // Who sets a station's routes: nobody (the automation, by the server's
@@ -205,6 +219,7 @@ struct State {
     std::vector<RouteInstance> routes; // the live instances, by instance id
     std::vector<TrainMark> trains;     // by train id
     std::map<std::pair<std::uint16_t, std::uint8_t>, std::uint32_t> responsible;
+    std::vector<RoadCrossingState> road_crossings; // empty: the line has none, or whose state it is has no words for them
 
     [[nodiscard]] const RouteInstance* instance(RouteInstanceId id) const;
     [[nodiscard]] RouteInstance* instance(RouteInstanceId id);
@@ -231,6 +246,7 @@ struct ChangeLog {
     std::vector<std::pair<StretchId, std::uint8_t>> stretches;
     std::vector<StationId> stations;
     std::vector<RouteInstanceId> routes; // changed, new or ended
+    std::vector<RoadId> road_crossings;
     bool trains = false;
     bool counters = false;
     bool flags = false; // the rules

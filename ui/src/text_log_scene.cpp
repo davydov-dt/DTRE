@@ -107,6 +107,7 @@ constexpr TextPair texts[] = {
      "груз: видов %zu (своих openRTS %zu), типов вагонов %zu, грузовых объектов %zu"},
     {"cargo model '%s': %s", "модель груза '%s': %s"},
     {"cargo: Num3 on pickup %u: %s", "груз: Num3 у пункта погрузки %u: %s"},
+    {"cargo: %s: no poured cargo is called %s, left out of what is unloaded here", "груз: %s: насыпного груза %s нет, в списке выгружаемых он пропущен"},
 
     // viewer/src/signal_view.cpp
     {"signals: %s", "светофоры: %s"},

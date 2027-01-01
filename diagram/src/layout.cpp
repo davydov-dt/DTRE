@@ -55,6 +55,26 @@ const SwitchGlyph* Layout::switch_at(const Point p) const noexcept {
     return nullptr;
 }
 
+const SwitchGlyph* Layout::slip_partner(const SwitchGlyph& sw) const noexcept {
+    // Its minus way leaves it along its plus way; the other line's switch is a row off in its column, its ways
+    // so too, one of the two going to the other's row (another slip's switch may stand a row off as well).
+    const auto along_plus = [](const SwitchGlyph& s) {
+        const double px = s.plus.x - s.at.x, py = s.plus.y - s.at.y, mx = s.minus.x - s.at.x, my = s.minus.y - s.at.y;
+        return std::abs(px * my - py * mx) < 1e-6 && px * mx + py * my > 1e-6;
+    };
+    if (!along_plus(sw)) return nullptr;
+    for (const auto& other : switches)
+        if (std::abs(other.at.x - sw.at.x) < 1e-6 && std::abs(std::abs(other.at.y - sw.at.y) - 1.0) < 1e-6 && (other.plus.x - other.at.x) * (sw.plus.x - sw.at.x) > 0.0 &&
+            (std::abs(sw.plus.y - other.at.y) < 1e-6 || std::abs(other.plus.y - sw.at.y) < 1e-6) && along_plus(other))
+            return &other;
+    return nullptr;
+}
+
+Point Layout::number_away_from(const SwitchGlyph& sw) const noexcept {
+    const auto* other = slip_partner(sw);
+    return other ? other->at : sw.minus;
+}
+
 Branch Layout::branch_of(const SwitchGlyph& sw, const Point from, const Point to) noexcept {
     const double dx = to.x - from.x;
     const double dy = to.y - from.y;
@@ -121,13 +141,17 @@ std::vector<Layout::Piece> Layout::cut(const std::vector<Point>& extra) const {
     cuts.insert(cuts.end(), extra.begin(), extra.end());
     std::vector<Piece> out;
     for (const auto& t : tracks) {
+        // A route's points come as float: one a hair off a switch at column 52.1 is the switch's own place. Cut
+        // apart from it, a piece of no length lay there, and its gap was drawn as a stub in the route's colour
+        // along the way not set (found 2026-12-29, Березовский's switch 6). The switches' places go first.
+        const double l = std::max(1e-9, distance(t.a, t.b));
         std::vector<double> ts{0.0, 1.0};
         for (const auto& p : cuts) {
             const auto [s, off] = along(p, t.a, t.b);
-            if (s > 1e-6 && s < 1.0 - 1e-6 && off < 1e-6) ts.push_back(s);
+            if (off > 1e-3 || s < 0.0 || s > 1.0) continue;
+            if (std::none_of(ts.begin(), ts.end(), [&, at = s](const double o) { return std::abs(at - o) * l < 1e-3; })) ts.push_back(s);
         }
         std::sort(ts.begin(), ts.end());
-        ts.erase(std::unique(ts.begin(), ts.end(), [](double a, double b) { return std::abs(a - b) < 1e-9; }), ts.end());
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             const auto at = [&](double s) { return Point{t.a.x + (t.b.x - t.a.x) * s, t.a.y + (t.b.y - t.a.y) * s}; };
             out.push_back({t.section, at(ts[i]), at(ts[i + 1]), t.stretch_dir});
@@ -139,19 +163,42 @@ std::vector<Layout::Piece> Layout::cut(const std::vector<Point>& extra) const {
 void Layout::finish() {
     pieces = cut();
     // A joint: an end of two sections' tracks, not a switch's point.
-    std::vector<std::pair<Point, std::vector<std::string>>> ends;
+    struct End {
+        Point at;
+        std::vector<std::string_view> sections;
+        std::vector<Point> ways; // the ways its tracks leave it
+        bool along_another = false; // two of them the same way
+    };
+    std::vector<End> ends;
     for (const auto& t : tracks)
-        for (const auto& p : {t.a, t.b}) {
-            auto it = std::find_if(ends.begin(), ends.end(), [&](const auto& e) { return distance(e.first, p) < 1e-3; });
-            if (it == ends.end()) {
-                ends.push_back({p, {t.section}});
-            } else if (std::find(it->second.begin(), it->second.end(), t.section) == it->second.end()) {
-                it->second.push_back(t.section);
-            }
+        for (const auto& [p, far] : {std::pair{t.a, t.b}, std::pair{t.b, t.a}}) {
+            auto it = std::find_if(ends.begin(), ends.end(), [&, at = p](const End& e) { return std::abs(e.at.x - at.x) < 1e-3 && distance(e.at, at) < 1e-3; });
+            if (it == ends.end()) it = ends.insert(ends.end(), End{p, {}, {}});
+            if (std::find(it->sections.begin(), it->sections.end(), t.section) == it->sections.end()) it->sections.push_back(t.section);
+            const double l = std::max(1e-9, distance(far, p));
+            const Point way{(far.x - p.x) / l, (far.y - p.y) / l};
+            it->along_another = it->along_another || std::any_of(it->ways.begin(), it->ways.end(), [&](const Point w) { return distance(w, way) < 1e-3; });
+            it->ways.push_back(way);
         }
+    // Inside a double slip its four switches' sections meet only on the drawing: no joint is there
+    // (a console's photograph from a dispatcher among the testers, 2026-12-28).
+    std::vector<const SwitchGlyph*> of_slips;
+    for (const auto& s : switches)
+        if (slip_partner(s)) of_slips.push_back(&s);
+    const auto in_slip = [&](const Point p) {
+        return std::any_of(of_slips.begin(), of_slips.end(), [&](const SwitchGlyph* s) {
+            const auto [t, off] = along(p, s->at, s->minus);
+            return off < 1e-3 && t > -1e-6 && t < 1.0 + 1e-3;
+        });
+    };
     joints.clear();
-    for (const auto& [p, sections] : ends)
-        if (sections.size() >= 2 && !switch_at(p)) joints.push_back(p);
+    crossings.clear();
+    for (const auto& e : ends) {
+        if (e.sections.size() < 2 || switch_at(e.at) || in_slip(e.at)) continue;
+        joints.push_back(e.at);
+        // Four ends, each its own way: a line that lies along another one is no crossing.
+        if (e.ways.size() == 4 && !e.along_another) crossings.push_back(e.at);
+    }
 }
 
 std::optional<SignalKind> signal_kind_from(const std::string_view name) noexcept {
@@ -272,6 +319,7 @@ LoadResult parse_layout(const std::string_view text) {
             s.stroke_to = static_cast<float>(v->items[1].number);
         }
         s.other_side = Reader::flag(o, "other_side");
+        s.trap = Reader::flag(o, "trap");
         layout.switches.push_back(std::move(s));
     });
     each("signals", [&](const Value& o) {
@@ -342,6 +390,22 @@ LoadResult parse_layout(const std::string_view text) {
             return;
         }
         layout.bare.push_back({{o.items[0].number, o.items[1].number}, {o.items[2].number, o.items[3].number}});
+    });
+    each("level_crossings", [&](const Value& o) {
+        LevelCrossing crossing;
+        crossing.id = static_cast<int>(Reader::number(o, "id", -1.0));
+        crossing.text = Reader::text(o, "text");
+        const auto* at = o.find("at");
+        if (!at || !at->is_array() || at->items.empty()) {
+            r.fail(o, "a level crossing has its places on the tracks, at: [[x, y], ...]");
+            return;
+        }
+        for (const auto& p : at->items) {
+            Point pt;
+            if (!r.point(&p, pt)) return;
+            crossing.at.push_back(pt);
+        }
+        layout.level_crossings.push_back(std::move(crossing));
     });
     each("routes", [&](const Value& o) {
         RouteDef route;

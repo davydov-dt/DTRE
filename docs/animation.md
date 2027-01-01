@@ -40,6 +40,18 @@ rigid node animation (below), glTF import (`assets.md`), the editor
     `FirstStateInvisible ( 1 )`) show it at a train's free end only.
     Before, nothing moved and every car stood in its shape's rest pose,
     which for these is frame 1: a lone 2ВЛ60К had its hoses joined.
+  - **A tail disc for the cars without one** (2026-12-28, testers: "the
+    disc always at the train's tail"; `assets/tail_disc.hpp`). Of the test
+    install's 6,161 freight cars 1,846 name a disc of their own (on
+    `BrakePipeA/B` or, where those are the hoses, on `ChargingPipeA/B`);
+    on the others RTS shows nothing. A freight car without a disc, without
+    `Lights` and not of a locomotive's folder gets the shared
+    `GLOBAL\SHAPES\DISK.s` at both ends, by the same rule of the hose. Its
+    place comes from the car's model: the outermost flat patch of the end
+    right of the coupler (0.75 to 1.2 m off the middle, 1.05 to 1.45 m
+    high), the disc 1 cm off it. The authors' own stand 0 to 2 cm off the
+    same face. No such patch (narrow gauge flats and tanks, 43 cars): no
+    disc. `openrts-train-check <root> --tail-discs [all]` lists it all.
   - **`StateKeyFrames ( f0 f1 .. )` has a frame per state, no count**
     (RTSFileReference: "as many values as the object has states", -1 not
     drawn); every car of the install gives `NumStates` values. openRTS

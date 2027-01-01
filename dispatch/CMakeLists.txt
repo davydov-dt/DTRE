@@ -33,4 +33,5 @@ openrts_configure_target(openrts_dispatch)
 # The consoles in work (client.hpp, desk.hpp) talk to the interlocking through
 # signalling::Session: the simulator or a server's line (workplace.hpp), in
 # openrts-arm and in the game's console mode alike.
-target_link_libraries(openrts_dispatch PUBLIC openrts_diagram_ui openrts_ui openrts_imgui openrts_core openrts_signalling openrts_signalling_sim)
+target_link_libraries(openrts_dispatch PUBLIC openrts_diagram_ui openrts_ui openrts_imgui openrts_core openrts_signalling openrts_signalling_sim
+                                       PRIVATE openrts_etsng)

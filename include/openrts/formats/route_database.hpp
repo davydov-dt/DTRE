@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,6 +96,21 @@ struct RouteDatabase {
 // UnitFlags, DefaultAspect) in their order where the old ones were, the
 // rest of the file as it was. UTF-16LE with a BOM, CRLF lines.
 [[nodiscard]] std::string write_route_database(std::string_view original, const RouteDatabase& database, std::string& error);
+
+// The text a signal's name may have in the file (Name ( "М14" )): without
+// quotes and control characters, none at its ends (nor spaces).
+[[nodiscard]] std::string signal_unit_name(std::string_view text);
+
+// The file with its SignalUnits as `units` has them, in that order; the rest
+// of it byte for byte as it was, and a unit's own text where its values are
+// the file's. A file with none gets them at its end, an empty `original` is
+// a new file. The same units in the same order: `original` itself. "" with
+// `error`: it does not read.
+struct SignalUnitEdit {
+    std::int32_t from = -1; // the file's unit it is (its index); -1 a new one
+    RouteSignalUnit unit;
+};
+[[nodiscard]] std::string edit_signal_units(std::string_view original, std::span<const SignalUnitEdit> units, std::string& error);
 
 struct TrackDatabase;
 // The TDB signal item each named signal unit belongs to: first as RTS

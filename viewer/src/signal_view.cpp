@@ -102,6 +102,8 @@ std::optional<SignalView::RoutePickups> SignalView::take_pickups() {
     return RoutePickups{.database = loaded_->database, .pickups = std::move(loaded_->pickups)};
 }
 
+std::shared_ptr<const formats::RouteDatabase> SignalView::database() const { return loaded_ ? loaded_->database : nullptr; }
+
 SignalView::~SignalView() {
     if (loading_.valid()) loading_.wait();
 }

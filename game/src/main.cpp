@@ -127,11 +127,14 @@ int main(int argc, char* argv[]) {
     std::string play_route;
     std::string play_consist;
     bool pause_after_load = false;
+    bool capture_settings = false;
     // --tab single|network|settings|controls opens that tab; --capture <file> draws
     // the menu into a file after a second and exits.
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "--pause") {
             pause_after_load = true;
+        } else if (args[i] == "--capture-settings") {
+            capture_settings = true;
         } else if (i + 1 >= args.size()) {
             break;
         } else if (args[i] == "--tab") {
@@ -156,11 +159,15 @@ int main(int argc, char* argv[]) {
             options.backend = openrts::renderer::parse_graphics_backend(args[++i]);
         }
     }
+    if (capture_settings && (play_route.empty() || options.capture_path.empty())) {
+        std::cerr << "--capture-settings requires --play and --capture\n";
+        return 1;
+    }
     if (!play_route.empty() && !shell.play(play_route, play_consist)) {
         std::cerr << "--play: no game folder is set (the menu's Settings, Game folder)\n";
         return 1;
     }
-    if (pause_after_load) shell.pause_when_loaded();
+    if (pause_after_load || capture_settings) shell.pause_when_loaded(capture_settings);
     shell.apply_window_options(options);
     // A capture is a check: one sample, as before.
     if (!options.capture_path.empty()) options.msaa = 1;

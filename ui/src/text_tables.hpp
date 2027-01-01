@@ -66,5 +66,7 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> import_texts();
 // Its contact lines (text_catenary.cpp).
 [[nodiscard]] std::span<const TextPair> catenary_texts();
+// The map editor's signals: their letters and RTS values (text_signal_values.cpp).
+[[nodiscard]] std::span<const TextPair> signal_values_texts();
 
 } // namespace openrts::ui

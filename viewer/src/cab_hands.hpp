@@ -93,6 +93,34 @@ struct CabControlState {
     std::uint32_t touched = 0; // another number each time the mouse or a key moved it
 };
 
+// `exact` positions from 0 as a State of the cab's switch, between two as
+// well (its node's frames go by it).
+[[nodiscard]] float state_between(const CabControl& control, float exact);
+
+// A handle may be drawn by the real one and not by the cab (a desk's
+// `follow_axis`, a program's "draw"), but only while the cab goes along: it
+// is where it was sent, or on its way there. A cab that takes the command
+// and does not move (another computer's, whose DLL refused) is on no way:
+// after this long the picture is the cab's own again, s.
+inline constexpr double picture_patience = 0.5;
+class CabWay {
+public:
+    // Each frame it is on its way; false: it has not moved for too long.
+    [[nodiscard]] bool goes(const CabControlState& now, const double clock) noexcept {
+        if (since_ < 0.0 || now.asked != asked_ || now.exact != exact_) {
+            since_ = clock;
+            asked_ = now.asked;
+            exact_ = now.exact;
+        }
+        return clock - since_ <= picture_patience;
+    }
+
+private:
+    double since_ = -1.0; // when it moved last; < 0: not on its way
+    int asked_ = 0;
+    float exact_ = 0.0f;
+};
+
 // The controls of a cab file. `independent`: the independent brake valve
 // can stand between its steps (openRTS's brakes work).
 [[nodiscard]] std::vector<CabControl> cab_controls(const formats::CabDescription& cab, bool independent_smooth);

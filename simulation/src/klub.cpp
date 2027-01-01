@@ -50,6 +50,7 @@ bool takes_no_codes(const KlubState& s) {
 
 void ask(KlubState& s, const float at_least = 4.9f) {
     s.flags |= f::vigilance;
+    s.overspeed_request = false;
     if (s.timer < at_least) s.timer = at_least;
 }
 
@@ -73,8 +74,73 @@ float stop_beyond(const KlubInputs& in, const float target_distance) {
     return -1.0f;
 }
 
+// The code after the ALSN delay, the one before held till then: the aspect
+// and АЛС-ЕН's count.
+void take_code(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
+    auto& aspect = s.signal.aspect[0];
+    if (aspect == s.accepted_aspect && s.alsen_count == s.accepted_count) {
+        s.delay_timer = 0.0f;
+    } else if (k.alsn_delay >= s.delay_timer) {
+        s.delay_timer += in.dt;
+        aspect = s.accepted_aspect;
+        s.alsen_count = s.accepted_count;
+    } else {
+        s.accepted_aspect = aspect;
+        s.accepted_count = s.alsen_count;
+        s.delay_timer = 0.0f;
+        s.yellow_run = 0.0f;
+    }
+}
+
+// openRTS's (the real rules; testers 2026-12-28): the signal's speed is its
+// code's, taken with it (KlubState::accepted_speed). Another code on its
+// way and the signal passed: the КЛУБ knows nothing of the one now ahead;
+// on Ж it is the one beyond the yellow, still taken as closed
+// (KlubState::stop_beyond).
+void hold_code(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
+    const bool passed = s.code_distance >= 0.0f && s.saut_signal_distance > s.code_distance + 5.0f;
+    s.code_distance = s.saut_signal_distance;
+    const auto ahead = s.signal.aspect[0];
+    take_code(s, k, in);
+    s.code_held = s.signal.aspect[0] != ahead;
+    if (!s.code_held) {
+        s.code_passed = false;
+        s.accepted_speed = s.signal.speed_limit;
+        s.accepted_forced = (s.signal.flags & 0x20) != 0;
+        return;
+    }
+    if (passed) s.code_passed = true;
+    s.signal.speed_limit = s.accepted_speed;
+    if (s.accepted_forced) s.signal.flags |= 0x20;
+    else s.signal.flags &= ~0x20u;
+    if (s.code_passed) s.stop_beyond = (std::max)(s.signal.distance, s.saut_signal_distance);
+}
+
+// The target: the signal's speed or the limit ahead, whichever asks the
+// lower speed now by the curve (0.08 km/h a metre). The signal being
+// nearer is not enough: a yellow's 60 at the entry signal hid the 43 of
+// the side track's switches just past it (testers 2026-11-29).
+struct Target {
+    float limit{}, speed{}, distance{}; // the limit in force (КЖ's 63 at most), the target, km/h, m
+    bool signal = false;
+};
+Target target_of(const KlubSignal& ahead, const KlubInputs& in, const float limit) {
+    Target t{.limit = ahead.aspect[0] == 1 && limit > 63.0f ? 63.0f : limit,
+             .speed = static_cast<float>(kmh_of(in.next_limit)),
+             .distance = in.next_limit_distance == -1.0f ? 100000.0f : in.next_limit_distance};
+    if (in.next_limit < 0.0f) t.speed = t.limit;
+    if (ahead.speed_limit >= 0.0f && static_cast<double>(ahead.speed_limit) * 3.6 + static_cast<double>(ahead.distance) * 0.08 <
+                                         static_cast<double>(t.speed) + static_cast<double>(t.distance) * 0.08) {
+        t.signal = true;
+        t.speed = static_cast<float>(kmh_of(ahead.speed_limit));
+        t.distance = ahead.distance;
+    }
+    if (t.speed > 255.0f) t.speed = 255.0f;
+    return t;
+}
+
 // _ALSN: the signal, the limits, the next limit and the target.
-void alsn(KlubState& s, const KlubInputs& in) {
+void alsn(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
     s.signal = in.cab_signal;
     s.alsen_count = 0;
     const double train = kmh_of(in.limit);
@@ -199,33 +265,27 @@ void alsn(KlubState& s, const KlubInputs& in) {
     // The signal beyond the target (the real rules; update() takes it as
     // closed on Ж in the ЭК mode).
     s.stop_beyond = klub_real_rules() ? stop_beyond(in, s.signal.distance) : -1.0f;
-    auto& aspect = s.signal.aspect[0];
-    if (aspect == 1) {
-        s.signal.speed_limit = 0.0f;
-        if (s.limit > 63.0f) s.limit = 63.0f;
-    }
+    const auto aspect = s.signal.aspect[0];
+    if (aspect == 1) s.signal.speed_limit = 0.0f;
     if ((aspect == 3 || aspect == 4 || aspect == 5) && s.signal.speed_limit < 0.0f) s.signal.speed_limit = yellow_limit;
+    // The signal's speed with its code; САУТ's target by the signal itself.
+    s.code_held = false;
+    if (klub_real_rules()) {
+        const auto by_signal = target_of(s.signal, in, s.limit);
+        s.ahead_limit = by_signal.limit;
+        s.ahead_speed = by_signal.speed;
+        s.ahead_distance = by_signal.distance;
+        hold_code(s, k, in);
+    }
+    const auto target = target_of(s.signal, in, s.limit);
+    s.limit = target.limit;
     if (train > s.own_limit) s.own_limit = 0.0f;
     if (s.signal.distance < 5.0f && train > s.own_limit) s.own_limit = static_cast<float>(train);
     if (in.next_limit_distance < 5.0f && in.next_limit > 0.0f && s.own_limit > 0.0f)
         s.own_limit = static_cast<float>(kmh_of(in.next_limit));
-    s.target_speed = static_cast<float>(kmh_of(in.next_limit));
-    s.target_distance = in.next_limit_distance;
-    if (in.next_limit_distance == -1.0f) s.target_distance = 100000.0f;
-    if (in.next_limit < 0.0f) s.target_speed = s.limit;
-    // The target: the signal's speed or the limit ahead, whichever asks the
-    // lower speed now by the curve (0.08 km/h a metre). The signal being
-    // nearer is not enough: a yellow's 60 at the entry signal hid the 43 of
-    // the side track's switches just past it (testers 2026-11-29).
-    s.target_signal = false;
-    if (s.signal.speed_limit >= 0.0f &&
-        static_cast<double>(s.signal.speed_limit) * 3.6 + static_cast<double>(s.signal.distance) * 0.08 <
-            static_cast<double>(s.target_speed) + static_cast<double>(s.target_distance) * 0.08) {
-        s.target_signal = true;
-        s.target_speed = static_cast<float>(kmh_of(s.signal.speed_limit));
-        s.target_distance = s.signal.distance;
-    }
-    if (s.target_speed > 255.0f) s.target_speed = 255.0f;
+    s.target_speed = target.speed;
+    s.target_distance = target.distance;
+    s.target_signal = target.signal;
     if (s.signal.speed_limit == 0.0f) s.limit_marks |= 0x4000;
     else s.limit_marks &= ~0x4000u;
     s.signal_from_50 = static_cast<float>(whole(s.signal.distance) - 50u);
@@ -268,21 +328,11 @@ std::string klub_why_text(const KlubState& s) {
 
 namespace {
 
-// _Run before the КЛУБ: the ALSN delay; Б after КЖ is К.
+// _Run before the КЛУБ: the ALSN delay (the real rules': in alsn(), with the
+// signal's speed); Б after КЖ is К.
 void delay(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
     auto& aspect = s.signal.aspect[0];
-    if (aspect == s.accepted_aspect && s.alsen_count == s.accepted_count) {
-        s.delay_timer = 0.0f;
-    } else if (k.alsn_delay >= s.delay_timer) {
-        s.delay_timer += in.dt;
-        aspect = s.accepted_aspect;
-        s.alsen_count = s.accepted_count;
-    } else {
-        s.accepted_aspect = aspect;
-        s.accepted_count = s.alsen_count;
-        s.delay_timer = 0.0f;
-        s.yellow_run = 0.0f;
-    }
+    if (!klub_real_rules() || !in.alsn) take_code(s, k, in);
     if (aspect == 2 && s.previous_aspect == 1) {
         aspect = 0;
         if (s.limit == 0.0f) {
@@ -309,7 +359,10 @@ void code_states(KlubState& s, const KlubInputs& in, const std::uint32_t aspect,
         return;
     }
     // The target passed: its distance came back up, more than a roll back.
+    // Not by the signal the other way shown for a wrong sign and the one
+    // before again (the last one's metres kept meanwhile).
     const auto passed = [&](float& last) {
+        if (in.ek.back) return false;
         const bool gone = last >= 0.0f && s.signal.distance > last + 5.0f;
         last = s.signal.distance;
         return gone;
@@ -317,7 +370,11 @@ void code_states(KlubState& s, const KlubInputs& in, const std::uint32_t aspect,
     const bool yellow = aspect >= 3 && aspect <= 5;
     if (yellow) s.after_yellow = true;
     else if (aspect != 2) s.after_yellow = false;
-    if (s.k282 && (!yellow || passed(s.k282_target))) s.k282 = false;
+    // К282 over past its signal with the next one's code (another one on its
+    // way: the driver's word for that signal stands till it comes).
+    if (s.k282 && passed(s.k282_target)) s.k282_passed = true;
+    if (!yellow || (s.k282_passed && !s.code_held)) s.k282 = false;
+    if (!s.k282) s.k282_passed = false;
     if (s.k280 && (!s.after_yellow || aspect != 2 || passed(s.k280_target))) s.k280 = false;
     // КЖ without the ЭК: stood, 0 until another code or a track number
     // entered (the map having it or not).
@@ -332,10 +389,10 @@ void code_states(KlubState& s, const KlubInputs& in, const std::uint32_t aspect,
 }
 
 // К280 (or the keypad's ОТПР) taken on Б after Ж: the signal ahead is open.
-bool take_280(KlubState& s) {
+bool take_280(KlubState& s, const KlubInputs& in) {
     if (!klub_real_rules() || !s.after_yellow || s.signal.aspect[0] != 2) return false;
     s.k280 = true;
-    s.k280_target = s.signal.distance;
+    s.k280_target = in.ek.back ? -1.0f : s.signal.distance;
     return true;
 }
 
@@ -580,6 +637,7 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
         if (s.periodic > after) {
             if (!(s.flags & f::vigilance)) sound.notice();
             s.flags |= f::vigilance;
+            s.overspeed_request = false;
         }
     }
     // К, КЖ and Б at the start.
@@ -678,13 +736,23 @@ void update(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sou
         s.marks |= 1;
         sound.notice();
     }
+    // openRTS's (the real rules; testers 2026-12-28): the overspeed's request
+    // over by itself, its whistle with it (epk()), once the speed is not
+    // above the permitted one: braked down, or the limit lifted by another
+    // track entered. Not once the ЭПК has tripped.
+    if (klub_real_rules() && s.overspeed_request && s.drawn_permitted >= static_cast<float>(shown) && !(s.flags & f::epk_vented)) {
+        s.flags &= ~f::vigilance;
+        s.overspeed_request = false;
+    }
     s.drawn_flags = s.flags;
     if (s.drawn_permitted - static_cast<float>(shown) <= 3.0f && shown) {
         if (s.drawn_permitted - static_cast<float>(shown) <= 2.0f && shown > 1) {
             s.flags |= f::warning;
             if (s.drawn_permitted - static_cast<float>(shown) < 0.0f && (s.slip_time == 0.0f || s.slip_time > 10.0f) &&
                 !(s.flags & f::double_traction)) {
+                const bool alone = !(s.flags & f::vigilance) || s.overspeed_request;
                 ask(s);
+                s.overspeed_request = alone;
                 s.flags |= f::overspeed;
             }
         }
@@ -747,6 +815,7 @@ void epk(KlubState& s, const KlubSettings& k, const KlubInputs& in, const Sounds
                 sound.notice();
                 if ((seen == 1 || seen == 2 || no_codes(seen)) && std::abs(in.speed) > 1.0f) {
                     s.flags |= f::vigilance;
+                    s.overspeed_request = false;
                     s.timer = 4.95f - dt;
                 }
             }
@@ -812,6 +881,7 @@ void tskbm(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOutput
             }
         } else {
             s.flags |= f::tskbm | f::vigilance;
+            s.overspeed_request = false;
             if (!(s.device & d::tskbm_whistle) && timer > 0.0f) {
                 whistle(true);
                 s.device |= d::tskbm_whistle;
@@ -921,7 +991,7 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
     case KlubKey::departure:
         // The keypad's ОТПР: К280 for the КЛУБ (testers 2026-12-21; its САУТ
         // part is САУТ's own, SautKey::otp). A tone only where taken.
-        if (take_280(s)) done();
+        if (take_280(s, in)) done();
         return;
     case KlubKey::frequency:
         // The ALSN's frequency in turn, 25, 50, 75; in the ЭК mode the
@@ -1053,6 +1123,7 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
                 s.track = number | (s.entry ? 0x80u : 0u);
                 s.pending_track = 0;
                 ++s.track_entries;
+                s.sign_entered = true;
                 s.entry = 0;
                 confirm();
             } else {
@@ -1156,6 +1227,7 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
         break;
     case 257:
         s.flags |= f::epk_test | f::vigilance;
+        s.overspeed_request = false;
         s.timer = 4.7f;
         break;
     case 258:
@@ -1169,7 +1241,7 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
     case 280:
         // openRTS's (testers 2026-12-21): on Б after Ж the signal ahead is
         // open (the driver sees it): no stop curve to it.
-        take_280(s);
+        take_280(s, in);
         break;
     case 282:
         // openRTS's (testers 2026-12-21): on Ж the signal beyond the yellow
@@ -1178,7 +1250,8 @@ void key(KlubState& s, const KlubSettings& k, const KlubInputs& in, const KlubPr
         // driver's fault, as on the real КЛУБ-У.
         if (klub_real_rules() && (s.flags & f::train_mode) && s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 5) {
             s.k282 = true;
-            s.k282_target = s.signal.distance;
+            s.k282_passed = false;
+            s.k282_target = in.ek.back ? -1.0f : s.signal.distance;
         }
         break;
     case 799:
@@ -1264,6 +1337,10 @@ void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOu
             s.previous_aspect = 0;
             s.accepted_aspect = 7;
             s.accepted_count = 0;
+            s.accepted_speed = -1.0f;
+            s.accepted_forced = false;
+            s.code_passed = false;
+            s.code_distance = -1.0f;
             s.delay_timer = k.alsn_delay;
         }
     }
@@ -1271,20 +1348,17 @@ void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOu
     s.ek_off = in.ek.given && !in.ek.matched;
     // The track's sign by the train's direction (testers 2026-12-09):
     // entered against it, put right after klub_sign_delay; the direction
-    // the map's (none known: as entered). The ЭК does not take it yet.
+    // the map's (none known: as entered). Till then the caller's map gives
+    // the signal the other way (KlubInputs::ElectronicMap::back).
     {
-        const std::uint32_t number = s.track & 0x7Fu;
-        const bool entering = (s.flags & (f::track_entry | f::right_entry)) != 0;
-        bool wrong = false;
-        bool right = false;
-        if (in.powered && number != 0 && in.ek.parity != 0 && !entering) {
-            right = (number % 2 == 0) == (in.ek.parity > 0);
-            wrong = ((s.track & 0x80u) != 0) != right;
-        }
+        const bool wrong = klub_sign_wrong(s, in.ek.parity, in.powered);
         s.sign_wrong = wrong ? s.sign_wrong + in.dt : 0.0f;
         if (wrong && s.sign_wrong >= klub_sign_delay) {
-            s.track = number | (right ? 0x80u : 0u);
+            s.track = (s.track & 0x7Fu) | (~s.track & 0x80u);
             s.sign_wrong = 0.0f;
+            s.sign_entered = false;
+        } else if (!wrong && in.powered && in.ek.parity != 0 && !(s.flags & (f::track_entry | f::right_entry))) {
+            s.sign_entered = false; // right as entered
         }
     }
     // The ALSN's frequency (openRTS's, testers 2026-12-03): the route's in
@@ -1307,7 +1381,7 @@ void step_klub(KlubState& s, const KlubSettings& k, const KlubInputs& in, KlubOu
     else s.frequency_off = 0.0f;
     const bool saut_here = in.saut_in.own && (k.setup & 1);
     if (saut_here) saut::keys(s, k, in, out);
-    if (in.alsn) alsn(s, in);
+    if (in.alsn) alsn(s, k, in);
     delay(s, k, in);
     // САУТ first, before the permitted speed (it reads this step's ALSN).
     if (saut_here) saut::step(s, k, in, out);

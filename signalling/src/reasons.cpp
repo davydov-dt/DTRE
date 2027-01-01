@@ -38,6 +38,8 @@ std::string name_of(const ObjectRef& object, const Infrastructure& in, const Sta
         if (state)
             if (const auto* inst = state->instance(static_cast<RouteInstanceId>(object.id))) return in.at(inst->route).name;
         return std::to_string(object.id);
+    case ObjectRef::road:
+        return object.id < in.road_crossings.size() ? trf("level crossing %s", in.road_crossings[object.id].name.c_str()) : std::string("?");
     default:
         return {};
     }
@@ -49,6 +51,7 @@ namespace {
 std::string bare(const ObjectRef& object, const Infrastructure& in, const State* state) {
     if (object.kind == ObjectRef::sw) return object.id < in.switches.size() ? in.switches[object.id].number : std::string("?");
     if (object.kind == ObjectRef::signal) return object.id < in.signals.size() ? in.signals[object.id].name : std::string("?");
+    if (object.kind == ObjectRef::road) return object.id < in.road_crossings.size() ? in.road_crossings[object.id].name : std::string("?");
     if (object.kind == ObjectRef::stretch && object.id < in.stretches.size()) {
         const auto& s = in.stretches[object.id];
         return trf("%s, track %s", s.name.c_str(), object.track < s.tracks.size() ? s.tracks[object.track].name.c_str() : "?");
@@ -157,6 +160,10 @@ static std::string words(const Reason& r, const Infrastructure& in, const State*
     case ReasonCode::invitation_no_light: return trf("signal %s has no invitation light", s.c_str());
     case ReasonCode::sends_already: return trf("you send on this track already; its direction is changed by station %s, when it is to send", b.c_str());
     case ReasonCode::compound_off: return trf("station %s: routes to a far signal are off", s.c_str());
+    case ReasonCode::crossing_closing: return trf("level crossing %s is closing: the signal opens when it is closed", s.c_str());
+    case ReasonCode::crossing_in_route: return trf("cancel route %s first: a train goes by it over level crossing %s", s.c_str(), b.c_str());
+    case ReasonCode::crossing_train: return trf("a train is on level crossing %s or runs to it", s.c_str());
+    case ReasonCode::crossing_automatic: return trf("level crossing %s is on a stretch: it closes and opens by itself", s.c_str());
     }
     return {};
 }

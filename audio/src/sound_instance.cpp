@@ -39,6 +39,30 @@ bool another_car_started(const AudioClip* clip, const std::uint64_t car) {
     return found;
 }
 
+// A loop let go in its attack (a horn tapped): the last place of the part
+// after its region where it is as loud as at frame `at` (within 3 dB, over
+// 20 ms), the region's end when it is nowhere so loud. None: no such part,
+// or a longer one than a horn's or a whistle's (a machine running down), or
+// nothing heard yet.
+std::optional<std::uint64_t> place_as_loud(const AudioClip& clip, const std::uint64_t at) {
+    const std::uint64_t channels = clip.channels, rate = clip.sample_rate;
+    if (!clip.has_loop() || channels == 0 || rate == 0 || at == 0 || at >= clip.loop_start || clip.loop_end >= clip.frames
+        || clip.samples.size() < clip.frames * channels || clip.frames - clip.loop_end > 4 * rate)
+        return std::nullopt;
+    const auto window = (std::max<std::uint64_t>)(rate / 50, 1);
+    const auto power = [&](const std::uint64_t from, const std::uint64_t to) {
+        double sum = 0.0;
+        for (auto i = from * channels; i < to * channels; ++i) sum += static_cast<double>(clip.samples[i]) * clip.samples[i];
+        return to > from ? sum / static_cast<double>((to - from) * channels) : 0.0;
+    };
+    const double now = power(at > window ? at - window : 0, at);
+    if (now <= 1e-10) return std::nullopt;
+    const auto step = (std::max<std::uint64_t>)(window / 4, 1);
+    for (auto end = clip.frames; end >= clip.loop_end + window; end -= step)
+        if (power(end - window, end) >= 0.5 * now) return end - window;
+    return clip.loop_end;
+}
+
 } // namespace
 
 float evaluate_curve(const formats::SoundCurve& curve, const float x) {
@@ -708,7 +732,11 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
                 // 2ЭС4К's Tifon.wav (region 0.12-0.48 s, then 1.46 s of
                 // horn and its decay) landed in its last half second, 13-20
                 // dB under the horn: cut off at the release, where RTS plays
-                // it out (testers 2026-12-20).
+                // it out (testers 2026-12-20). Let go in its attack: from as
+                // loud a place of that part, never later than RTS's. The
+                // ЭП2Д's x_tifon.wav (attack 0.28 s, 0.63 s after the loop)
+                // tapped for 0.2 s went on 23 dB quieter, cut off; its cab's
+                // end is a file of its own (testers 2026-12-28).
                 const auto& clip = *voice->clip;
                 const auto frames = clip.frames;
                 const bool region = voice->region && clip.has_loop();
@@ -728,6 +756,7 @@ void SoundInstance::fire(Stream& stream, const std::size_t index, const float vo
                     if (region) {
                         from = (std::max)(from, clip.loop_start);
                         if (at >= clip.loop_start && at < clip.loop_end) from = (std::min)(from, clip.loop_end);
+                        if (const auto place = from > clip.loop_end ? place_as_loud(clip, at) : std::nullopt) from = (std::min)(from, *place);
                     }
                     if (from + 1 >= frames) {
                         gone = true; // nothing left to play: started and released in one go

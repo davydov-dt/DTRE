@@ -587,6 +587,13 @@ Freesound.org recordings: "Thunder, Very Close, No Rain, C.wav" and
 Commons Attribution 4.0; "Extreme Thunder Impact - Munich Trudering" by
 TSP-Talk, Creative Commons 0. Details in `packs/thunder/CREDITS.txt`.
 
+The bulk cargoes' textures (the `openrts-cargo` pack, `packs/cargo`) come from
+"Cargo pack No. 1" for the tsrFr_Gondola cars; its readme names Riddik007 and
+Indrikis, the cars' authors, but not who made the textures. They are not under
+openRTS's licence. If you hold the rights to them, contact the developer in
+[Discord](https://discord.openrts.dev): we will credit you or remove them. Details in
+`packs/cargo/CREDITS.txt`.
+
 openRTS is licensed under the **GNU General Public License v3.0**: you may
 use, study, change and share it, and modified versions only under the same
 licence and with their source. The full text is in [LICENSE](LICENSE). An

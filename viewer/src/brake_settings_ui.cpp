@@ -40,6 +40,7 @@ constexpr BrakeSettings rts_brakes{.realistic = false, .dll_air = 0, .gauges = f
     a.physical_air = b.physical_air;
     a.dll_64 = b.dll_64;
     a.own_savpe = b.own_savpe;
+    a.savpe_glow = b.savpe_glow;
     a.own_couplers = b.own_couplers;
     a.passenger_gear = b.passenger_gear;
     a.derailment = b.derailment;
@@ -152,6 +153,7 @@ BrakeSettings brake_preset(const BrakePreset preset, const BrakeSettings& now) {
     out.physical_air = now.physical_air;
     out.dll_64 = now.dll_64;
     out.own_savpe = now.own_savpe;
+    out.savpe_glow = now.savpe_glow;
     out.own_couplers = now.own_couplers;
     out.passenger_gear = now.passenger_gear;
     out.derailment = now.derailment;
@@ -174,6 +176,7 @@ BrakeSettings load_brake_settings() {
         fresh.klub_map = remembered_int("klub_map", 1) != 0;
         fresh.ek_switches = remembered_int("ek_switches", 0) != 0;
         fresh.own_savpe = std::clamp(remembered_int("own_savpe", 1), 0, 1);
+        fresh.savpe_glow = remembered_int("savpe_glow", 1) != 0;
         fresh.own_couplers = std::clamp(remembered_int("own_couplers", 0), 0, 1);
         fresh.derailment = remembered_int("derailment", 1) != 0;
         remember_brake_settings(fresh);
@@ -202,6 +205,7 @@ BrakeSettings load_brake_settings() {
     s.physical_air = remembered_int("physical_air", 0) != 0;
     s.dll_64 = remembered_int("dll_64", 0) != 0;
     s.own_savpe = std::clamp(remembered_int("own_savpe", 1), 0, 1);
+    s.savpe_glow = remembered_int("savpe_glow", 1) != 0;
     s.own_couplers = std::clamp(remembered_int("own_couplers", 0), 0, 1);
     s.passenger_gear = std::clamp(remembered_int("passenger_gear", 0), 0, 2);
     // On unless turned off (2026-12-20; RTS derails).
@@ -273,6 +277,7 @@ void remember_brake_settings(const BrakeSettings& s) {
     remember("physical_air", flag(s.physical_air));
     remember("dll_64", flag(s.dll_64));
     remember("own_savpe", std::to_string(s.own_savpe));
+    remember("savpe_glow", flag(s.savpe_glow));
     remember("own_couplers", std::to_string(s.own_couplers));
     remember("passenger_gear", std::to_string(s.passenger_gear));
     remember("derailment", flag(s.derailment));
@@ -339,6 +344,8 @@ bool draw_brake_settings(BrakeSettings& s, const BrakeSettingsStatus* status, co
                                      "Trains with an ИТП (ЭД4М, ЭД9М, ЭР9) keep the installed Usavp.dll for the ИТП, openRTS's САВПЭ works beside it. "
                                      "From the next train.")
                                   : tr("From the next train."));
+            row(tr("САВПЭ's screen"));
+            ImGui::Checkbox(tr("blue-green, with a glow##savpe_glow"), &s.savpe_glow);
             row(tr("Couplers"));
             choice("##own_couplers", s.own_couplers, {{tr("openRTS (СА-3, Ш-1-ТМ)"), 1}, {tr("standard (RTS)"), 0}});
             note(s.own_couplers == 1 ? tr("Freight cars and locomotives: the СА-3 with the Ш-1-ТМ draft gear, the files' couplings not used. "
@@ -374,7 +381,7 @@ bool draw_brake_settings(BrakeSettings& s, const BrakeSettingsStatus* status, co
                     }
                     if (s.own_klub == 1) {
                         row(tr("КЛУБ's object line"));
-                        ImGui::Checkbox(tr("platforms, crossings and limits"), &s.klub_objects);
+                        ImGui::Checkbox(tr("platforms, crossings, switches and limits"), &s.klub_objects);
                         row(tr("Electronic map (ЭК)"));
                         ImGui::Checkbox(tr("from the route database"), &s.klub_map);
                         if (s.klub_map) {

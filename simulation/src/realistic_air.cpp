@@ -219,8 +219,17 @@ constexpr float direct_ease = 0.5f;
 // by half; the space over the equalising piston, filled from the main
 // reservoir in I, lets its air into the УР through the 1.6 mm hole, the
 // relay holding the pipe by it; testers 2026-12-20: half as fast again, 0.4
-// before).
+// before). The relay lets the pipe down along it as well as holding it up
+// (testers 2026-12-28, an ЭД2Т of 6 cars: until then it let nothing out
+// till the limit was at the УР; a short train's pipe, no tail to take its
+// air, stood some 0.2 under I's for a second or two, then fell at once).
 constexpr float direct_fall_rate = 0.6f;
+// Near the УР that space's fall eases, by what it still has over the УР
+// (they even out through the hole), s; its exhaust closes over the last
+// direct_fall_near, atm (2026-12-28: a needle that stopped dead at the УР
+// jumped back by the air still coming from the tail).
+constexpr float direct_fall_ease = 0.8f;
+constexpr float direct_fall_near = 0.3f;
 
 float car_length(const CarState& car) {
     return car.definition && car.definition->length > 1.0f ? car.definition->length : 14.0f;
@@ -514,8 +523,14 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                     held.direct_held = -1.0f;
                     if (held.after_held >= 0.0f) {
                         held.after_held += h;
-                        if (d.emergency || d.epk_vent || !d.pipe_feed || d.equalising < held.after_ur - 0.05f ||
-                            held.after_pipe - direct_fall_rate * held.after_held <= d.equalising)
+                        held.after_pipe -= std::clamp((held.after_pipe - d.equalising) / direct_fall_ease, 0.0f, direct_fall_rate) * h;
+                        // A УР going down ends it as a braking does, but not
+                        // the handle's in II: there it is the overcharge
+                        // evening out (testers 2026-12-28: after a braking
+                        // the pipe dropped 0.3 at once and stood).
+                        const bool in_ii = d.valve_395 == static_cast<int>(ValvePosition::running);
+                        if (d.emergency || d.epk_vent || !d.pipe_feed || (!in_ii && d.equalising < held.after_ur - 0.05f) ||
+                            held.after_pipe <= d.equalising + 0.01f)
                             held.after_held = -1.0f;
                     }
                 }
@@ -525,9 +540,13 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                 } else {
                     // I: the space over the equalising piston fills from the
                     // main reservoir (the 394's and 395's I), the relay opens
-                    // after it; else after the УР (or the space in II). A full
-                    // 395's own chamber asks for its pressure: `pipe_target`.
-                    const float relay_target = direct ? (std::max)(d.equalising, car.main_reservoir) : target;
+                    // after it; else after the УР (or the space in II).
+                    // After I the space lets its air out slowly, the relay
+                    // after it both ways (direct_fall_rate).
+                    // A full 395's own chamber asks for its pressure: `pipe_target`.
+                    const float falling = after ? (std::max)(d.equalising, held.after_pipe) : d.equalising;
+                    const float relay_target = direct ? (std::max)(d.equalising, car.main_reservoir)
+                                                       : (crane ? target : falling);
                     const float vent = crane ? crane_vent_gain * car.pipe : relay_vent;
                     float q = relay_gain * (relay_target - car.pipe);
                     q = std::clamp(q, -vent, relay_feed);
@@ -547,21 +566,27 @@ void RealisticAir::step(std::vector<CarState>& cars, const AirInputs& inputs, co
                         // The relay holds the pipe at the УР: no overshoot in a sub-step.
                         const float most = (relay_target - car.pipe) * volume[i];
                         q = q > 0.0f ? (std::min)(q * h, (std::max)(most, 0.0f)) : (std::max)(q * h, (std::min)(most, 0.0f));
+                        // Along the falling limit its exhaust stands wide open: the
+                        // air coming back from a short train's tail goes out too.
+                        if (after && most < 0.0f) {
+                            const float open = (std::min)(q, (std::max)(most, -orifice_flow(car.pipe, emergency_bore) * h));
+                            q += (open - q) * std::clamp((falling - d.equalising) / direct_fall_near, 0.0f, 1.0f);
+                        }
                         if ((direct || after) && car.main_reservoir > car.pipe) {
                             // I: the wide channel holds the pipe up (the relay
                             // lets nothing out) and fills it from the main
                             // reservoir, at most till the two stand equal.
-                            // After it in II the same stands for the relay held
-                            // by the space over its piston (direct_fall_rate).
-                            q = (std::max)(q, 0.0f);
+                            // After it in II the same feeds the pipe up to the
+                            // falling limit, a long train's tail drawing on it.
+                            if (direct) q = (std::max)(q, 0.0f);
                             const float gap = car.main_reservoir - car.pipe;
                             const float equal = gap * volume[i] * vmr / (volume[i] + vmr);
-                            q += (std::min)(orifice_between(car.main_reservoir, car.pipe, direct_bore) * h, (std::max)(equal - q, 0.0f));
+                            if (q >= 0.0f) q += (std::min)(orifice_between(car.main_reservoir, car.pipe, direct_bore) * h, (std::max)(equal - q, 0.0f));
                         }
                         // I held: the pipe at the engine at most the note's
                         // rise over where it stood (direct_rise_mpa), by the
                         // length of pipe joined to it.
-                        if (after && q > 0.0f) q = (std::min)(q, (std::max)(held.after_pipe - direct_fall_rate * held.after_held - car.pipe, 0.0f) * volume[i]);
+                        if (after && q > 0.0f) q = (std::min)(q, (std::max)(falling - car.pipe, 0.0f) * volume[i]);
                         if (held.direct_held >= 0.0f && q > 0.0f) {
                             float length = car_length(car);
                             for (std::size_t j = i; j > 0 && inputs.joined[j - 1]; --j) length += car_length(cars[j - 1]);

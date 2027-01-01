@@ -4,6 +4,7 @@
 #error "webgpu_context.hpp requires OPENRTS_ENABLE_WGPU and an installed wgpu-native SDK."
 #endif
 
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
@@ -96,6 +97,16 @@ struct WgpuDeviceContextResult {
 // it (the surface's calls would abort in wgpu-native); the viewer ends.
 [[nodiscard]] bool device_lost() noexcept;
 [[nodiscard]] std::string device_lost_reason();
+// Told by who saw it another way: a surface's frame refused with the status
+// DeviceLost. The first reason stays.
+void note_device_lost(std::string_view reason);
+// A mapped buffer's bytes, for its callback. Null once the device was lost:
+// wgpu-native ends the program on asking.
+[[nodiscard]] const void* mapped_bytes(WGPUBuffer buffer, std::size_t offset, std::size_t size) noexcept;
+// Waits for the device's reads under way, before what their callbacks write to
+// is let go. Not for a lost device's: waiting ends the program too, and as
+// nobody polls it again their callbacks are not called any more.
+void finish_reads(WGPUDevice device) noexcept;
 // Forgotten once its device is let go and a new one made (the server's
 // window draws on after its device was lost).
 void forget_device_lost() noexcept;
