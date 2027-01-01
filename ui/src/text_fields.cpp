@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The described types' labels and units in Russian (reflect::Meta: the
 // editor's inspector, later MCP's and the mods' descriptions). Their
 // describe() functions: scene/src/scene.cpp (the scene's components),
@@ -427,6 +431,7 @@ constexpr TextPair texts[] = {
     {"rad", "рад"},
     {"km", "км"},
     {"m", "м"},
+    {"deg", "°"},
     {"s", "с"},
     {"kg", "кг"},
     // A car's data (simulation/src/car_data.cpp).
@@ -446,6 +451,15 @@ constexpr TextPair texts[] = {
     {"m³", "м³"},
     {"mm", "мм"},
     {"1/m", "1/м"},
+    // Blocks (scene/src/block.cpp)
+    {"Faces", "Грани"},
+    {"Round faces", "Круглые грани"},
+    {"The pictures are measured from", "Откуда меряются картинки"},
+    {"Out of the block", "Направление наружу"},
+    {"Sides", "Сторон"},
+    {"The picture covers", "Картинка кроет"},
+    {"The picture's shift", "Сдвиг картинки"},
+    {"The picture's turn", "Поворот картинки"},
 };
 
 } // namespace

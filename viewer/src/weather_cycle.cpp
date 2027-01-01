@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "weather_cycle.hpp"
 
 #include <algorithm>
@@ -114,15 +118,43 @@ float sky_cover(const WeatherMix& mix) noexcept {
     return mix.cloud + ((std::max)(mix.cloud, closed) - mix.cloud) * s;
 }
 
-WeatherMix WeatherCycle::now(const renderer::rts::Season season) const {
-    const auto cycle = weather_at(time, seed, settings, season);
-    if (!forced) return cycle;
+float WeatherCycle::lately(const renderer::rts::Season season) const {
+    constexpr int steps = 24;
+    constexpr double step = 300.0; // s
+    float wet = 0.0f;
+    for (int i = 0; i <= steps; ++i) {
+        const double then = time - i * step;
+        if (then < 0.0) break;
+        const auto mix = at(then, season);
+        if (mix.snow || mix.precipitation < 0.08f) continue;
+        wet = (std::max)(wet, (std::min)(mix.precipitation / 0.4f, 1.0f) * (1.0f - static_cast<float>(i) / static_cast<float>(steps + 1)));
+    }
+    return wet;
+}
+
+renderer::RainLeft WeatherCycle::rain_left(const renderer::rts::Season season) const {
+    constexpr double step = 120.0; // s
+    constexpr int steps = static_cast<int>(renderer::rain_left_reach / step);
+    renderer::RainLeft left;
+    for (int i = steps; i > 0; --i) {
+        const double then = time - (i - 0.5) * step;
+        if (then < 0.0) continue;
+        const auto mix = at(then, season);
+        const float rain = mix.snow || mix.precipitation < 0.08f ? 0.0f : (std::min)(mix.precipitation / 0.4f, 1.0f);
+        left = renderer::after_rain(left, rain, static_cast<float>(step));
+    }
+    return left;
+}
+
+WeatherMix WeatherCycle::at(const double then, const renderer::rts::Season season) const {
+    const auto cycle = weather_at(then, seed, settings, season);
+    if (!forced || then < forced_at) return cycle;
     const double change = change_seconds(settings);
     const double held = forced_at + change + spell_seconds(settings);
-    const double since = time - forced_at;
+    const double since = then - forced_at;
     if (since < change) return blend(forced_from, *forced, smooth(static_cast<float>(since / change)));
-    if (time < held) return *forced;
-    return blend(*forced, cycle, smooth(static_cast<float>((time - held) / change)));
+    if (then < held) return *forced;
+    return blend(*forced, cycle, smooth(static_cast<float>((then - held) / change)));
 }
 
 void WeatherCycle::force(const WeatherMix& target) {

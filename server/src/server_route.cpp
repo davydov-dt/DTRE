@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <map>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/core/core.hpp>
@@ -22,6 +26,8 @@
 #include <openrts/net/world.hpp>
 #include <openrts/simulation/cargo.hpp>
 #include <openrts/simulation/pneumatic_devices.hpp>
+#include <openrts/simulation/track_traveller.hpp>
+#include <openrts/ui/cargo_text.hpp>
 #include <openrts/ui/text.hpp>
 
 namespace openrts::server {
@@ -41,6 +47,7 @@ struct RouteWorld {
     std::vector<formats::WorldObjectPlacement> signals; // every Signal (the shapes' heads come with them)
     std::vector<assets::RoutePickup> pickups;
     std::vector<formats::WorldObjectPlacement> crossings; // every LevelCr
+    std::vector<assets::RouteStore> stores;
 };
 RouteWorld route_world(const core::Vfs& vfs, const core::VirtualPath& route) {
     RouteWorld world;
@@ -56,7 +63,27 @@ RouteWorld route_world(const core::Vfs& vfs, const core::VirtualPath& route) {
         pickups.add(tile);
     }
     world.pickups = pickups.take();
+    world.stores = pickups.take_stores();
     return world;
+}
+
+// The nearest of the route's places of work to a store, within a kilometre:
+// «Краснодар-2, путь 18».
+std::string place_near(const industry::Store& store, const industry::Industries& industries, simulation::TrackNetwork& network) {
+    const double x = store.place.position.tile_x * simulation::tile_size + store.place.position.x;
+    const double z = store.place.position.tile_z * simulation::tile_size + store.place.position.z;
+    double nearest = 1000.0;
+    std::string out;
+    for (const auto& place : industries.all()) {
+        for (const auto& spot : place.spots) {
+            const auto at = simulation::TrackTraveller(network, spot.node, spot.offset, true).pose();
+            const double d = std::hypot(at.tile_x * simulation::tile_size + at.x - x, at.tile_z * simulation::tile_size + at.z - z);
+            if (d >= nearest) continue;
+            nearest = d;
+            out = ui::work_place_text(place.name, place.tracks);
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -284,6 +311,38 @@ std::unique_ptr<ServerRoute> ServerRoute::load(const std::filesystem::path& root
     r.industries_ = industry::load_route_industries(r.vfs_, r.route_, *r.network_, route_database, world.pickups);
     if (const auto places = r.industries_->industries.all().size(); places != 0)
         r.notes_.push_back(trf("%zu places where cars are loaded and unloaded (%zu pickups)", places, world.pickups.size()));
+    {
+        std::vector<std::string> problems;
+        auto stores = std::make_shared<std::vector<industry::Store>>();
+        if (!world.stores.empty())
+            *stores = industry::load_stores(r.vfs_, r.route_, world.stores, formats::load_cargo_kinds(r.vfs_), formats::load_cargo_objects(r.vfs_, r.route_), &problems);
+        for (const auto& store : *stores) r.store_places_.push_back(place_near(store, r.industries_->industries, *r.network_));
+        if (!stores->empty()) r.notes_.push_back(trf("open stores: %zu", stores->size()));
+        for (const auto& problem : problems) r.notes_.push_back(trf("an open store is left out: %s", problem.c_str()));
+        r.stores_ = std::move(stores);
+    }
+    {
+        std::vector<std::string> problems;
+        r.route_works_ = r.works_plan_ = industry::load_works(r.vfs_, r.route_, &problems);
+        std::error_code missing;
+        if (const auto file = r.industry_folder() / "works.json5"; !r.data_.empty() && std::filesystem::is_regular_file(file, missing)) {
+            std::ifstream input(file, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            std::string error;
+            if (auto host = industry::parse_works(text, &error)) {
+                r.works_plan_.groups.insert(r.works_plan_.groups.begin(), host->groups.begin(), host->groups.end());
+                r.works_plan_.works = std::move(host->works);
+                r.works_by_host_ = true;
+            } else {
+                problems.push_back(core::path_text(file) + ": " + error);
+            }
+        }
+        const auto works = r.works(&problems);
+        r.industries_ = industry::with_works(r.industries_, works.works());
+        if (!works.empty())
+            r.notes_.push_back(r.works_by_host_ ? trf("works set by the server's host: %zu", works.works().size()) : trf("the route's works: %zu", works.works().size()));
+        for (const auto& problem : problems) r.notes_.push_back(trf("works: left out: %s", problem.c_str()));
+    }
     r.station_routes_ = StationRoutes::build(*r.network_, route_database);
     if (!route_database.routes.empty()) {
         const auto& c = r.station_routes_.counts();
@@ -366,6 +425,44 @@ std::filesystem::path ServerRoute::placements_folder() const {
 
 std::filesystem::path ServerRoute::industry_folder() const {
     return data_ / "server" / std::filesystem::path(net::from_utf8(folder_)) / "industry";
+}
+
+industry::WorksStocks ServerRoute::works(std::vector<std::string>* problems) const {
+    if (!industries_ || works_plan_.works.empty()) return {};
+    return industry::WorksStocks(industry::set_up_works(works_plan_, *industries_, problems));
+}
+
+std::string ServerRoute::set_works(std::optional<std::vector<industry::WorksPlan::Works>> works) {
+    if (data_.empty()) return tr("the server has no data folder (--data)");
+    const auto folder = industry_folder();
+    const auto file = folder / "works.json5";
+    std::error_code error;
+    if (!works) {
+        std::filesystem::rename(file, folder / "works.old.json5", error);
+        if (error && std::filesystem::exists(file)) return trf("could not write %s", core::path_text(file).c_str());
+        works_plan_ = route_works_;
+        works_by_host_ = false;
+        industries_ = industry::with_works(industries_, this->works().works());
+        return {};
+    }
+    // The groups that are not the route's are the host's own: kept in his file.
+    industry::WorksPlan host{.works = std::move(*works)};
+    if (works_plan_.groups.size() > route_works_.groups.size())
+        host.groups.assign(works_plan_.groups.begin(), works_plan_.groups.end() - static_cast<std::ptrdiff_t>(route_works_.groups.size()));
+    std::filesystem::create_directories(folder, error);
+    const auto fresh = folder / "works.json5.new";
+    {
+        std::ofstream output(fresh, std::ios::binary | std::ios::trunc);
+        output << industry::write_works(host);
+        output.flush();
+        if (!output) return trf("could not write %s", core::path_text(file).c_str());
+    }
+    std::filesystem::rename(fresh, file, error);
+    if (error) return trf("could not write %s", core::path_text(file).c_str());
+    works_plan_.works = std::move(host.works);
+    works_by_host_ = true;
+    industries_ = industry::with_works(industries_, this->works().works());
+    return {};
 }
 
 bool ServerRoute::save_signal_defaults(std::string& result) {

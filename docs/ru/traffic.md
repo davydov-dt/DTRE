@@ -53,8 +53,9 @@ openRTS ведёт ИИ-поезда так, как RTS ведёт свои по
 ## Трафик сценария
 
 - **Запуск**: `ServiceStarts ( SINGLE )` — каждый поезд в своё
-  `TrainStartTime` (без него — при старте сценария); `SERIAL` пока
-  запускается как `SINGLE`; `NONE` не запускается. Состав (сначала из папки
+  `TrainStartTime`; без него поезд ждёт `SpawnTrain` (RTS `0x4245AA`);
+  `SERIAL` пока запускается как `SINGLE`; `NONE` ждёт
+  `ChangeServiceStartupType` или `SpawnTrain`. Состав (сначала из папки
   сценария) — в начале своего пути, задний край последнего вагона там, ещё
   на `TrainStartOffset` м дальше; задаётся `StartupSpeed`. Если место занято
   другим поездом: с `CHECK_IF_BUSY` ждёт, пока место освободится (до своего
@@ -163,10 +164,10 @@ openRTS ведёт ИИ-поезда так, как RTS ведёт свои по
   как с ним работает ДСП RTS (тем же кодом `simulation`, по стрелкам, как
   они лежат, без маршрута; `server.md` «Трафик»); клиенты только
   показывают.
-- Запусков `SERIAL` (`ServiceTrainStartupTime`, интервалы), `SpawnTrain`,
-  `RemoveTrain`, `AlternatePath`, `CHECK_PLAYER_APPROACH`.
-- Расписаний: остановок у платформ (`TrainSchedule`, `StopAtStation`,
-  `DepartFromStation`), времени на пассажиров.
+- Запусков `SERIAL` (`ServiceTrainStartupTime`, интервалы),
+  `AlternatePath`.
+- Расписаний: остановок у платформ (`TrainSchedule`), времени на
+  пассажиров.
 - Условий по блок-точкам (`ReachBlockPoint`, `ApproachBlockPoint`,
   `ReleasedBlockPoint`), `ReleaseManual` (Tab), `WaitAtLocation` как
   указания трафику, типов сигналов, которым подчиняется поезд

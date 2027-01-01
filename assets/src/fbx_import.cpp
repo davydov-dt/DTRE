@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // FBX (assets/model_import.hpp), read by ufbx (third_party/ufbx, MIT).
 
 #include <openrts/assets/model_import.hpp>

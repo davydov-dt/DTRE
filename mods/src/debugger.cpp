@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Stage 6 of the mods' API (docs/mods-api.md §1.14): the debugger. A
 // breakpoint at a line of a mod's file never stops the game: each pass
 // records the stack and the innermost frame's locals there (a snapshot) and

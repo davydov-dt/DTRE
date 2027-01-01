@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/industry/destination.hpp>
 
 #include <algorithm>
@@ -48,25 +52,51 @@ std::optional<Suitable> choose(const Industries& industries, const CarSpec& car,
 }
 
 std::optional<Destination> next_destination(const Industries& industries, const formats::CargoKinds& kinds, const std::vector<formats::CargoObject>& objects,
-                                            const CarState& car, const Assigned assigned) {
+                                            const CarState& car, const Assigned assigned, const Random& random) {
     const auto& now = car.now;
     const auto changed = [&](Destination to) { return to == now ? std::nullopt : std::optional(std::move(to)); };
     if (!car.cargo && now.by_hand) return std::nullopt;
-    if (!car.cargo || !car.cargo->loadable() || industries.empty()) return changed({});
+    const bool known = car.cargo && car.cargo->loadable();
+    if (!car.cargo || (!known && !car.freight) || industries.empty()) return changed({});
     if (now.by_hand && now.action == Action::none) return std::nullopt;
-    const auto action = next_action(*car.cargo, kinds, now.action);
     const auto here = now.action == Action::none ? std::nullopt : industries.find(now.industry);
-    if (action == now.action && (here || now.industry.empty())) return std::nullopt;
-    const bool worked = now.action != Action::none && action != now.action;
+    const bool loaded = !car.cargo->empty();
+    // On its way off the map: by hand to the end, else while its cargo is as it was.
+    if (now.action == Action::leave && here && (now.by_hand || now.loaded == loaded)) return std::nullopt;
+    const auto off_the_map = [&](const std::size_t exit) {
+        return Destination{.action = Action::leave, .industry = industries.all()[exit].key, .loaded = loaded};
+    };
+    const auto exits = industries.suitable({}, Action::leave, car.place); // the nearest first
+    if (!known) return changed(exits.empty() ? Destination{} : off_the_map(exits.front().industry));
+    const auto action = next_action(*car.cargo, kinds, now.action);
     const auto spec = car_spec(*car.cargo, kinds, objects);
+    // (A works may have come to its place, that takes no such cargo.)
+    const bool still = !here || now.by_hand || !industries.all()[*here].at_works || industries.suits(*here, spec, action);
+    if (action == now.action && still && (here || now.industry.empty())) return std::nullopt;
+    const bool worked = now.action != Action::none && action != now.action;
     bool only_back = false; // the place that has just worked it would take it back
-    const auto to = choose(industries, spec, action, car.place, assigned, [&](const std::size_t i) {
+    const auto not_there = [&](const std::size_t i) {
         if (!worked) return false;
         const auto d = car.place ? industries.distance(i, *car.place) : std::nullopt;
         if (!(here && *here == i) && !(d && *d <= standing_reach)) return false;
         only_back = true;
         return true;
-    });
+    };
+    if (random && worked) {
+        auto any = industries.suitable(spec, action, car.place);
+        std::erase_if(any, [&](const Suitable& s) { return s.fit == Fit::other || not_there(s.industry); });
+        // With no way off the map a car is loaded with what some place unloads.
+        if (exits.empty() && std::any_of(any.begin(), any.end(), [](const Suitable& s) { return s.onward; }))
+            std::erase_if(any, [](const Suitable& s) { return !s.onward; });
+        any.insert(any.end(), exits.begin(), exits.end());
+        if (!any.empty()) {
+            const auto& one = any[random(any.size()) % any.size()];
+            if (one.action == Action::leave) return changed(off_the_map(one.industry));
+            return changed({.action = action, .industry = industries.all()[one.industry].key});
+        }
+    }
+    const auto to = choose(industries, spec, action, car.place, assigned, not_there);
+    if (!to && !exits.empty()) return changed(off_the_map(exits.front().industry));
     if (!to) return changed(only_back && action == Action::unload ? Destination{.action = action} : Destination{});
     return changed({.action = action, .industry = industries.all()[to->industry].key});
 }

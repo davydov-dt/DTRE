@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The dispatchers' consoles' texts (diagram/, dispatch/, arm/): the АРМ ДСП's
 // windows and the legends (docs/native-signalling-implementation.md).
 
@@ -199,18 +203,30 @@ std::span<const TextPair> dispatch_texts() {
         {"To change a circle or a rectangle: a right click inside it, \"Edit the circle\" or \"Edit the rectangle\", then drag it on the map.",
          "Чтобы изменить круг или прямоугольник: правый клик внутри него, «Редактировать круг» или «Редактировать прямоугольник», "
          "затем тяните его на карте."},
-        {"Your radio zone (green circles and rectangles): a right click inside one, \"Edit\", then drag it by any point inside to "
+        // The station radio's zone, a second set of shapes (2026-12-31).
+        {"Station radio zone", "Зона станционной радиосвязи"},
+        {"Station radio zone: this server has none", "Зона станционной радиосвязи: на этом сервере нет"},
+        {"Now: as the train radio's zone", "Сейчас: как зона поездной радиосвязи"},
+        {"Clear the zone: as the train radio's", "Очистить зону: как у поездной"},
+        {"Edit the station zone's circle (%.2f km)", "Редактировать круг станционной зоны (%.2f км)"},
+        {"Edit the station zone's rectangle (%.1f x %.1f km)", "Редактировать прямоугольник станционной зоны (%.1f × %.1f км)"},
+        {"my station radio zone", "моя зона станционной радиосвязи"},
+        {"%s (station radio)", "%s (станционная)"},
+        {"station radio zone: as the train radio's, sent to the server", "зона станционной радиосвязи: как у поездной, отправлено на сервер"},
+        {"station radio zone: %zu circles, %zu rectangles, sent to the server",
+         "зона станционной радиосвязи: кругов — %zu, прямоугольников — %zu, отправлено на сервер"},
+        {"Your radio zone (green circles and rectangles; the station radio's, blue): a right click inside one, \"Edit\", then drag it by any point inside to "
          "move it; a circle by its edge to change its radius; a rectangle by an end or a side to change its length or width, by its "
-         "round handle to turn it; a new one: a right click, Radio zone.",
-         "Ваша зона радиосвязи (зелёные круги и прямоугольники): правый клик внутри фигуры — «Редактировать…», затем тяните её за "
+         "round handle to turn it; a new one: a right click, Radio zone or Station radio zone.",
+         "Ваша зона радиосвязи (зелёные круги и прямоугольники; станционной — синие): правый клик внутри фигуры — «Редактировать…», затем тяните её за "
          "любое место внутри, чтобы перенести; круг за край — чтобы изменить радиус; прямоугольник за торец или бок — чтобы изменить "
-         "длину или ширину, за круглую ручку — чтобы повернуть; новая фигура: правый клик — «Зона радиосвязи»."},
+         "длину или ширину, за круглую ручку — чтобы повернуть; новая фигура: правый клик — «Зона радиосвязи» или «Зона станционной радиосвязи»."},
     };
     // With the texts of the groups of screens (text_dispatch_*.cpp).
     static const std::vector<TextPair> all = [] {
         std::vector<TextPair> joined(std::begin(own), std::end(own));
         for (const auto part : {dispatch_dsp_texts(), dispatch_queue_texts(), dispatch_auto_texts(), dispatch_author_texts(), dispatch_line_texts(), dispatch_graph_texts(),
-                                signalling_texts(), diagram_texts(), timetables_texts()})
+                                signalling_texts(), diagram_texts(), timetables_texts(), hump_texts()})
             joined.insert(joined.end(), part.begin(), part.end());
         return joined;
     }();

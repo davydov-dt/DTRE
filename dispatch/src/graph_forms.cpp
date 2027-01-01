@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // What is put on the ГИД in work by a form (line_desk.hpp, GraphDesk): the
 // ДНЦ's possessions («окна») and warnings of speed restrictions with their
 // list and their cards; a train's arrival, departure or passing by hand

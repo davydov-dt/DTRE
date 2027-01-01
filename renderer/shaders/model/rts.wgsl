@@ -1,3 +1,6 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 fn transformed_normal(normal_matrix: mat4x4<f32>, input_normal: vec3<f32>) -> vec3<f32> {
     if (draw.light_material == -9) { // Circumference
@@ -12,7 +15,7 @@ fn vs_main(input: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.draw_slot = instance_ids[input.instance].y;
     draw = draws[out.draw_slot];
-    let place = placement(input.instance);
+    let place = placement(input.instance, input.colour1, input.colour2, input.normal);
     var from_eye = place.model * vec4<f32>(input.position, 1.0);
     // openRTS: its own contact line's wires no thinner than a pixel
     // (widen_thin_wire), in their own pipeline (blended by their share).

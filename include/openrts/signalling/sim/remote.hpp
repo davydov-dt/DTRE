@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A console's end of a server's line (docs/native-signalling-implementation.md,
@@ -15,6 +19,7 @@
 // console's mirror, session.hpp): it asks for a snapshot again, once, and
 // once more if none has come in three seconds of the line's time.
 
+#include <openrts/signalling/case_file.hpp>
 #include <openrts/signalling/sim/room.hpp>
 
 #include <cstdint>
@@ -61,6 +66,8 @@ public:
     [[nodiscard]] const std::vector<LineTrain>& trains() const;
     // ... and its level crossings closing and closed.
     [[nodiscard]] const diagram::CrossingStates& crossings() const;
+    // ... and the part of it whose codes in the rails are openRTS's; an older server's: none of it.
+    [[nodiscard]] const CodedLine& coding() const;
     // A ДНЦ's console gives a train its number.
     void give_number(const NumberAsk& ask);
     // Where a train's cars go to be worked: the places asked, or an order; the
@@ -71,6 +78,14 @@ public:
     // (signalling/train_papers.hpp); the server's answers since the last call.
     void ask_papers(const PapersAsk& ask);
     [[nodiscard]] std::vector<TrainPapers> take_papers();
+    // The ДСПГ's seat: what is asked of the hump's program and its retarders, and what it shows (signalling/hump.hpp; a
+    // server of level 14).
+    void ask_hump(const HumpAsk& ask);
+    [[nodiscard]] const std::optional<HumpView>& hump() const;
+    // A wrong signal reported, the cases kept, one of them, the line's last minutes (signalling/case_file.hpp;
+    // a server of level 11); its answers since the last call.
+    void ask_case(const CaseAsk& ask);
+    [[nodiscard]] std::vector<CaseAnswer> take_cases();
 
     // A seat asked for; the answer comes later: session() is then the new
     // seat's, or seat_refusal() says why not.

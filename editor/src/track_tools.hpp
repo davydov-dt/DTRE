@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's track laying (docs/editor.md stage 4, parts 2-4): the
@@ -89,6 +93,7 @@ inline constexpr std::uint32_t own_piece_base = 0x80000000u;
 // What laying or drawing made.
 struct TrackLaid {
     std::optional<ObjectKey> object;
+    std::vector<ObjectKey> more; // the others made with it
     std::size_t joints = 0; // the joints made with the track there
     std::vector<track::AlignmentIssue> issues;
     std::optional<track::DrawnAlignment::AlongGround> along_ground; // a drawn one's profile
@@ -113,6 +118,8 @@ public:
     // (track_ground_tools.hpp).
     void draw_window();
     std::function<void()> ground_ui;
+    // The chosen track's parts (track_parts.hpp): its section, when there is something to show.
+    std::function<void()> parts_ui;
     void open_window() { window_open_ = true; }
     void open_problems() { problems_.open_window(); }
     void open_track_map() { map_window_.open_window(); }
@@ -131,8 +138,11 @@ public:
     [[nodiscard]] bool has_mouse() const noexcept { return has_mouse_; }
     // For the status bar ("" nothing to say).
     [[nodiscard]] std::string status() const;
-    // More of the window, under its modes' buttons (the aids: track_aids.hpp).
-    std::function<void()> more_ui;
+    // The window's next row, under its modes' buttons (the aids:
+    // track_aids.hpp); true while one of them is on: its fields then stand
+    // in place of the mode's.
+    std::function<bool()> more_ui;
+    std::function<void()> put_aid_down;
 
     // The settings kept between runs (the editor's settings file).
     [[nodiscard]] core::json5::Value settings_json() const;
@@ -239,6 +249,7 @@ private:
     std::vector<track::NetworkConnector> connectors_;
     std::uint64_t connectors_revision_ = ~0ull;
     bool window_open_ = false;
+    bool aid_on_ = false; // more_ui's, last frame
     bool has_mouse_ = false;
     Tool last_tool_ = Tool::select;
     std::string filter_;

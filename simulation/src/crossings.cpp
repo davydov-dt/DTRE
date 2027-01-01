@@ -1,3 +1,8 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// Copyright (C) 2026 Davydov (the level crossings)
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/crossings.hpp>
 
 #include <algorithm>

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/ui/cargo_text.hpp>
 
 #include <openrts/ui/text.hpp>
@@ -12,6 +16,7 @@ std::string work_place_text(const std::string_view name, const std::string_view 
 }
 
 std::string cars_destination_text(const int action, const std::string_view name, const std::string_view tracks) {
+    if (action == 3) return trf("Off the map: %s", std::string(name).c_str());
     if (action != 1 && action != 2) return tr("no destination");
     const auto place = work_place_text(name, tracks);
     return action == 1 ? trf("Loading at: %s", place.c_str()) : trf("Unloading at: %s", place.c_str());

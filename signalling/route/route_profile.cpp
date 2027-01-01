@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A real route's speeds and grades for the interlocking's graph (include/openrts/signalling/route_profile.hpp).
 
 #include <openrts/signalling/route_profile.hpp>

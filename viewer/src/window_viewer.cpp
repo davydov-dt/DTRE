@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "window_viewer.hpp"
 #include "vr_session.hpp"
 #include "inspector.hpp"
@@ -7,6 +11,7 @@
 #include "editor_map_lines.hpp"
 #include "editor_thumbnails.hpp"
 #include "consist_pictures.hpp"
+#include "bones_studio.hpp"
 #include "consist_studio.hpp"
 #include "file_dialog.hpp"
 
@@ -75,6 +80,7 @@
 #include "game_menu.hpp"
 #include "graphics_presets_ui.hpp"
 #include "atmosphere_ui.hpp"
+#include "side_mirror_views.hpp"
 #include "sound_extras_ui.hpp"
 #include "sound_mixer.hpp"
 #include "sound_watch.hpp"
@@ -923,12 +929,13 @@ private:
 };
 
 // CPU stages of one frame, in loop order.
-enum class FrameStage { update, panel, wait, begin, background, cull, prepare, effects, models, foreground, end, post, encode, join, submit, count };
+enum class FrameStage { update, panel, wait, mirrors, begin, background, cull, prepare, effects, models, foreground, end, post, encode, join, submit, count };
 constexpr std::size_t frame_stage_count = static_cast<std::size_t>(FrameStage::count);
 constexpr std::array<const char*, frame_stage_count> frame_stage_names{
     "update",  // input, camera, scene update (streaming, track, later simulation)
     "panel",   // ImGui panel
     "wait",    // waiting for the swap chain image (vsync and GPU back-pressure)
+    "mirrors", // the scene in the trains' side mirrors: its models, its recording, its submit
     "begin",   // frame view, encoder and main pass
     "backgr",  // sky and terrain
     "cull",    // scene culling and model submission
@@ -1147,6 +1154,8 @@ struct PanelState {
     float grass_density = 0.25f;
     float grass_reach = 120.0f;
     float world_draw_distance = 1800.0f;
+    int platform_people = -1;
+    int side_mirrors = -1; // the trains' side mirrors (GraphicsSettings::side_mirrors)
     int hdr_calibration = 0; // the HDR calibration's step shown (0: closed)
     bool native_water = true; // the openRTS water instead of the environment's layers
     bool native_sky = true;   // openRTS's own sky (atmosphere, volumetric clouds) instead of RTS's dome
@@ -1193,6 +1202,7 @@ struct PanelState {
     GameMenuState game_menu;
     bool track_control_request = false;
     bool desks_request = false;
+    bool tape_request = false;
     std::optional<BrakeSettings> brake_request;
     GameMenuResult::Exit exit_request = GameMenuResult::Exit::none;
     std::optional<int> exit_code; // the window closed by the menu: the run's code
@@ -1245,6 +1255,8 @@ void set_panel_graphics(PanelState& panel, const GraphicsSettings& g) {
     panel.grass_density = g.grass_density;
     panel.grass_reach = g.grass_reach;
     panel.world_draw_distance = g.world_draw_distance;
+    panel.platform_people = g.platform_people;
+    panel.side_mirrors = g.side_mirrors;
     panel.signal_lights_real_size = g.signal_lights_real_size;
     panel.night_textures = g.night_textures;
     panel.night_over_day = g.night_over_day;
@@ -1285,6 +1297,8 @@ void set_panel_graphics(PanelState& panel, const GraphicsSettings& g) {
     g.grass_density = panel.grass_density;
     g.grass_reach = panel.grass_reach;
     g.world_draw_distance = panel.world_draw_distance;
+    g.platform_people = panel.platform_people;
+    g.side_mirrors = panel.side_mirrors;
     g.signal_lights_real_size = panel.signal_lights_real_size;
     g.night_textures = panel.night_textures;
     g.night_over_day = panel.night_over_day;
@@ -1680,6 +1694,7 @@ private:
         }
         if (result.brakes) panel.brake_request = *result.brakes;
         if (result.track_control) panel.track_control_request = true;
+        if (result.tape) panel.tape_request = true;
         if (result.desks) panel.desks_request = true;
         if (result.panel) set_panels_shown(true);
         if (result.train_panel) {
@@ -2426,6 +2441,8 @@ private:
 
         if (panel.tab == PanelState::Tab::graphics) {
             ImGui::SeparatorText(tr("Experimental renderer"));
+            if (!panel.experimental_supported)
+                disabled_note(tr("Not available on OpenGL: choose Vulkan or DirectX 12 (Graphics API) and restart."));
             ImGui::BeginDisabled(!panel.experimental_supported);
             // PBR stage 1 (docs/experimental-effects.md, "Physically based
             // light"): it needs the HDR frame in linear light, so without it
@@ -2561,6 +2578,21 @@ private:
                     remember("lamps_per_cluster", std::to_string(lamps));
                 }
             }
+            if (panel.effects.clustered_lights) {
+                if (ImGui::Checkbox(tr("Signals light the track and their hoods (experimental renderer)"), &panel.effects.signal_lamps))
+                    remember("signal_lamps", panel.effects.signal_lamps ? "1" : "0");
+            }
+            if (ImGui::Checkbox(tr("Signal lamps light up and go out gradually (experimental renderer)"), &panel.effects.gradual_signals))
+                remember("gradual_signals", panel.effects.gradual_signals ? "1" : "0");
+            if (ImGui::Checkbox(tr("Lamps' light in the air (experimental renderer)"), &panel.effects.lamp_air))
+                remember("lamp_air", panel.effects.lamp_air ? "1" : "0");
+            if (panel.effects.lamp_air) {
+                ImGui::Indent();
+                ImGui::SetNextItemWidth(200.0f);
+                if (slider_with_input(tr("Strength of the light in the air"), &panel.effects.lamp_air_strength, 0.0f, 4.0f, "%.2f", "%.2f"))
+                    remember("lamp_air_strength", std::to_string(panel.effects.lamp_air_strength));
+                ImGui::Unindent();
+            }
             {
                 int lamp_shadows = static_cast<int>(panel.effects.lamp_shadows);
                 ImGui::SetNextItemWidth(200.0f);
@@ -2650,6 +2682,29 @@ private:
             }
             if (ImGui::Checkbox(tr("Aerial perspective"), &panel.effects.aerial_perspective))
                 remember("effect_aerial", panel.effects.aerial_perspective ? "1" : "0");
+            if (panel.effects.aerial_perspective) {
+                ImGui::Indent();
+                ImGui::SetNextItemWidth(200.0f);
+                if (slider_with_input(tr("Mist (experimental renderer)"), &panel.effects.mist, 0.0f, 3.0f,
+                                      panel.effects.mist <= 0.0f ? tr("no mist") : "x%.2f", "%.2f"))
+                    remember("mist", std::to_string(panel.effects.mist));
+                ImGui::BeginDisabled(panel.effects.mist <= 0.0f);
+                if (ImGui::Checkbox(tr("Morning mist and dew (experimental renderer)"), &panel.effects.ground_mist))
+                    remember("ground_mist", panel.effects.ground_mist ? "1" : "0");
+                ImGui::EndDisabled();
+                ImGui::Unindent();
+            }
+            // Wet by the physically based light alone.
+            ImGui::BeginDisabled(!panel.pbr);
+            if (ImGui::Checkbox(tr("Wet surfaces (experimental renderer)"), &panel.effects.wet_surfaces))
+                remember("wet_surfaces", panel.effects.wet_surfaces ? "1" : "0");
+            if (panel.effects.wet_surfaces) {
+                ImGui::Indent();
+                if (ImGui::Checkbox(tr("Puddles (experimental renderer)"), &panel.effects.puddles))
+                    remember("puddles", panel.effects.puddles ? "1" : "0");
+                ImGui::Unindent();
+            }
+            ImGui::EndDisabled();
             if (ImGui::Checkbox(tr("Temporal anti-aliasing (TAA): smooth edges, wires and foliage from frame to frame, over the MSAA (HDR)"),
                                 &panel.effects.temporal_aa))
                 remember("effect_taa", panel.effects.temporal_aa ? "1" : "0");
@@ -4971,7 +5026,13 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         ~GamepadGone() { gamepad = nullptr; }
     } gamepad_gone;
 
-    renderer::render_sample_count() = renderer::supported_sample_count(context.context, options.msaa);
+    // The map editor on OpenGL draws without MSAA: wgpu gives a multisampled
+    // texture that is read no storage there, so a frame with such a depth
+    // stays black, and the marks on the ground (the brush, the overlays, the
+    // map's lines) read the depth.
+    const bool editor_without_msaa = options.editor && !experimental_supported && options.msaa > 1;
+    renderer::render_sample_count() = editor_without_msaa ? 1u : renderer::supported_sample_count(context.context, options.msaa);
+    if (editor_without_msaa) std::cout << tr("OpenGL: the map editor draws without MSAA") << std::endl;
     // The map editor always with the HDR frame: its material views
     // (docs/editor.md, 1.9) read it.
     renderer::scene_hdr() = (options.hdr || options.editor) && !options.menu;
@@ -4982,7 +5043,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         std::cout << trf("antialiasing: %ux MSAA, alpha-to-coverage", samples);
     else
         std::cout << tr("antialiasing: off");
-    if (samples != options.msaa) std::cout << trf(" (%ux asked: not offered by this device)", options.msaa);
+    if (samples != options.msaa && !editor_without_msaa) std::cout << trf(" (%ux asked: not offered by this device)", options.msaa);
     std::cout << trf(", anisotropy %ux", static_cast<unsigned>(renderer::max_anisotropy)) << std::endl;
     // HDR output (renderer/hdr_output.hpp): with the HDR frame, on DirectX 12
     // or Vulkan (scRGB), not in VR, the menu or a capture.
@@ -5138,6 +5199,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     std::cout << trf("graphics: the models' shaders ready in %.2f s", seconds_since(shaders_started)) << std::endl;
     std::unique_ptr<renderer::ToneMapper> tone;
     std::unique_ptr<renderer::TemporalAA> temporal_aa;
+    SideMirrorViews side_mirrors(device, surface.scene_format()); // the trains' side mirrors
     std::unique_ptr<renderer::MotionVectors> motion_vectors; // the jitter and the screen's motion (TAA, the upscalers)
     renderer::MovingCars moving_cars;                        // the trains' cars' moves frame to frame (motion, the rays' light kept)
     std::unique_ptr<DlssUpscaler> dlss;                    // made when DLSS is first chosen
@@ -5157,6 +5219,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     // The HDR frame's bloom (the experimental path; made on first use).
     std::unique_ptr<renderer::BloomRenderer> bloom;
     std::unique_ptr<renderer::LightShaftRenderer> shafts;
+    std::unique_ptr<renderer::GroundMistRenderer> low_mist; // the morning's mist on the ground
+    renderer::GroundMistRenderer::Bare bare_frame; // this frame's before the mist, for the auto exposure
     std::unique_ptr<renderer::DepthExport> depth_export;
     if (!renderer.ready()) {
         std::cerr << tr("Model renderer initialization failed.") << '\n';
@@ -5496,9 +5560,23 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         panel.effects.aerial_perspective = has("aerial");
         panel.effects.show_occlusion = has("show-ao");
         panel.effects.light_shafts = has("shafts");
+        // lampair: the lamps' light in the air; nomist: no mist; nolowmist:
+        // no morning mist on the ground; nosignals: the signals' lenses
+        // light nothing.
+        panel.effects.lamp_air = has("lampair");
+        if (has("nomist")) panel.effects.mist = 0.0f;
+        panel.effects.ground_mist = !has("nolowmist");
+        panel.effects.wet_surfaces = !has("nowet");
+        panel.effects.puddles = !has("nopuddles");
+        panel.effects.signal_lamps = !has("nosignals");
+        // atonce: the signals' lamps on and off at once.
+        panel.effects.gradual_signals = !has("atonce");
         panel.effects.temporal_aa = has("taa");
         // nowires: thin wires as they are (not widened to a pixel).
         panel.effects.thin_wires = !has("nowires");
+        // mirrors0 .. mirrors2: the trains' side mirrors off, ordinary, detailed.
+        if (const auto at = list.find("mirrors"); at != std::string::npos && at + 7 < list.size() && list[at + 7] >= '0' && list[at + 7] <= '2')
+            panel.side_mirrors = list[at + 7] - '0';
         panel.effects.ray_shadows = has("rays");
         // gi: the light thrown back by the sky's rays.
         panel.effects.ray_bounce = has("gi");
@@ -5638,6 +5716,15 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     // Every 10 s the frame's breakdown goes to the console (openrts.log when
     // the menu runs the game): what a frame waits on, without the panel.
     double perf_at = last_time + 10.0;
+    // OPENRTS_TEST_WET_TURNS=<s> (timings): the wet surfaces on and off in turn,
+    // so many seconds each, within one run (docs/experimental-effects.md).
+    const char* const wet_turns_asked = std::getenv("OPENRTS_TEST_WET_TURNS");
+    const double wet_turns = wet_turns_asked ? (std::max)(std::atof(wet_turns_asked), 0.0) : 0.0;
+    double wet_turn_said = 0.0;
+    // OPENRTS_TEST_MIRROR_TURNS=<s> (timings): the side mirrors in the same way.
+    const char* const mirror_turns_asked = std::getenv("OPENRTS_TEST_MIRROR_TURNS");
+    const double mirror_turns = mirror_turns_asked ? (std::max)(std::atof(mirror_turns_asked), 0.0) : 0.0;
+    double mirror_turn_said = 0.0;
     // After the rays' textures are made again (a setting, the frame's size),
     // the GPU's passes every second for 15 s: what the switch costs.
     std::uint32_t ray_textures_seen = 0;
@@ -5676,6 +5763,8 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
     std::unique_ptr<ConsistStudio> consist_studio;
     // The car editor's (docs/car-editor.md): the same studio with its one car, its models its own.
     std::unique_ptr<ConsistStudio> car_studio;
+    // The graph window's model (docs/graph-editor.md).
+    std::unique_ptr<BonesStudio> bones_studio;
     std::unique_ptr<ConsistPictures> consist_pictures;
     // The terrain tools' brush over the picture (3.3), by the main pass's depth.
     std::unique_ptr<BrushDecal> brush_decal;
@@ -5718,6 +5807,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 return x;
             }(),
             .play = options.editor_play,
+            .consist = options.editor_consist,
         });
         overlay.set_look_scale(editor->ui_scale());
         // Files dropped from Explorer go into the project.
@@ -5732,6 +5822,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         editor_thumbnails = std::make_unique<EditorThumbnails>(device);
         consist_studio = std::make_unique<ConsistStudio>(device);
         car_studio = std::make_unique<ConsistStudio>(device);
+        bones_studio = std::make_unique<BonesStudio>(device);
         consist_pictures = std::make_unique<ConsistPictures>(device);
         brush_decal = std::make_unique<BrushDecal>(device);
         overlay_decal = std::make_unique<OverlayDecal>(device);
@@ -5799,6 +5890,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                     return hit;
                 },
             .model_box = [&](const editor::PickedObject& object) { return scene.editor_model_box({object.tile_x, object.tile_z, object.uid}); },
+            .show_signals = [&](std::shared_ptr<const editor::SignalsShown> signals) { scene.show_signals(std::move(signals)); },
             .thumbnail = [&](const std::string& path) { return editor_thumbnails->get(path); },
             .scene_thumbnail = [&](const std::string& name, const std::function<editor::ThumbnailScene()>& scene) { return editor_thumbnails->get(name, scene); },
             .picture = [&](const std::string& key, const std::uint32_t width, const std::uint32_t height, const std::vector<std::uint8_t>& rgba) {
@@ -5868,6 +5960,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                             const std::int32_t lamp) { scene.editor_car_lamp(folder, name, engine, lamp); },
             .train_settings = [] { return remembered_train_settings(); },
             .mods = [&](const std::string& request, const bool may_change) { return game_mods.command(request, may_change); },
+            .bones_models = &BonesStudio::people,
+            .bones_rig = &BonesStudio::rig,
+            .bones_view = [&](const editor::BonesViewAsk& ask) { return bones_studio->view(ask, scene.shared_vfs()); },
+            .bones_view_close = [&] { bones_studio->close(); },
 #ifdef _WIN32
             .pick_folder =
                 [](const std::filesystem::path& start, const std::string& title) {
@@ -6615,6 +6711,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         renderer::grass_density() = panel.grass ? panel.grass_density : 0.0f;
         renderer::grass_reach() = panel.grass_reach;
         world_draw_distance() = panel.world_draw_distance;
+        platform_people_setting() = panel.platform_people;
 #ifdef OPENRTS_HAS_IMGUI
         // The map editor's windows for this frame, the game's picture in its
         // panel; `follow_panel`: its target made at the panel's size (not
@@ -6661,6 +6758,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // now, before the windows are.
             if (consist_studio) consist_studio->draw();
             if (car_studio) car_studio->draw();
+            if (bones_studio) bones_studio->draw();
             // What the editor asked: play, pause, stop (docs/editor.md, 1.7).
             const auto commands = editor->take_commands();
             if (commands.quit) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
@@ -6843,13 +6941,23 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             const double since = glfwGetTime() - capture_start;
             if (since >= options.capture_at * 0.6 && since < options.capture_at * 0.75) frame_input.walk_forward = true;
         }
+        // Tests: on foot ahead between two seconds ("20:35"), for other players' pictures of the steps.
+        if (static const char* walk = std::getenv("OPENRTS_TEST_WALK"); walk && capture) {
+            const double since = glfwGetTime() - capture_start;
+            double from = 0.0, to = 0.0;
+            if (std::sscanf(walk, "%lf:%lf", &from, &to) == 2 && since >= from && since < to) frame_input.walk_forward = true;
+        }
         if (capture && !options.capture_board.empty()) {
             const double since = glfwGetTime() - capture_start;
             const auto boards = options.capture_board.size();
             const auto board = static_cast<std::size_t>(capture_board_step / 3);
             const int phase = capture_board_step % 3;
             const double slot = 0.6 / static_cast<double>(boards);
-            if (board < boards && since >= options.capture_at * (0.3 + slot * (static_cast<double>(board) + phase / 3.0))) {
+            // OPENRTS_TEST_BOARD_AT=<s>: at that second instead, 6 s for each cab (long runs of a scenario).
+            static const char* board_at = std::getenv("OPENRTS_TEST_BOARD_AT");
+            const double due = board_at ? std::atof(board_at) + 6.0 * (static_cast<double>(board) + phase / 3.0)
+                                        : options.capture_at * (0.3 + slot * (static_cast<double>(board) + phase / 3.0));
+            if (board < boards && since >= due) {
                 if (phase == 0) {
                     scene.stand_at_cab_door(options.capture_board[board]);
                 } else {
@@ -7096,6 +7204,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                     m.within = mark.within;
                     m.open = mark.open;
                     if (m.active && m.uid != 0) frame_input.editor_active_object = std::tuple{m.tile_x, m.tile_z, m.uid};
+                    if (mark.framed) continue;
                     frame_input.editor_marks.push_back(m);
                 }
             }
@@ -7159,6 +7268,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // The menu's track map and brakes (the scene changed out of the panels).
             if (std::exchange(panel.track_control_request, false)) scene.open_track_control();
             if (std::exchange(panel.desks_request, false)) scene.open_desks();
+            if (std::exchange(panel.tape_request, false)) scene.tape_row_chosen();
             if (panel.brake_request) scene.apply_brake_settings(*std::exchange(panel.brake_request, std::nullopt));
             if (panel.load_request) {
                 const auto file = *std::exchange(panel.load_request, std::nullopt);
@@ -7205,7 +7315,9 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                              .from_server = scene.take_mods_messages(),
                              .to_server = [&scene](const std::uint32_t type, const std::vector<std::uint8_t>& body) { return scene.send_mods_message(type, body); }},
                             scene_elapsed);
-            // Their world objects with a model (stage 4), drawn with the route's.
+            // Their world objects with a model (stage 4), drawn with the
+            // route's; what those with bones did in the last frame.
+            game_mods.animations_said(scene.take_mod_animations());
             scene.set_mod_objects(game_mods.drawn_objects());
             // Their lights (stage 6), with the scene's further lights.
             scene.set_mod_lights(game_mods.drawn_lights());
@@ -7230,6 +7342,9 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         if (options.snow_volume) renderer::snow_eddies() = renderer::snow_wind_volume() = true;
         if (options.wind >= 0.0f) renderer::wind_override() = options.wind;
         frame_input.lamp_strength = effects.stats().lamp_strength;
+        frame_input.signal_lamps = panel.effects.signal_lamps && panel.effects.clustered_lights;
+        frame_input.light_on_ground = effects.stats().light;
+        frame_input.gradual_signals = panel.effects.gradual_signals;
         update_parts().clear();
         update_parts().start();
         scene.update(renderer, camera, scene_clock, frame_input);
@@ -7626,6 +7741,30 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             if (temporal_aa) temporal_aa->reset();
             if (motion_vectors) motion_vectors->reset();
         }
+        // The trains' side mirrors, before anything of the frame is written.
+        stage_clock.mark(FrameStage::begin, stages);
+        {
+            const bool experimental = renderer.shading_path() == renderer::ShadingPath::experimental;
+            const bool wires = panel.effects.thin_wires && !vr_frame;
+            const bool turned_off = mirror_turns > 0.0 && std::fmod(now, 2.0 * mirror_turns) >= mirror_turns;
+            side_mirrors.draw({.scene = scene,
+                               .renderer = renderer,
+                               .effects = effects,
+                               .environment = environment,
+                               .quality = editor_view != 0 || turned_off
+                                              ? renderer::SideMirrorQuality::off
+                                              : static_cast<renderer::SideMirrorQuality>(side_mirrors_shown(panel.side_mirrors, experimental)),
+                               .view = view_matrix,
+                               .projection = steady_projection,
+                               .eye = view_eye,
+                               .far_plane = camera.far_plane(),
+                               .height = static_cast<float>(height),
+                               .cull_ranges = !experimental_supported,
+                               .thin_wires = wires,
+                               .both_eyes = view_count > 1,
+                               .pool = &recording_pool});
+        }
+        stage_clock.mark(FrameStage::mirrors, stages);
         // Without MSAA the alpha test's edge by noise, which the temporal AA
         // blends into a soft edge (alpha to coverage under MSAA). DLSS: not
         // the trains', whose depth for the motion vectors keeps the test at
@@ -7672,10 +7811,16 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         const bool experimental = renderer.shading_path() == renderer::ShadingPath::experimental;
         // The lamps' beams in snow or rain go through the light shafts'
         // pass (its depth pre-pass wanted too), the sun's shafts or not.
-        const auto beams = scene.light_shaft_beams();
+        // All the lamps' and the signals' light in the air instead, when the
+        // player has it on.
+        const float lamp_air = experimental && panel.effects.lamp_air && panel.effects.lamp_air_strength > 0.0f ? scene.lamp_air(panel.effects.mist) : 0.0f;
+        const auto beams = lamp_air > 0.0f ? renderer::LightShaftBeams{} : scene.light_shaft_beams();
+        const bool low_mist_on = experimental_frame && hdr && renderer::frame_linear() && panel.effects.aerial_perspective && panel.effects.ground_mist
+                                 && panel.effects.mist > 0.0f && (scene.mist().mist.patches > 0.0f || scene.mist().mist.dew > 0.0f);
         {
             auto settings = panel.effects;
-            if (beams.any()) settings.light_shafts = true;
+            if (wet_turns > 0.0 && std::fmod(now, 2.0 * wet_turns) >= wet_turns) settings.wet_surfaces = false;
+            if (beams.any() || lamp_air > 0.0f || low_mist_on) settings.light_shafts = true; // the camera's depth
             if (editor_view != 0) settings.material_view = editor_view;
             // DLAA reads the camera's depth and the trains' as the TAA does.
             if (dlss_frame) settings.temporal_aa = true;
@@ -7710,6 +7855,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                              }());
         frame.effects = effects.bind_group();
         frame.shadow_range = effects.shadow_range();
+        frame.cover_range = effects.cover_range();
         frame.pool = &recording_pool;
         renderer.set_effects(frame.effects, effects.ordinary());
         renderer.set_depth_passes(effects.wants_depth());
@@ -7727,8 +7873,10 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // the last frame's, behind the moving cab).
         if (const auto room = scene.light_shaft_room()) {
             renderer.set_room(renderer::ModelRoom{room->to_room, room->lower, room->upper});
+            effects.set_room(renderer::ModelRoom{room->to_room, room->lower, room->upper});
         } else {
             renderer.set_room(std::nullopt);
+            effects.set_room(std::nullopt);
         }
         effects.set_focus(scene.shadow_focus(), scene.lamp_shadow_focus(camera));
         stage_clock.mark(FrameStage::cull, stages);
@@ -7843,7 +7991,11 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
         // RTS's own order (its path draws the ground first) is left as it is.
         std::function<void()> after_solids;
         if (renderer.shading_path() == renderer::ShadingPath::experimental) after_solids = [&] { scene.draw_after_solids(pass, frame); };
-        renderer.render(pass, [&] { scene.draw_before_translucent(pass, frame); },
+        renderer.render(pass,
+                        [&] {
+                            scene.draw_before_translucent(pass, frame);
+                            side_mirrors.lay_on(pass, frame.projection * frame.view, frame.eye);
+                        },
                         [&] { scene.draw_after_translucent(pass, frame); }, after_solids);
         stage_clock.mark(FrameStage::models, stages);
         scene.draw_foreground(pass, frame);
@@ -7945,6 +8097,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                                    .depthStencilAttachment = &mask_depth};
                     const auto mask_pass = wgpuCommandEncoderBeginRenderPass(encoder, &mask_descriptor);
                     reactive = scene.draw_reactive_mask(mask_pass);
+                    if (side_mirrors.mask(mask_pass)) reactive = true;
                     wgpuRenderPassEncoderEnd(mask_pass);
                     wgpuRenderPassEncoderRelease(mask_pass);
                 }
@@ -7984,10 +8137,37 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                 wgpuRenderPassEncoderEnd(late_pass);
                 wgpuRenderPassEncoderRelease(late_pass);
             };
+            // The morning's mist on the ground over the frame, before the AA;
+            // before it the frame without any mist, for the auto exposure.
+            const bool bare_wanted = experimental_frame && hdr && renderer::frame_linear() && panel.effects.aerial_perspective && panel.effects.mist > 0.0f
+                                     && scene.mist().mist.any() && panel.auto_exposure.on && effects.camera_depth() != nullptr;
+            bare_frame = {};
+            if (low_mist_on || bare_wanted) {
+                if (!low_mist) low_mist = std::make_unique<renderer::GroundMistRenderer>(device);
+                const auto strengthened = renderer::scaled_mist(scene.mist(), panel.effects.mist).mist;
+                renderer::GroundMistFrame ground{.view = frame.view,
+                                                 .projection = frame.projection,
+                                                 .eye = frame.eye,
+                                                 .width = static_cast<std::uint32_t>(width),
+                                                 .height = static_cast<std::uint32_t>(height),
+                                                 .thickness = strengthened.patches,
+                                                 .glow = strengthened.glow,
+                                                 .dew = strengthened.dew,
+                                                 .room = scene.light_shaft_room()};
+                scene.fill_ground_mist(ground);
+                if (bare_wanted) bare_frame = low_mist->bare(encoder, hdr_view, effects.bind_group(), effects.camera_depth(), ground);
+                if (low_mist_on) (void)low_mist->render(encoder, hdr_view, effects.bind_group(), effects.camera_depth(), ground);
+            }
             // The temporal AA over the resolved frame, before the tone curve.
             WGPUTextureView toned = hdr_view;
             // The frame's motion when an AA drew it (the light shafts' history).
             WGPUTextureView frame_motion = nullptr;
+            // What moves of itself in it: figures held by bones.
+            std::function<void(WGPURenderPassEncoder, const glm::mat4&, const glm::mat4&, const glm::mat4&)> posed_motion;
+            if (renderer.has_posed())
+                posed_motion = [&](const WGPURenderPassEncoder pass, const glm::mat4& now, const glm::mat4& steady, const glm::mat4& last) {
+                    renderer.render_motion(pass, now, steady, last);
+                };
             if (taa_resolves) {
                 // The screen's motion since the last frame, then the blend.
                 const auto motion = motion_vectors->compute(encoder, effects.camera_depth(), effects.moving_depth(),
@@ -7997,6 +8177,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                              .train = scene.player_train_place(),
                                                              .riding = scene.riding_body(),
                                                              .cars = moving_cars.boxes(),
+                                                             .over = posed_motion,
                                                              .width = static_cast<std::uint32_t>(width),
                                                              .height = static_cast<std::uint32_t>(height)});
                 fg_motion = motion;
@@ -8035,6 +8216,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                              .train = scene.player_train_place(),
                                                              .riding = scene.riding_body(),
                                                              .cars = moving_cars.boxes(),
+                                                             .over = posed_motion,
                                                              .width = static_cast<std::uint32_t>(width),
                                                              .height = static_cast<std::uint32_t>(height)},
                                                             dlss->motion_view());
@@ -8133,7 +8315,7 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             // marched through the effects' shadows to the camera's depth.
             WGPUTextureView shafts_view = nullptr;
             const bool sun_shafts = panel.effects.light_shafts && panel.effects.light_shafts_strength > 0.0f;
-            if (experimental && settings.curve != renderer::ToneCurve::none && (sun_shafts || beams.any())) {
+            if (experimental && settings.curve != renderer::ToneCurve::none && (sun_shafts || beams.any() || lamp_air > 0.0f)) {
                 if (!shafts) shafts = std::make_unique<renderer::LightShaftRenderer>(device);
                 if (const auto depth = effects.camera_depth(); depth && shafts->ready()) {
                     shafts_view = shafts->render(encoder, effects.bind_group(), depth,
@@ -8147,6 +8329,13 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                                                   .fog_end = environment.lighting.fog_end,
                                                   .room = scene.light_shaft_room(),
                                                   .beams = beams,
+                                                  .lamps = lamp_air > 0.0f ? std::span<const renderer::SceneLight>(environment.lighting.light_rings.all)
+                                                                           : std::span<const renderer::SceneLight>{},
+                                                  .air = lamp_air,
+                                                  .mist = renderer::scaled_mist(scene.mist(), panel.effects.aerial_perspective ? panel.effects.mist : 0.0f),
+                                                  .air_strength = std::clamp(panel.effects.lamp_air_strength, 0.0f, 4.0f),
+                                                  .lamp_strength = effects.stats().lamp_strength,
+                                                  .daylight = effects.stats().daylight,
                                                   .motion = frame_motion});
                     settings.shafts = shafts_view != nullptr;
                 }
@@ -8160,7 +8349,9 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                     // From the frame's light at once: turned on, or still loading
                     // (no adapting from the loading screen's dark).
                     if (!auto_exposure_was_on || !loading.done) auto_exposure->reset();
-                    auto_exposure->measure(encoder, hdr_view, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                    auto_exposure->measure(encoder, bare_frame.view ? bare_frame.view : hdr_view,
+                                           bare_frame.view ? bare_frame.width : static_cast<std::uint32_t>(width),
+                                           bare_frame.view ? bare_frame.height : static_cast<std::uint32_t>(height),
                                            renderer::frame_linear(), elapsed, panel.auto_exposure);
                     exposure_state = auto_exposure->state();
                     settings.auto_exposure = true;
@@ -8492,12 +8683,18 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
             std::cout << "effects: " << effect_stats.cascades << " cascades (" << effect_stats.cascades_drawn << " drawn, nearest texel "
                       << effect_stats.near_texel * 1000.0f << " mm), cab map " << (effect_stats.focus ? "on" : "off");
             if (effect_stats.focus) std::cout << " (texel " << effect_stats.focus_texel * 1000.0f << " mm)";
-            std::cout << ", daylight " << effect_stats.daylight << ", lamps x" << effect_stats.lamp_strength << ", " << effect_stats.lamp_shadows
+            std::cout << ", daylight " << effect_stats.daylight << " (light " << effect_stats.light << "), lamps x" << effect_stats.lamp_strength << ", " << effect_stats.lamp_shadows
                       << " lamp shadows (of " << effect_stats.lamps_lighting << " lamps lighting " << effect_stats.lamp_radius << " m around)";
             std::cout << ", " << effect_stats.lights << " lights; workers' passes (ms):";
             for (std::uint32_t i = 0; i < effect_stats.cascades; ++i) std::cout << " cascade" << i << ' ' << effect_stats.record_cascade_ms[i];
             std::cout << " focus " << effect_stats.record_focus_ms << " lamps " << effect_stats.record_lamps_ms << " camera "
                       << effect_stats.record_camera_ms << std::endl;
+            if (const auto in_air = shafts ? shafts->lamp_air() : renderer::LightShaftRenderer::LampAirStats{}; in_air.lamps > 0)
+                std::cout << "lamps in the air: " << in_air.lamps << ", " << in_air.covered << " images covered, " << scene.lamp_air(panel.effects.mist)
+                          << " scattered a metre" << std::endl;
+            if (const auto mist = renderer::scaled_mist(scene.mist(), panel.effects.mist); mist.mist.any())
+                std::cout << "mist: " << mist.mist.air << " a metre in the air, " << mist.mist.ground << " on the ground at " << mist.base << " m, "
+                          << mist.mist.height << " m high, at most " << mist.mist.most << " deep; the morning's patches " << mist.mist.patches << ", the dew " << mist.mist.dew << std::endl;
             std::cout << "cpu stages (ms):";
             for (std::size_t i = 0; i < frame_stage_count; ++i) std::cout << ' ' << frame_stage_names[i] << ' ' << panel.stats.stage_ms()[i];
             std::cout << "; gpu main pass " << panel.stats.gpu_ms() << " ms" << std::endl;
@@ -8678,6 +8875,18 @@ int run_window_viewer(ViewerScene& scene, const WindowOptions& options) {
                       << ", frame " << panel.stats.gpu_frame_ms() << " ms; "
                       << panel.stats.gpu_report() << std::endl;
             ray_burst_at = now + 1.0;
+        }
+        // Wet and dry in turn: each turn's frames, just before it ends.
+        if (wet_turns > 0.0 && std::fmod(now, wet_turns) > wet_turns - 0.2 && now > wet_turn_said + 0.5 * wet_turns) {
+            wet_turn_said = now;
+            std::cout << "wet turns: " << (std::fmod(now, 2.0 * wet_turns) >= wet_turns ? "dry " : "wet ") << panel.stats.average_ms() << " ms, gpu frame "
+                      << panel.stats.gpu_frame_ms() << " ms: " << panel.stats.gpu_report() << std::endl;
+        }
+        if (mirror_turns > 0.0 && std::fmod(now, mirror_turns) > mirror_turns - 0.2 && now > mirror_turn_said + 0.5 * mirror_turns) {
+            mirror_turn_said = now;
+            std::cout << "mirror turns: " << (std::fmod(now, 2.0 * mirror_turns) >= mirror_turns ? "off " : "on ") << panel.stats.average_ms()
+                      << " ms, gpu frame " << panel.stats.gpu_frame_ms() << " ms, their CPU "
+                      << panel.stats.stage_ms()[static_cast<std::size_t>(FrameStage::mirrors)] << " ms: " << panel.stats.gpu_report() << std::endl;
         }
         if (!capture && !options.menu && now >= perf_at) {
             perf_at = now + 10.0;

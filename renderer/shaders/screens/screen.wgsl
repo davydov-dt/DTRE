@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Straight onto the panel, as RTS draws them (and the supersampled path off).
 struct Frame {
     view_projection: mat4x4<f32>,

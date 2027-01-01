@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstddef>
@@ -12,7 +16,7 @@
 // little behind, through the junctions as they are set (simulation/
 // track_profile.hpp), its grade by colour (up, down, level), the grade
 // under the train, the kilometre posts, the speed limits, the signals and
-// the stations on it, and the train as a stroke of its length with its
+// the stations and level crossings on it, and the train as a stroke of its length with its
 // mass and cars. The wheel over it changes the span (2, 5, 10, 20 km), a
 // drag shifts it, a double click puts it back.
 namespace openrts::viewer {

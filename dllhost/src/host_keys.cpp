@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The keyboard the locomotives' DLLs read themselves. Some poll keys with
 // USER32's GetAsyncKeyState (the MaDaDev er9p.dll its horn on Space,
 // Brakes.dll its handles' springs), which answers whatever window has the

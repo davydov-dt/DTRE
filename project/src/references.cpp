@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/project/references.hpp>
 
 #include <algorithm>
@@ -372,11 +376,14 @@ std::optional<LookIn> msts_look(const std::string_view file, const std::string_v
 // The scenes' fields (naming_fields, kept_blocks).
 constexpr std::array naming_list{
     NamingField{"Model", "file", LookIn::shapes},
+    NamingField{"Block", "faces[].material", LookIn::content},
+    NamingField{"Block", "rounds[].material", LookIn::content},
     NamingField{"TrackPiece", "piece", LookIn::content},
     NamingField{"Forest", "tree_texture", LookIn::textures},
     NamingField{"MstsSpeedPost", "digit_texture", LookIn::textures},
     NamingField{"TrackSpeedPost", "digit_texture", LookIn::textures},
     NamingField{"TrackCatenary", "mast", LookIn::shapes},
+    NamingField{"TrackCatenary", "supports[].mast", LookIn::shapes},
     NamingField{"TrackRoad", "material", LookIn::content},
     NamingField{"TrackPlatformBody", "material", LookIn::content},
     NamingField{"TrackFence", "material", LookIn::content},

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // An infrastructure built from station plans: each station as its diagram
@@ -56,6 +60,7 @@ struct StretchPlan {
     int middle = 1;          // block sections between the two stations' drawn ones
     double block_m = 1500.0; // a block's length where only one station is (the line's end)
     bool one_way = false;    // a one-way automatic block on its tracks (StretchTrack::one_way)
+    bool semi_automatic = false; // a semi-automatic block on them (StretchTrack::semi_automatic)
 };
 
 struct LinePlan {

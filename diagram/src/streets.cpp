@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The ladders of switches (builder_work.hpp, Street; testers 2026-12-28 on Краснодар-1's west throat:
 // tracks 13-18 leave one slanting line, 7-12 each by a step of its own, «7–12, да, как у 13–18»).
 //

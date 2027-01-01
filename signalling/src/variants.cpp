@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Variant buttons (include/openrts/signalling/variants.hpp).
 
 #include <openrts/signalling/variants.hpp>
@@ -24,6 +28,8 @@ Ends ends_of(const Infrastructure& in, const Route& r) {
 std::string through(const Infrastructure& in, const Route& r) {
     return r.via.empty() ? std::string() : " через " + variant_names(in, r.via);
 }
+// ... and the number, where no buttons tell the way from the better ones.
+constexpr const char* numbered = " (вариант ";
 
 struct Placer {
     Infrastructure& in;
@@ -177,7 +183,7 @@ struct Placer {
         std::sort(r.via.begin(), r.via.end(), [&](const VariantId a, const VariantId b) {
             return std::find(r.buttons.begin(), r.buttons.end(), a) < std::find(r.buttons.begin(), r.buttons.end(), b);
         });
-        r.name += better.empty() ? through(in, r) : " (вариант " + std::to_string(which + 1) + ")";
+        r.name += better.empty() ? through(in, r) : numbered + std::to_string(which + 1) + ")";
     }
 };
 
@@ -277,6 +283,12 @@ std::string variant_names(const Infrastructure& in, const std::span<const Varian
 std::string plain_name(const Infrastructure& in, const Route& route) {
     const auto tail = through(in, route);
     return !tail.empty() && route.name.ends_with(tail) ? route.name.substr(0, route.name.size() - tail.size()) : route.name;
+}
+
+std::string found_name(const Infrastructure& in, const Route& route) {
+    auto name = plain_name(in, route);
+    if (const auto at = name.rfind(numbered); at != std::string::npos && name.ends_with(")")) name.resize(at);
+    return name;
 }
 
 } // namespace openrts::signalling

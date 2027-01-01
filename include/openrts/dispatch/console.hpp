@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The consoles' windows (docs/native-signalling-implementation.md,
@@ -103,6 +107,11 @@ struct Console {
     float yscale = 1.0f;
     bool train_numbers = true;
     bool section_names = true;
+    // The codes in the rails, drawn beside the tracks (draw_codes): by the section's name on the diagram, those
+    // with a code. `codes_known`: the station has some that are openRTS's, the toolbar offers them.
+    bool codes_known = false;
+    bool codes_shown = false;
+    CodesShown codes;
     int scale = 0; // 0: fit the window, 1: 100 %, 2: 150 %
     std::optional<Chip> control;
     std::optional<Chip> bell;
@@ -118,6 +127,15 @@ struct Console {
     Tone hint_tone = Tone::info;
     std::vector<Item> hint_items;
     std::vector<Overlay> overlays; // drawn over the diagram
+    // ... and what a console of its own has there (hump_desk.hpp), in the diagram's window: `hovered`, the mouse is on
+    // it. True: the mouse is over something of that, not over the diagram's objects.
+    std::function<bool(const diagram::Geometry& geometry, const ImRect& rect, bool hovered)> over;
+    // Another drawing of the same diagram in its place (hump_desk.hpp, the block console); what it returns and what is
+    // picked on it are the diagram's.
+    std::function<diagram::Geometry(ImDrawList* list, const ImRect& rect, const diagram::DrawOptions& options, diagram::Interaction* picks)> paint;
+    // More of the toolbar's items, after its scale, and who takes what they ask for.
+    std::vector<Item> bar_items;
+    std::function<void(const std::string& action)> bar_action;
     std::vector<StretchCells> cells;
     std::vector<LegendItem> legend; // the line under the diagram; empty: the usual one
     // What the dispatcher did on the diagram this frame, and where it drew its objects.
@@ -196,6 +214,8 @@ float status_bar(const std::vector<StatusItem>& items);
 void status_row(const std::vector<StatusItem>& items);
 void command_bar(Console& console, const Fonts& fonts);
 void station_window(Console& console, const Fonts& fonts, double time, bool still);
+// The same in the current window: its toolbar, the diagram, what is under it.
+void station_diagram(Console& console, const Fonts& fonts, double time, bool still);
 // What a dispatcher may close (the tabs' crosses, the legend's) and have again from «Вид» (the
 // dispatcher among the testers 2026-12-25).
 struct Panels {
@@ -250,6 +270,8 @@ void panel_window(const std::string& name, std::vector<Block>& blocks, Context& 
 // A view not drawn in ImGui yet: says on which picture of the plan it is.
 void later_window(const std::string& name, const char* picture);
 void object_window(Console& console, const Fonts& fonts, double time = 0.0, bool still = false);
+// The same in the current window.
+void object_panel(Console& console, const Fonts& fonts, double time = 0.0, bool still = false);
 void queue_window(Console& console);
 void journal_window(Console& console);
 // Справка › Условные обозначения: a switch's states, each on the same piece

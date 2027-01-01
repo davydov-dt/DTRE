@@ -73,7 +73,10 @@ begun):
   cannot (`prefilter`, the sun's shadow cache's `fs_unwrap` and
   `compare`). Without the experimental path on the device
   (`renderer::experimental_path_possible()`, false on OpenGL) none of them
-  is made, nor the sky's light (its cube written as a 2D array). The
+  is made, nor the sky's light (its cube written as a 2D array). Six more
+  were left till 2026-12-31: the rain's and the snow's look in that path
+  (`world/weather_particles_lit`, since v0.76.0), an error each at the start
+  (`First` sampling is unsupported) and nothing seen: OpenGL never draws them. The
   counts come from the GLSL wgpu makes on OpenGL
   (`OPENRTS_WGPU_LOG=debug`: `Naga generated shader`), its storage blocks
   counted per linked program.

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Port of RTS terrain.vert/frag, the additional light sources included.
 struct Draw {
     mvp: mat4x4<f32>,
@@ -361,15 +365,27 @@ fn shade_experimental(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: 
 // The experimental path with the material's numbers given (TerrainMaterial's
 // factors and extra: the bound ground's, or the own tiles' layers blended).
 fn shade_material(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3<f32>, factors: vec4<f32>, extra: vec4<f32>) -> vec4<f32> {
-    let base = to_linear(texel.xyz);
+    var base = to_linear(texel.xyz);
     let sun_colour = to_linear(frame.light_diffuse.xyz);
     let sky_colour = to_linear(frame.light_ambient.xyz);
-    let n = bent;
+    var n = bent;
     // The material's own surface, else the ground's (frame.surface).
     var surface_material = frame.surface;
     if (extra.w > 0.5) {
         surface_material = vec4<f32>(clamp(factors.x * orm.y, 0.03, 1.0), clamp(factors.y * orm.z, 0.0, 1.0),
                                      factors.z, factors.w);
+    }
+    // Wet (common/wet): the bare earth, the roads and the stones drawn on it;
+    // its grass hardly.
+    if (effects.wet.x > 0.5) {
+        let place = wet_place(input.clip);
+        if (place.x > 0.0) {
+            // The earth soaks it in: a tenth of the gloss.
+            let wet = wet_surface(base, surface_material, n, place, -0.8, wet_green(base));
+            base = wet.base;
+            surface_material = wet.material;
+            n = wet.n;
+        }
     }
     let occluded = mix(1.0, orm.x, extra.y);
     let to_sun = -normalize(frame.light_direction.xyz);
@@ -450,7 +466,8 @@ fn shade_material(input: VertexOut, texel: vec4<f32>, bent: vec3<f32>, orm: vec3
             }
         }
         colour = surface.diffuse * max(sky_ambient + ray_thrown, vec3<f32>(0.0)) * (vec3<f32>(1.0) - sky.taken) + sky.light
-            + pbr_lit(surface, to_sun, sun_colour * facing * shadow, reflects) + lamps_out;
+            + pbr_lit(surface, to_sun, sun_colour * facing * shadow, reflects)
+            + lamps_out * pow(1.0 + effects.wet.y * pow(dot(lamps_out, lamps_out), 2.0), -0.2); // held back in water, as the models'
     }
     if (effects.flags.z != 0u) {
         colour = effects_aerial(colour, input.world.xyz);

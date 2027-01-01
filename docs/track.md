@@ -270,6 +270,10 @@ The hump's retarders (вагонные замедлители) as RTS has them
   the snapshot. The server window (its tab "Вагонные замедлители" and its
   map) and the console commands `retarders` and `retarder <id>
   <point|all> <percent>` set them too. A player's map only shows them.
+- **By the hump's duty officer** (2026-12-31): where the map's file names a
+  hump, its console raises them by position (raised or let go, no steps)
+  with the force that position's data has:
+  `native-signalling-implementation.md`, "The hump".
 - **Saved** with the game: `@@ retarders`, a line `retarder=<id> <point>
   <percent>` for each point.
 - **Sound** (2026-12-12, `viewer/src/retarder_sounds.cpp`):

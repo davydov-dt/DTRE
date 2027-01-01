@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The map editor's icons (openrts/ui/look.hpp): openRTS's own, each drawn
 // here as strokes and fills on a 16 x 16 grid and rasterized at the font's
 // size into its atlas, as glyphs from U+E000 on. No icon font is shipped.
@@ -104,6 +108,14 @@ constexpr Shape shapes[] = {
     {Icon::crossing, "M3 2.5 L13 10.5 M13 2.5 L3 10.5 M8 6.5 V14.5"},
     {Icon::prefab, "R2.5 2.5 4.5 4.5 1 R2.5 9 4.5 4.5 1 R9 9 4.5 4.5 1 M11.25 1.7 L14.3 4.75 L11.25 7.8 L8.2 4.75 Z"},
     {Icon::road, "M5.8 2.5 L2.5 13.5 M10.2 2.5 L13.5 13.5 M8 3 V5 M8 7 V9.2 M8 11.2 V13.5"},
+    // The figures and the blocks.
+    {Icon::plane, "M1.5 11.5 L5.5 4.5 H14.5 L10.5 11.5 Z"},
+    {Icon::wedge, "M1.5 12.5 L10 4.5 V12.5 Z M10 4.5 L14 3 V11 L10 12.5"},
+    {Icon::cylinder, "M3 4 C3 1.6 13 1.6 13 4 C13 6.4 3 6.4 3 4 Z M3 4 V12 C3 14.4 13 14.4 13 12 V4"},
+    {Icon::ball, "O8 8 6 M2 8 C2 10.8 14 10.8 14 8"},
+    {Icon::stairs, "M2 13.5 V10.5 H5.8 V7.5 H9.6 V4.5 H13.5 V13.5 Z"},
+    {Icon::block, "R3.5 3.5 9 9 0.5 F R1.5 1.5 4 4 0.6 R10.5 1.5 4 4 0.6 R1.5 10.5 4 4 0.6 R10.5 10.5 4 4 0.6"},
+    {Icon::graph, "R1.5 5.5 4.5 4.5 1 R10 1.5 4.5 4.5 1 R10 10 4.5 4.5 1 M6 7 L10 4.2 M6 8.6 L10 11.8"},
 };
 
 static_assert(std::size(shapes) == icon_count, "a shape for each icon");

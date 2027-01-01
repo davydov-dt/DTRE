@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "editor_brush_decal.hpp"
 
 #include <array>
@@ -42,8 +46,8 @@ struct Brush {
 )";
 
 constexpr const char* shader_single = R"(
-@group(0) @binding(1) var depth: texture_depth_2d;
-fn depth_at(texel: vec2i) -> f32 { return textureLoad(depth, texel, 0); }
+@group(0) @binding(1) var depth: texture_2d<f32>;
+fn depth_at(texel: vec2i) -> f32 { return textureLoad(depth, texel, 0).x; }
 )";
 
 constexpr const char* shader_multi = R"(
@@ -147,7 +151,8 @@ void BrushDecal::make(Pipeline& pipeline, const WGPUTextureFormat format, const 
         entries[0].buffer.minBindingSize = sizeof(BrushUniforms);
         entries[1].binding = 1;
         entries[1].visibility = WGPUShaderStage_Fragment;
-        entries[1].texture.sampleType = WGPUTextureSampleType_Depth;
+        // One sample: read as plain numbers, which wgpu's GLSL can and a depth texture's textureLoad cannot (OpenGL).
+        entries[1].texture.sampleType = multisampled ? WGPUTextureSampleType_Depth : WGPUTextureSampleType_UnfilterableFloat;
         entries[1].texture.viewDimension = WGPUTextureViewDimension_2D;
         entries[1].texture.multisampled = multisampled;
         const WGPUBindGroupLayoutDescriptor layout_descriptor{.entryCount = entries.size(), .entries = entries.data()};

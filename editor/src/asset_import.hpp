@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Models brought into the project from the disk (docs/editor.md 2.3,
@@ -21,10 +25,12 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -36,6 +42,10 @@ struct ImportFrame {
     ProjectWork* work = nullptr;
     World* world = nullptr;
     std::string assets_folder; // the one of Content/ open in "Assets"
+    // A window (by its name) that takes files let go on it itself: true, taken.
+    std::function<bool(std::string_view window, const std::vector<std::filesystem::path>& files)> take;
+    // The contact line's points of a model (its place in Content/) under its settings.
+    std::function<void(const std::string& source)> mast_points;
 };
 
 class AssetImport {

@@ -1,0 +1,176 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The Russian of the animation (docs/animation.md) and of the graphs it is
+// written in (docs/graphs.md): graph/, anim/, the mods' module anim
+// (mods/src/anim_module.cpp), the viewer's figures.
+
+#include "text_tables.hpp"
+
+#include <iterator>
+
+namespace openrts::ui {
+namespace {
+
+constexpr TextPair texts[] = {
+    // A graph's file (graph/src/document.cpp).
+    {"line %d, column %d", "строка %d, столбец %d"},
+    {"\"%s\" is a text in quotes", "«%s» — текст в кавычках"},
+    {"\"%s\" is a number", "«%s» — число"},
+    {"\"nodes\" is a list: [{ id: ..., kind: ... }]", "«nodes» — список: [{ id: ..., kind: ... }]"},
+    {"\"links\" is a list: [{ from: ..., to: ... }]", "«links» — список: [{ from: ..., to: ... }]"},
+    {"\"parameters\" is a list: [{ name: ..., type: ... }]", "«parameters» — список: [{ name: ..., type: ... }]"},
+    {"the graphs lie too deep in one another", "графы вложены друг в друга слишком глубоко"},
+    {"a node is written { id: ..., kind: ... }", "узел пишется так: { id: ..., kind: ... }"},
+    {"too many nodes", "слишком много узлов"},
+    {"a node without an id", "узел без id"},
+    {"\"%s\" is no id: letters a-z, figures, _ and -", "«%s» не подходит для id: можно буквы a–z, цифры, _ и -"},
+    {"two nodes with the id \"%s\"", "два узла с id «%s»"},
+    {"a node without a kind", "узел без вида (kind)"},
+    {"a link is written { from: ..., to: ... }", "связь пишется так: { from: ..., to: ... }"},
+    {"a link goes from a node to a node: { from: ..., to: ... }", "связь идёт от узла к узлу: { from: ..., to: ... }"},
+    {"a parameter is written { name: ..., type: ... }", "параметр пишется так: { name: ..., type: ... }"},
+    {"\"%s\" is no parameter's name: letters a-z, figures and _", "«%s» не подходит для имени параметра: можно буквы a–z, цифры и _"},
+    {"two parameters named \"%s\"", "два параметра с именем «%s»"},
+    {"a parameter's type is float, int, bool or trigger", "тип параметра: float, int, bool или trigger"},
+    {"a parameter has no \"%s\"", "у параметра нет свойства «%s»"},
+    {"\"min\" is over \"max\"", "«min» больше «max»"},
+    {"\"at\" is a place on the canvas: [0, 0]", "«at» — место на холсте: [0, 0]"},
+    {"a graph's file is { version: 1, kind: ..., nodes: [...] }", "файл графа пишется так: { version: 1, kind: ..., nodes: [...] }"},
+    {"a graph of version %d: this openRTS reads up to %d", "граф версии %d: эта openRTS читает до %d"},
+    {"no \"version\": taken for 1", "нет «version»: принята 1"},
+    {"\"%s\" is no condition (\"speed > 0.2\", \"seated\", \"!seated\")", "«%s» — не условие (\"speed > 0.2\", \"seated\", \"!seated\")"},
+
+    // Its check by its kind (graph/src/schema.cpp).
+    {"a graph of the kind \"%s\", not \"%s\"", "вид графа — «%s», а не «%s»"},
+    {"a graph of this kind has no parameters of the type %s", "в графе этого вида нет параметров типа %s"},
+    {"no property \"%s\" here: it does nothing", "свойства «%s» здесь нет: оно ничего не делает"},
+    {"\"%s\" is missing", "не задано: %s"},
+    {"%s: the graph has no parameter \"%s\"", "%s: в графе нет параметра «%s»"},
+    {"%s: the parameter \"%s\" is of the type %s", "%s: параметр «%s» — типа %s"},
+    {"%s: true or false", "%s: true или false"},
+    {"%s: from %g to %g", "%s: от %g до %g"},
+    {"%s: not below %g", "%s: не меньше %g"},
+    {"%s: not above %g", "%s: не больше %g"},
+    {"%s: a text in quotes", "%s: текст в кавычках"},
+    {"%s: a name in quotes", "%s: имя в кавычках"},
+    {"%s: one of %s", "%s: одно из: %s"},
+    {"%s: two numbers, [0, 0]", "%s: два числа, [0, 0]"},
+    {"%s: a list of texts, [\"...\"]", "%s: список текстов, [\"...\"]"},
+    {"%s: a parameter's name in quotes", "%s: имя параметра в кавычках"},
+    {"%s: a node's id in quotes", "%s: id узла в кавычках"},
+    {"%s: no node \"%s\" in it", "%s: внутри нет узла «%s»"},
+    {"%s: \"%s\" is not in the graph's \"%s\"", "%s: «%s» нет в списке «%s» этого графа"},
+    {"%s: a list of conditions, [\"speed > 0.2\"]", "%s: список условий, [\"speed > 0.2\"]"},
+    {"%s: compare the parameter \"%s\" with a number", "%s: параметр «%s» надо сравнить с числом"},
+    {"%s: the trigger \"%s\" is written by its name alone", "%s: триггер «%s» пишется одним именем"},
+    {"%s: a list of { ... }", "%s: список из { ... }"},
+    {"two entries named \"%s\" in \"%s\"", "две записи с именем «%s» в «%s»"},
+    {"there is no node in it", "внутри нет ни одного узла"},
+    {"it takes at least %d nodes", "внутри нужно узлов не меньше: %d"},
+    {"there is no node of the kind \"%s\"", "узлов вида «%s» нет"},
+    {"a node of the kind \"%s\" may not be here: %s", "узлу вида «%s» здесь не место; можно: %s"},
+    {"nothing lies inside a node of this kind", "внутри узла этого вида ничего не бывает"},
+    {"the nodes here are not linked: the links do nothing", "узлы здесь не связывают: связи ничего не делают"},
+    {"a link from \"*\" may not be here", "связи от «*» здесь не бывает"},
+    {"there is no node \"%s\" here", "узла «%s» здесь нет"},
+    {"a link from a node to itself", "связь узла с самим собой"},
+    {"the node \"%s\" has no pin \"%s\" there", "у узла «%s» с этой стороны нет контакта «%s»"},
+    {"pins of different types: %s and %s", "контакты разных типов: %s и %s"},
+    {"only one link may come to this pin", "к этому контакту подходит только одна связь"},
+    {"the nodes here have no pins", "у узлов здесь нет контактов"},
+
+    // An animation's graph on a skeleton (anim/src/program.cpp).
+    {"the skeleton has no bone \"%s\"", "в скелете нет кости «%s»"},
+    {"no clip \"%s\": the model has no clips", "нет клипа «%s»: у модели нет клипов"},
+    {"no clip \"%s\": the model has %s", "нет клипа «%s»; у модели есть: %s"},
+    {"the clip \"%s\" goes nowhere: name the bone that travels in \"travel\"", "клип «%s» никуда не ведёт: назовите в «travel» кость, которая едет"},
+    {"a blend of at most %d nodes", "в смешивании узлов не больше %d"},
+    {"two nodes of the blend at one place", "два узла смешивания в одном месте"},
+    {"a transition from any state needs a condition", "переходу из любого состояния нужно условие"},
+    {"none of its nodes has a chance", "ни у одного из его узлов нет шанса"},
+
+    // The kinds of its nodes, their properties (anim/src/schema.cpp).
+    {"Animation", "Анимация"},
+    {"Poses", "Позы"},
+    {"Blends", "Смешивание"},
+    {"Clip", "Клип"},
+    {"Loop", "По кругу"},
+    {"Starts at", "Начинается с"},
+    {"Each starts at a place of its own", "У каждого своё начало"},
+    {"Speed differs by", "Скорость отличается на"},
+    {"Speed over the ground", "Скорость по земле"},
+    {"Bone whose way over the ground is taken away", "Кость, чей путь по земле убрать"},
+    {"State machine", "Машина состояний"},
+    {"States and transitions", "Состояния"},
+    {"Blend by one number", "Смешать по одному числу"},
+    {"Blend by two numbers", "Смешать по двум числам"},
+    {"Parameter", "Параметр"},
+    {"Parameter across", "Параметр по горизонтали"},
+    {"Parameter up", "Параметр по вертикали"},
+    {"Follow the parameter in", "Догонять параметр за"},
+    {"Step together", "Шагать в ногу"},
+    {"At", "Место"},
+    {"Starts with", "Начинается с состояния"},
+    {"Event on entering", "Событие при входе"},
+    {"Event on leaving", "Событие при выходе"},
+    {"Transition", "Переход"},
+    {"When all of these hold", "Когда верно всё это"},
+    {"Not before this much of it was played", "Не раньше, чем сыграна такая доля"},
+    {"Course", "Ход"},
+    {"Even", "Ровно"},
+    {"Keep the step", "Сохранить шаг"},
+    {"May be broken off", "Можно прервать"},
+    {"By any next transition", "Любым следующим"},
+    {"Only by one from any state", "Только «из любого»"},
+    {"Never", "Нельзя"},
+    {"One after another, by chance", "По очереди, случайно"},
+    {"Crossfade", "Перетекание"},
+    {"Chance", "Шанс"},
+    {"Times played", "Сколько раз сыграть"},
+    {"Layer", "Слой"},
+    {"Over those below", "Поверх нижних"},
+    {"Added to those below", "Добавить к нижним"},
+    {"Weight", "Вес"},
+    {"Weight's fade", "Вес меняется за"},
+    {"Bone mask", "Маска костей"},
+    {"Bone masks", "Маски костей"},
+    {"Bones with all that hangs on them", "Кости со всем, что на них висит"},
+    {"But not these", "Кроме этих"},
+    {"Bones the edge is spread over", "Край размыт на столько костей"},
+    {"Added from", "Добавка считается от"},
+    {"Each clip's beginning", "Начала каждого клипа"},
+    {"The pose at rest", "Позы покоя"},
+
+    // The mods' module (mods/src/anim_module.cpp).
+    {"%s: a name (at most 128 bytes) expected", "%s: нужно имя (не длиннее 128 байт)"},
+    {"%s: the graph has no trigger '%s' (it has: %s)", "%s: в графе нет триггера «%s» (есть: %s)"},
+    {"%s: the graph has no parameter '%s' (it has: %s)", "%s: в графе нет параметра «%s» (есть: %s)"},
+    {"Animator:Set: a number or true, false expected", "Animator:Set: нужно число или true, false"},
+    {"Animator:Set: over %zu parameters", "Animator:Set: больше %zu параметров"},
+    {"Animator:Fire: over %zu triggers", "Animator:Fire: больше %zu триггеров"},
+    {"Animator:On: over %zu events", "Animator:On: больше %zu событий"},
+    {"anim.Of is the player's (client/): the server does not draw", "anim.Of — только у игрока (client/): сервер не рисует"},
+    {"anim.Of: a world object or a component of one expected", "anim.Of: нужен объект мира или его компонент"},
+    {"anim.Of: no file %s in mod %s (its client/ or shared/)", "anim.Of: нет файла %s в моде %s (в client/ или shared/)"},
+    {"anim.Of: mod %s plays another graph on this object: Destroy its Animator first", "anim.Of: мод %s уже играет на этом объекте другой граф: сначала Destroy его аниматора"},
+    {"anim.Of: over %zu animated objects at once (the limit): Destroy one first", "anim.Of: больше %zu анимированных объектов сразу (предел): сначала Destroy лишний"},
+    {"anim has no member '%s'", "в anim нет «%s»"},
+    {"anim: %s", "anim: %s"},
+
+    // The game's log (viewer/src/animated_figures.cpp, mod_objects_view.cpp, platform_people.cpp).
+    {"animation graph %s: %s", "граф анимации %s: %s"},
+    {"animation graph %s: no such file", "граф анимации %s: файла нет"},
+    {"animation graph %s: read again", "граф анимации %s: прочитан заново"},
+    {"mods: the animation graph of %s has no parameter %s", "моды: в графе анимации модели %s нет параметра %s"},
+    {"%s has no animation graph that does and no clips", "у модели %s нет ни рабочего графа анимации, ни клипов"},
+    {"the animation graph %s does not do (the log says why)", "граф анимации %s не работает (причина в журнале)"},
+    {"; bones: %zu figures, %.2f ms", "; кости: фигур %zu, %.2f мс"},
+};
+
+} // namespace
+
+std::span<const TextPair> anim_texts() { return texts; }
+
+} // namespace openrts::ui

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/savpe_timetable.hpp>
 
 #include <algorithm>
@@ -551,19 +555,49 @@ bool savpe_take_names(SavpeTimetable& timetable, const std::vector<SavpeStop>& s
 std::vector<int> savpe_match_stops(const SavpeTimetable& timetable, const std::vector<SavpeStop>& stops, std::vector<std::string>* missing) {
     std::vector<int> out(stops.size(), -1);
     std::vector<std::uint8_t> used(timetable.stops.size(), 0);
+    // Its name, or its station's (a timetable made before the path's two
+    // stops of one station were told by their platforms).
+    const auto same_name = [](const SavpeTimetableStop& t, const SavpeStop& stop) {
+        return t.name == stop.name || (!stop.station_name.empty() && t.name == stop.station_name);
+    };
     std::size_t cursor = 0;
     for (std::size_t i = 0; i < stops.size(); ++i) {
         for (std::size_t k = cursor; k < timetable.stops.size(); ++k) {
             const auto& t = timetable.stops[k];
-            // Its name, or its station's (a timetable made before the path's
-            // two stops of one station were told by their platforms).
-            if (t.name != stops[i].name && (stops[i].station_name.empty() || t.name != stops[i].station_name)) continue;
+            if (!same_name(t, stops[i])) continue;
             if (t.km >= 0.0f && stops[i].km >= 0.0f && std::abs(t.km - stops[i].km) > 1.0f) continue;
             out[i] = static_cast<int>(k);
             used[k] = 1;
             cursor = k + 1;
             break;
         }
+    }
+    // Those of the same name whose km has moved: the kilometres were counted
+    // by the switches as they lay (a tester, 2026-12-31: the timetable lost
+    // the station the train stood at). In order, between the matched ones
+    // around them; of several the nearest by km.
+    std::size_t after = 0; // the timetable's stops from here on
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        if (out[i] >= 0) {
+            after = static_cast<std::size_t>(out[i]) + 1;
+            continue;
+        }
+        std::size_t before = timetable.stops.size();
+        for (std::size_t j = i + 1; j < stops.size(); ++j)
+            if (out[j] >= 0) {
+                before = static_cast<std::size_t>(out[j]);
+                break;
+            }
+        std::optional<std::size_t> nearest;
+        for (std::size_t k = after; k < before; ++k) {
+            const auto& t = timetable.stops[k];
+            if (used[k] || !same_name(t, stops[i])) continue;
+            if (!nearest || std::abs(t.km - stops[i].km) < std::abs(timetable.stops[*nearest].km - stops[i].km)) nearest = k;
+        }
+        if (!nearest) continue;
+        out[i] = static_cast<int>(*nearest);
+        used[*nearest] = 1;
+        after = *nearest + 1;
     }
     if (missing)
         for (std::size_t k = 0; k < timetable.stops.size(); ++k)

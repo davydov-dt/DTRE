@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The simulator's line from its file (include/openrts/signalling/sim/line.hpp).
 
 #include <openrts/signalling/sim/line.hpp>
@@ -607,6 +611,7 @@ LineResult load_line(LineFiles given) {
             const Value* block = item.find("block_m");
             if (block && block->is_number()) sp.block_m = block->number;
             sp.one_way = canon::flag(item.find("one_way"));
+            sp.semi_automatic = canon::flag(item.find("semi_automatic"));
             plan.stretches.push_back(std::move(sp));
         }
     if (!line->infra) {

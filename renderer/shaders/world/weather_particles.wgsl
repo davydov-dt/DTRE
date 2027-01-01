@@ -1,3 +1,6 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 // A car none fall inside: from the scene into its own space, its box there.
 struct CarBox {

@@ -373,7 +373,21 @@ other, the one fewer cars go to. To be loaded, first of the places whose
 cargo another place of the route unloads: Kuban loads sand at three and
 unloads it at none. A train's cars alike go to one place. A
 place named for another cargo is never chosen, only given in the list
-("named for another cargo"). A car nothing suits has no destination.
+("named for another cargo"). A car nothing suits has no destination,
+unless the map has a way off it.
+
+**Off the map** (2026-12-31; a network game). Where the server has points
+where trains leave (`server.md`), each of their names is a destination
+too, "Off the map: Новороссийск", last in the list. A freight car nothing
+more can be done with goes to the nearest by itself: one no place loads
+or unloads, one whose cargo nobody takes, a covered car the game has no
+cargo for. Loaded or unloaded on the way after all, it is given the next
+place as any other. Set by hand, it goes there whatever is done with it.
+**At random** (`destination random on`, off by default): a car just
+loaded or unloaded goes to any place that can work it (not one named for
+another cargo) or to any exit, all alike likely, instead of the nearest;
+cars already on their way keep theirs. An older openRTS shows a car sent
+off the map as having no destination.
 
 **Kept** with the car: through couplings and cuts, in a saved game
 (`destination=` lines), in a placement (`placements.md`), on the server
@@ -591,6 +605,119 @@ platform's field "The station".
   is emptied at a trestle (LoadingUnloading 2) or filled (1), and back
   after (no RTSCargo.dat of the build has one yet).
 
+## Open stores
+
+(2026-12-30, a tester's idea.) A map's author shows an open store of goods
+with an ordinary transfer: its texture is named `orts_store_<cargo>`, its
+place, turn and size are the store's ground. What lies there is seen, more or
+less of it as the store is full. RTS draws such a transfer as any other.
+
+- **The cargo** in the name, any case, the first of these that fits:
+  - a bulk kind's ID, RTS's or openRTS's own (`orts_store_coal`,
+    `orts_store_wheat`): a heap of openRTS's own, in the cargo's texture, as
+    large as the ground, laid on the terrain;
+  - a cargo object's ID or its model's name from `RTSObjects.dat`
+    (`orts_store_brevna_1`): the model set out in rows;
+  - any model's file name in the route's `SHAPES`, `GLOBAL/SHAPES` or
+    `TRAINS/OBJECTS` (`orts_store_pallet`): set out in rows too. A model
+    whose name holds a bulk kind as a word (`coal_heap2`), or of which only
+    one fits the ground, is a heap: it is let down into the ground by what is
+    missing.
+- **Rows:** as many as fit the ground, along its sides, 0.15 m apart, by the
+  model's bounding box in its `.sd` (`ESD_Bounding_Box`), else by the model
+  itself (most cargo models name no box), 1000 pieces at most. As many high
+  as the object's `Stackable`; `_x3` at the end of the name says it outright
+  (`orts_store_pallet_x3`, 1 to 10). `_x1` keeps goods in one layer: nearly
+  every object of the build's `RTSObjects.dat` allows three. The last come go
+  first.
+- **The texture** itself is the ground under the goods: any picture copied to
+  the route's `TEXTURES` as `orts_store_<cargo>.ace`. Without the file the
+  terrain is seen.
+- **The stock** starts at 70 %. A car loaded within 500 m takes its tonnes
+  from the nearest store of that cargo, one unloaded there adds them. A store
+  nobody works at comes back to 70 % by itself (from empty to full it would
+  take three hours). The stock is only seen: a pickup never runs out, as in
+  RTS, unless it is a works' ("Works").
+- **Kept:** in a saved game; in a network game the server keeps the stocks
+  and tells the players (`server.md`, "Open stores").
+- **Check:** `openrts-industry-check <root> <route>` lists the stores: how
+  many pieces, the box, the tonnes when full, and which names say nothing the
+  game has. The game and the server write the latter to their log.
+
+Code: `industry/src/stores.cpp`, `assets/src/store_heap.cpp` (the heap's
+form), `viewer/src/stores_view.cpp`; test `openrts.stores`.
+`OPENRTS_TEST_STORES=<percent>` (automated runs): every store so full.
+
+## Works
+
+(2026-12-30, testers' wish.) A place of work can use what is brought to it
+and make products: five cars of logs unloaded, four of lumber and one of wood
+chips to be loaded. openRTS's own; RTS has nothing of the kind. A route whose
+author and whose server's host name no works is as it was: every pickup
+endless.
+
+**The file.** The route's own `ROUTES/<route>/openrts_works.json5` (a mod may
+bring it); in a network game the server's host adds, changes and removes works
+in the server's window, and his replace all of the route's (`server.md`,
+"Works").
+
+```json5
+{
+  works: {
+    "Лесозавод": {
+      places: ["Калачи п.13 (погр. леса)"],
+      recipes: [{ takes: { logs: 300 }, gives: { lumber: 240, woodchips: 60 }, minutes: 75 }],
+      stock: { lumber: 120 },
+    },
+  },
+}
+```
+
+- `places`: the route's places of work ("Destinations") by their key or as the
+  programs show them; `openrts-industry-check <root> <route>` prints the keys,
+  the server's `works places` both. Several places may be one works (the logs
+  unloaded on one track, the lumber loaded on another); a place is of one works.
+- `recipes`: tonnes taken and tonnes given, and the minutes for all of it;
+  without them a car of 60 t takes a quarter of an hour. No `takes` is a quarry,
+  no `gives` a power station. Several recipes work at once; a cargo two of them
+  take goes to the first first.
+- `stock`: what is there at first, tonnes; what is not named begins empty and
+  is to be brought or made.
+- A cargo is a bulk kind's ID (`coal`, `woodchips`), a cargo object's ID from
+  `RTSObjects.dat`, or a group: the same goods in several models counted as one.
+  openRTS's own groups are `logs`, `lumber`, `firewood`, `rails`, `wheels`,
+  `flour` (`packs/cargo/GLOBAL/OPENRTS/INDUSTRY/cargoes.json5`); a route adds
+  its own: `cargoes: { bricks: { name: "Кирпич", cargoes: ["..."] } }`.
+
+**What happens.**
+
+- A car unloaded at a works' pickup adds its tonnes to the stock, one loaded
+  there takes them.
+- **Its own cargoes only.** At a works' pickups nothing is loaded or unloaded
+  but its raw material, its products and what `stock` names. A crane's list has
+  no other cargo, a hopper of another does not pour, a trestle leaves it in the
+  car, and the game says so. A locomotive gets its supplies as anywhere. A
+  loaded file's own cargo that names no kind ("The loaded file's own cargo") is
+  always taken; it counts as the raw material when the works takes only one.
+- **The cars' destinations** go by the works: its raw material is taken to it,
+  empty cars come for its products, a car with another cargo is not sent there,
+  by hand neither. Raw material taken away or a product brought back: by hand
+  only.
+- The work goes on by itself, a little every second, for as long as every raw
+  material is there; the products lie in the stock without a limit.
+- A hopper or crane of a works loads its cargoes from the stock and stops when
+  there is none; it goes on again from 5 t.
+- While a works' pickup is switched on the window «Переработка» shows its raw
+  material, its products, what it waits for and what is in stock.
+- An open store of one of its cargoes within 500 m is as full as the stock.
+
+**Kept:** in a saved game; in a network game by the server. A scenario has no
+works. A name that means nothing leaves its works out, and the game's and the
+server's log say why.
+
+Code: `industry/src/works.cpp`, `viewer/src/works_view.cpp`; test
+`openrts.works`.
+
 ## Kept
 
 A saved game keeps each car's loads (`cargo=` lines of its train, a loaded
@@ -611,5 +738,3 @@ in the train that took it in).
 ## Not yet
 
 - Sockets (11).
-- Industries with stocks, that use what is brought and make products
-  (`reverse/cargo.md`, stage 7).

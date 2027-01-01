@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openRTS's own terrain tiles (renderer/src/terrain_cdlod.hpp; docs/editor.md
 // 3.2): their heights, a tile a layer of an R16Uint array, the nodes the
 // selection drew and the vertices' morph. Shared by the colour pass

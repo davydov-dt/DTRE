@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The interlocking's infrastructure of a real route
@@ -50,6 +54,7 @@
 #include <openrts/signalling/derive_stations.hpp>
 #include <openrts/signalling/infrastructure.hpp>
 #include <openrts/signalling/routes.hpp>
+#include <openrts/signalling/signalling_file.hpp>
 
 #include <array>
 #include <cstdint>
@@ -85,6 +90,24 @@ struct RouteBuildOptions {
     // The diamond crossings (RouteTrack::diamonds): over one only one route at a time (Infrastructure::
     // crossings). Off: none (only for comparing).
     bool diamonds = true;
+    // The stretches a route's corrections name (route_corrections.hpp, "Сосновка — Берёзово", either way round): with a
+    // semi-automatic block, or with an automatic one whatever their masts say.
+    std::vector<std::string> semi_automatic, automatic;
+    // ... and with an automatic block of four aspects, or of three, however many of their masts light a yellow and a
+    // green together.
+    std::vector<std::string> four_aspect, three_aspect;
+    // The four-aspect block (АБ-4): on the stretches found or named so a passing signal whose mast can do it shows one
+    // yellow and one green while two blocks are free (Infrastructure::four_aspect). Off: such stretches are only counted
+    // (RouteReport::block_masts) and show the green, as before; to turn on once the developer says so.
+    bool four_aspects = false;
+    // The joints that do not clear (Infrastructure::tight; rules 28): a route needs what is past such a joint free. The
+    // station's tracks among them too: off, for where a route's author stands an exit signal too near its switch, a
+    // train that waits at it would shut the next track for as long as it stands.
+    bool tight = true;
+    bool tight_tracks = false;
+    // What the map's author says of the stretches (signalling_file.hpp, AuthorEdits::stretches), after the corrections: it
+    // is his map. Null: nothing.
+    const std::map<std::string, AuthorEdits::Stretch>* author_stretches = nullptr;
     // Every way with up to two crossovers more than the best one (dispatchers among the testers, 2026-12-27:
     // Ведмидивка's Н5 by 30-24-22-20, Краснодар-1's НМ5БП by 122-100, buttons with no way behind them); the
     // most between two ends of the installed routes is 36.
@@ -112,6 +135,20 @@ struct RouteBinding {
     [[nodiscard]] std::uint32_t edge_at(std::uint32_t tdb_node, double offset) const;
 };
 
+// What a stretch is by itself, and what the map's author made of it (RouteReport::stretch_natures, by StretchId).
+struct StretchNature {
+    BlockType block = BlockType::ab3; // by its masts, or by a correction
+    bool block_known = false;         // something says so; else it is what openRTS takes it for
+    bool one_sided = false;           // of its tracks each has masts one way alone, the way it runs by default
+    bool masts = false;               // it has a mast at all
+    std::string author_name;          // as the author's file writes it; empty: it says nothing of the stretch
+    std::optional<AuthorEdits::Block> block_edit;
+    std::optional<AuthorEdits::OneWay> one_way_edit;
+    bool block_conflict = false, one_way_conflict = false; // the edit was made over another value: it is not taken
+    [[nodiscard]] BlockType block_now() const { return block_edit && !block_conflict ? block_edit->set : block; }
+    [[nodiscard]] bool one_way_now() const { return one_way_edit && !one_way_conflict && one_way_edit->set; }
+};
+
 struct RouteReport {
     std::size_t nodes = 0, edges = 0, sections = 0, switches = 0, signals = 0, routes = 0, stations = 0, stretches = 0;
     std::size_t track_sections = 0, switch_sections = 0, block_sections = 0;
@@ -123,6 +160,19 @@ struct RouteReport {
     std::size_t signals_doubled = 0;   // left out: a second one the same way at one joint
     std::size_t signals_made = 0;      // made here: a block's border against the stretch's direction
     std::size_t signals_through = 0;   // on the stretches, made or the route's: the game has no block's end there
+    std::size_t semi_automatic = 0;    // the stretches' tracks with a semi-automatic block
+    std::size_t four_aspect = 0;       // ... with a four-aspect block, turned on or not
+    // The masts of an automatic block on a stretch's track: how many light a yellow and a green together.
+    struct BlockMasts {
+        StretchId stretch = StretchId::none;
+        std::uint8_t track = 0;
+        std::size_t masts = 0, yellow_green = 0;
+        bool four_aspect = false; // by them, or by the corrections
+    };
+    std::vector<BlockMasts> block_masts;
+    std::vector<std::string> unknown_stretches; // the corrections' that the route has not
+    std::vector<StretchNature> stretch_natures;      // by StretchId
+    std::vector<std::string> author_stretches_gone;  // the author's that the route has not, as he wrote them
     std::size_t signals_off_station = 0; // an exit, route or shunting signal outside every station: it stands, no route starts at it
     std::size_t renamed_signals = 0;   // a second «М1» of a station: «М1(2)»
     std::size_t twists = 0;            // ways the direction turns on (a wye, a loop)
@@ -145,6 +195,16 @@ struct RouteReport {
     std::size_t renames_applied = 0, renames_lost = 0;
     // Diamond crossings: in the interlocking, and left out (a track of one is not on the graph).
     std::size_t diamonds = 0, diamonds_left_out = 0;
+    // The joints with a signal nearer to a switch than its two ways are clear of one another, on either way of it.
+    struct TightJoint {
+        SwitchId sw = SwitchId::none;
+        bool minus = false;                  // the way of the switch it stands on
+        SectionId section = SectionId::none; // past it
+        double joint_m = 0.0, clear_m = 0.0; // from the switch: the joint; where the two ways are clear (150: not nearer)
+        std::string signals;                 // at the joint
+        bool taken = false;                  // the interlocking looks at it (Infrastructure::tight)
+    };
+    std::vector<TightJoint> tight_joints;
     double total_km = 0.0;
     RouteSearchReport search;
     std::vector<std::string> notes; // in the interface's language

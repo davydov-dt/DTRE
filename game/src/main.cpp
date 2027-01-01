@@ -1,4 +1,8 @@
-﻿// openrts_game: the game's one window. The menu, the route setup and the
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// openrts_game: the game's one window. The menu, the route setup and the
 // simulation itself live in this process; openrts_viewer stays the headless
 // capture and CI viewer.
 

@@ -1,0 +1,17 @@
+// Cargoes of RTS's own TRAINS/OBJECTS/RTSObjects.dat that a works counts as
+// one (docs/cargo.md, "Works"): the same goods in several models. An object
+// the installation does not have is left out. A route adds its own in its
+// openrts_works.json5.
+{
+  cargoes: {
+    logs: {
+      name: "Лес круглый",
+      cargoes: ["Wood1_1", "Wood1_2", "Wood1_3", "wood1_5", "wood1_6", "wood1_7", "Brevna_1", "Brevna_2", "Brevna_3"],
+    },
+    lumber: { name: "Пиломатериалы", cargoes: ["Wood1_4", "wood1_9", "wood1_10", "Brus_1", "Doski_1", "lumber_stack_noshape"] },
+    firewood: { name: "Дрова", cargoes: ["wood1_8"] },
+    rails: { name: "Рельсы и рельсошпальная решётка", cargoes: ["zaprail", "zaprai2", "zaprai3"] },
+    wheels: { name: "Колёсные пары", cargoes: ["tires1", "tires2", "tires3"] },
+    flour: { name: "Мука", cargoes: ["muka", "flour bag"] },
+  },
+}

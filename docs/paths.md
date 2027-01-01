@@ -67,9 +67,17 @@ train, else the driven one):
   neutral inserts of alternating current (2026-12-25, testers' request): the
   blue sign «Отключить ток» at the start, «Включить ток» at the end, a blue
   line between them, in the limits' row (a sign with no room there stands
-  aside, a thin line to its place); an insert is wire in no electrosection with alternating
+  aside, a thin line to its place); the level crossings (2026-12-31,
+  testers' request), a white cross on the line, by the track database's
+  crossing items (`simulation::crossings_along`; a road of two lanes has two,
+  drawn as one). The signs НТ, КТ («начало / конец торможения») and «С»
+  (whistle) are not shown: on RTS's maps they are plain models, nothing in
+  the map's data says what they are; a neutral insert is wire in no electrosection with alternating
   current on both sides of it, by the route's own files
-  (`Electrification::neutral_inserts`); the train as a stroke
+  (`Electrification::neutral_inserts`); where the map's wire has no break,
+  the insert is taken from the author's marks, a pair of sidings «%1
+  Нейтральная вставка», by which САУТ and the САВПЭ announce it
+  (2026-12-31); the train as a stroke
   of its length with its mass and cars. The wheel over it: 2, 5, 10, 20 km
   on the screen; a drag shifts it, a double click puts it back. Built again
   every second. The other panels keep below it; remembered as
@@ -99,7 +107,9 @@ train, else the driven one):
   20 m along the track: its unit stands there, 19–29 m from the signal (75–97
   % of the named units on the installed routes are at their item, these are
   the rest). The name goes to every item of its object, so to those heads
-  only, and stands over the object's place on the track; a unit that finds
+  only, and stands over the track beside its own mast (the two masts of a
+  joint may stand crosswise, each beside the other's place; testers
+  2026-12-28; a gantry of several names: over the object's place); a unit that finds
   no object (none within 3 m of its Position either: openRTS's place a little
   off RTS's) keeps its own position, as RTS draws it. Until 2026-12-13 the
   names went by the items' own places and else the nearest item within 30 m,

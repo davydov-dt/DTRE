@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Trees kept off tracks and roads: an openRTS option, not RTS. RTS plants a
@@ -24,12 +28,16 @@ public:
     // `within`; else `within`.
     [[nodiscard]] double nearest(double x, double z, double within) const;
     [[nodiscard]] std::size_t size() const noexcept { return pieces_.size(); }
-
-private:
-    struct Piece {
+    // A straight piece of a way's axis.
+    struct Way {
         double ax, az, bx, bz;
         float half_width;
     };
+    // The pieces whose cells the box touches, each once.
+    [[nodiscard]] std::vector<Way> ways_in(double x0, double z0, double x1, double z1) const;
+
+private:
+    using Piece = Way;
     static constexpr double cell = 32.0;
     [[nodiscard]] static std::uint64_t key(std::int64_t cx, std::int64_t cz) noexcept;
     std::vector<Piece> pieces_;

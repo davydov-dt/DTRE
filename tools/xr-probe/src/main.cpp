@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-xr-probe: the OpenXR prototype (docs/vr.md). A scene drawn by
 // wgpu, as the game's renderer draws, shown in a headset through OpenXR:
 // each eye its own view and projection from the runtime, the head tracked,

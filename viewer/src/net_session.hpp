@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <array>
@@ -9,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/vec3.hpp>
@@ -18,9 +23,14 @@
 #include <openrts/net/placement.hpp>
 #include <openrts/net/play.hpp>
 #include <openrts/net/snapshot.hpp>
+#include <openrts/net/v2/messages.hpp>
 #include <openrts/net/voice.hpp>
 #include <openrts/net/world.hpp>
+#include <openrts/net/player_figures.hpp>
 #include <openrts/simulation/crossings.hpp>
+#include <openrts/simulation/rail_code.hpp>
+
+#include "stores_view.hpp"
 
 namespace openrts::simulation {
 class SignalSystem;
@@ -79,6 +89,10 @@ public:
     [[nodiscard]] bool down() const noexcept { return down_; }
     // The level crossings the server's interlocking runs, by their track items; empty: none.
     [[nodiscard]] const simulation::CrossingSystem::Commands& level_crossings() const noexcept { return level_crossings_; }
+    // How full the server says the open stores are (StoresView::tell); once a change.
+    [[nodiscard]] const StoresView::Told* take_stores() noexcept { return std::exchange(stores_changed_, false) ? &stores_ : nullptr; }
+    // What it said of the route's works since the last call (WorksView::tell).
+    [[nodiscard]] std::vector<net::v2::Works> take_works() { return std::exchange(works_, {}); }
     // Why the connection ended: the server's goodbye (protocol v2; none:
     // the link broke, or an older server), and our side's word on it (the
     // server silent too long, TCP stuck while UDP came).
@@ -260,12 +274,29 @@ public:
     // taken to). After the event of 2026-12-19 a late answer was said as
     // "the server takes no calls".
     [[nodiscard]] bool server_takes_calls() const;
-    void send_radio_call();
+    void send_radio_call(net::RadioChannel channel = net::RadioChannel::train);
+    // The station radio's channel beside the train radio's (net/voice.hpp,
+    // RadioChannel; 2026-12-31): the server has it (protocol v2's revision 8;
+    // an older one would relay a talk on it as the train radio's: none is
+    // sent it); the channels heard here (a bit each), said to it when they
+    // change.
+    [[nodiscard]] bool station_channel() const noexcept { return connection_ && connection_->revision() >= net::v2::station_channel_revision; }
+    void hear_radio(std::uint32_t channels);
     [[nodiscard]] std::vector<net::v2::RadioCall> take_radio_calls();
     // The script mods' messages and the forms (protocol v2 revision 3,
     // docs/mods-api.md §1.4, §6.8, §6.10): those the server sent since the
     // last take (type, body), and ours to it; false when this server takes none.
     [[nodiscard]] std::vector<std::pair<std::uint32_t, net::Bytes>> take_mods_messages();
+    // A speed recorder's tape handed in for decoding (tape_handin.hpp): the
+    // server knows of it at all, a piece of it, the server's answers.
+    [[nodiscard]] bool takes_tapes() const noexcept;
+    bool send_tape_part(const net::v2::TapePart& part);
+    [[nodiscard]] std::vector<net::v2::TapeAnswer> take_tape_answers() { return std::exchange(tape_answers_, {}); }
+    // A signal that shows a wrong light (signal_report.hpp): this server keeps such reports
+    // (it says so as we join), one of ours, its answers.
+    [[nodiscard]] bool takes_signal_reports() const noexcept;
+    bool send_signal_report(const net::v2::SignalReport& report);
+    [[nodiscard]] std::vector<net::v2::SignalAnswer> take_signal_answers() { return std::exchange(signal_answers_, {}); }
     bool send_mods_message(std::uint32_t type, const net::Bytes& body);
     // The interlocking's messages of a dispatcher's console (protocol v2,
     // types 48 to 79, net/v2/signalling.hpp; the АРМ's window, arm_console.cpp):
@@ -277,9 +308,12 @@ public:
     [[nodiscard]] std::vector<net::ConsoleApproach> take_approaches() { return std::exchange(approaches_, {}); }
     // The dispatcher's radio zone (a console's, net/voice.hpp): his own,
     // sent to the server and kept here, and every dispatcher's as the
-    // server tells (0x45DA).
-    void send_radio_zone(const net::RadioZone& zone);
+    // server tells (0x45DA). The station radio's a zone of its own (none
+    // drawn: as the train radio's), kept here too when the server has no
+    // such channel.
+    void send_radio_zone(const net::RadioZone& zone, net::RadioChannel channel = net::RadioChannel::train);
     [[nodiscard]] const net::RadioZone& radio_zone() const noexcept { return radio_zone_; }
+    [[nodiscard]] const net::RadioZone& station_zone() const noexcept { return station_zone_; }
     [[nodiscard]] const std::vector<net::DispatcherZone>& radio_zones() const noexcept { return radio_zones_; }
     // Whether the server takes rectangles (its list came with them,
     // 2026-12-21); none: no list yet. An older one takes the circles that
@@ -332,6 +366,16 @@ public:
     // is drawn now (their PlayerPlace, revision 4), else by their camera's
     // place as heard.
     [[nodiscard]] std::vector<Player> players(const TrainView* trains = nullptr) const;
+    // The other players' figures as they stand now (v2::PlayerBody, revision
+    // 8): on the ground, or in the car `key` of TrainView (0: this game has
+    // no such car drawn). None for who is in the free camera or on an older
+    // openRTS: their name alone.
+    struct PlayerFigure {
+        std::uint32_t user{};
+        std::uint32_t key{};
+        net::FigureTrail::Shown shown;
+    };
+    [[nodiscard]] std::vector<PlayerFigure> figures() const;
     // Our help: asked for, given, refused, ended (the server's last word).
     struct Help {
         std::uint32_t train{};          // the server train
@@ -530,6 +574,17 @@ private:
     bool car_works_changed_ = false;
     std::map<std::uint32_t, std::vector<std::uint32_t>> crossing_items_; // by the server's number for a crossing
     simulation::CrossingSystem::Commands level_crossings_;
+    // The codes in the rails under the trains' ends (rail_codes), by the server's trains; `time`: which word of it.
+    struct RailsTold {
+        simulation::RailCodes codes;
+        std::uint32_t time = 0;
+    };
+    std::map<std::uint32_t, RailsTold> rail_codes_;
+    std::uint32_t rail_codes_time_ = 0;
+    void show_rail_codes(TrainView& trains) const;
+    StoresView::Told stores_;
+    bool stores_changed_ = false;
+    std::vector<net::v2::Works> works_;
     double car_works_shown_at_ = -1.0;
     void show_car_works(TrainView& trains, double t);
     [[nodiscard]] net::v2::Stamp stamp(std::uint32_t train) const;
@@ -645,12 +700,17 @@ private:
     bool voice_recorded_ = false;
     std::vector<net::ChatMessage> chat_in_;
     std::vector<net::ConsoleApproach> approaches_;
-    net::RadioZone radio_zone_;
+    net::RadioZone radio_zone_, station_zone_;
+    // The channels the server was last told we hear (what it takes till told).
+    std::uint32_t radio_heard_told_ = net::radio_channel_bit(net::RadioChannel::train);
     std::vector<net::DispatcherZone> radio_zones_;
     std::optional<bool> radio_rectangles_;
     std::vector<net::VoiceFrame> voice_in_;
     std::vector<std::pair<double, net::v2::RadioCall>> radio_calls_; // as they came (now()), with the call
     std::vector<std::pair<std::uint32_t, net::Bytes>> mods_in_; // take_mods_messages
+    std::vector<net::v2::TapeAnswer> tape_answers_;
+    std::vector<net::v2::SignalAnswer> signal_answers_;
+    bool signal_reports_ = false; // the server's word: it takes them
     std::size_t mods_in_bytes_ = 0;
     bool mods_in_full_told_ = false;
     std::vector<std::pair<std::uint32_t, std::string>> signalling_in_; // take_signalling
@@ -683,6 +743,11 @@ private:
     };
     std::map<std::uint32_t, Ride> rides_;
     bool riding_sent_ = false;
+    // The players' figures by what was told of them, and ours as last sent.
+    std::map<std::uint32_t, net::FigureTrail> figures_;
+    std::optional<net::v2::PlayerBody> body_sent_;
+    double body_at_ = 0.0;
+    void send_body(const TrainView& trains, double now);
     // The car of TrainView key `key` in a train of the game: (the server's
     // train, its index there).
     [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> server_car_of(std::uint32_t key) const;

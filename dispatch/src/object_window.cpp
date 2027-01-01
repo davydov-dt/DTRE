@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // АРМ ДСП: the chosen object's panel (screen 01, right): its name and state,
 // its properties, a signal's lights as on site, its commands, its history.
 
@@ -41,10 +45,11 @@ void button_row(const ObjectPanel& panel) {
 } // namespace
 
 void object_window(Console& console, const Fonts& fonts, const double time, const bool still) {
-    if (!ImGui::Begin(object_window_name().c_str())) {
-        ImGui::End();
-        return;
-    }
+    if (ImGui::Begin(object_window_name().c_str())) object_panel(console, fonts, time, still);
+    ImGui::End();
+}
+
+void object_panel(Console& console, const Fonts& fonts, const double time, const bool still) {
     const ObjectPanel& panel = console.object;
     const std::string& name = panel.object.key;
     // The name, large, and its state at the right.
@@ -69,7 +74,6 @@ void object_window(Console& console, const Fonts& fonts, const double time, cons
         context.still = still;
         draw_blocks(console.object.blocks, context);
         console.actions.insert(console.actions.end(), context.actions.begin(), context.actions.end());
-        ImGui::End();
         return;
     }
     // Its properties: the name dim, the value wrapped in its column.
@@ -119,7 +123,6 @@ void object_window(Console& console, const Fonts& fonts, const double time, cons
             ImGui::EndTable();
         }
     }
-    ImGui::End();
 }
 
 } // namespace openrts::dispatch

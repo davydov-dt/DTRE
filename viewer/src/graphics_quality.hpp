@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The graphics as short rows of a few levels each (the game's Esc menu): a
@@ -10,8 +14,8 @@
 
 namespace openrts::viewer {
 
-enum class QualityRow { renderer, textures, shadows, shaders, occlusion, lamps, effects, draw_distance, grass, rays };
-inline constexpr int quality_row_count = 10;
+enum class QualityRow { renderer, textures, shadows, shaders, occlusion, lamps, effects, draw_distance, grass, people, mirrors, rays };
+inline constexpr int quality_row_count = 12;
 
 // English keys for tr(): the row's name, a level's name and a sentence on
 // what the level does.

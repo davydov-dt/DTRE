@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstddef>
@@ -40,12 +44,33 @@ inline constexpr std::size_t chat_longest = 400;
 [[nodiscard]] Bytes encode_chat(const ChatMessage& message);
 [[nodiscard]] std::optional<ChatMessage> decode_chat(ByteView body);
 
+// The radio's channels (2026-12-31, testers: a shunting locomotive waited
+// for its turn on the air behind every train's report): the train radio's,
+// the only one before and everyone's at first, and the station radio's, for
+// shunting: a short reach, the dispatchers' zones of its own. A talk and a
+// radio call go on the one its speaker chose. Who hears which each client
+// says itself (v2::RadioChannels); one that has not said it, the train
+// radio's alone. From protocol v2's revision 8
+// (v2::station_channel_revision): an older openRTS, and RTS's protocol,
+// have the train radio's alone, and to them and from them goes nothing of
+// the other but what is heard directly (voice_near).
+enum class RadioChannel : std::uint32_t {
+    train = 0,
+    station = 1,
+};
+// A set of channels, a bit each.
+[[nodiscard]] constexpr std::uint32_t radio_channel_bit(const RadioChannel channel) noexcept {
+    return std::uint32_t{1} << static_cast<std::uint32_t>(channel);
+}
+inline constexpr std::uint32_t radio_channel_all = 3;
+
 // 0x45DE openrts_voice, both ways: one 20 ms Opus frame of a talk (48 kHz,
 // mono). u32 the speaker (the server's user id; 0 from a player), u16 its
 // sequence (by talk, wrapping), u8 flags (bit 0: the talk ends with it, the
 // key let go; bit 1: the speaker is a dispatcher; bit 2: he talks aloud,
 // not on the radio; bit 3: heard directly, the place follows; bit 4: on the
-// dispatchers' selector, not on the radio), text_u16 the
+// dispatchers' selector, not on the radio; bit 5: on the station radio's
+// channel, only between peers of revision 8), text_u16 the
 // speaker's nick (the server's; none from a player), u8 gain and u8 signal
 // (0..255 for 0..1, the server's for this listener: how loud, and how clear
 // the radio is), u32 the distance (m), with bit 3 the speaker's place (i16
@@ -99,6 +124,9 @@ struct VoiceFrame {
     // for the radio's, so a console sends it only where the server said it
     // carries the selector's voice (wire::Seated::voice).
     bool selector = false;
+    // The radio's channel of the talk (bit 5, 2026-12-31); of one aloud or
+    // on the selector nothing.
+    RadioChannel channel = RadioChannel::train;
     // Heard directly, from there (the server's, for this listener).
     std::optional<VoicePlace> place;
     Bytes opus;
@@ -181,6 +209,11 @@ private:
 // `voice_dispatcher_gain`, and hears so. The listener mixes at most
 // `voice_channels` talks at once; the server sends him no more.
 inline constexpr double voice_reach = 10000.0;
+// The station radio's between two players: a station and its approaches.
+inline constexpr double voice_station_reach = 4000.0;
+[[nodiscard]] constexpr double radio_reach(const RadioChannel channel) noexcept {
+    return channel == RadioChannel::station ? voice_station_reach : voice_reach;
+}
 inline constexpr float voice_far_gain = 0.2f;
 inline constexpr float voice_dispatcher_gain = 0.7f;
 inline constexpr std::size_t voice_channels = 5;
@@ -201,7 +234,7 @@ struct VoiceLevel {
 };
 // Between two players `distance` m apart (below 0: either's place unknown,
 // not heard); nothing beyond the reach.
-[[nodiscard]] std::optional<VoiceLevel> voice_level(double distance);
+[[nodiscard]] std::optional<VoiceLevel> voice_level(double distance, double reach = voice_reach);
 [[nodiscard]] VoiceLevel dispatcher_voice_level();
 
 // A dispatcher's radio zone (2026-12-12, testers: dispatchers of their own
@@ -236,6 +269,14 @@ struct VoiceLevel {
 // order, u8 its own circles, u8 its rectangles and the rectangles. A
 // reader of the extension drops the standing-in circles; a zone without
 // it is its circles alone, as before.
+//
+// The station radio's zone (2026-12-31, testers: a zone of its own for the
+// shunting): a second set of shapes; none drawn, it is as the train radio's.
+// It goes after the extension, whose readers up to v0.81.0 leave what
+// follows it: u8 1 (this part's version), then in 0x45DB that zone's
+// circles in the old form (its own alone, none standing for a rectangle)
+// and its extension's part without the version; in 0x45DA the same per
+// dispatcher, in the list's order. With none drawn there is no such part.
 struct RadioCircle {
     std::int16_t tile_x{}, tile_z{};
     float x{}, z{};
@@ -260,6 +301,7 @@ struct RadioZone {
 struct DispatcherZone {
     std::u16string nick;
     RadioZone zone;
+    RadioZone station; // the station radio's; none: as `zone`
     bool operator==(const DispatcherZone&) const = default;
 };
 // The old form's limit (an older reader refuses more circles), and so the
@@ -269,8 +311,9 @@ inline constexpr std::size_t radio_zone_shapes = 16;
 // A circle's radius, a rectangle's length and width are kept within these (m).
 inline constexpr float radio_zone_smallest = 100.0f;
 inline constexpr float radio_zone_largest = 100000.0f;
-[[nodiscard]] Bytes encode_radio_zone(const RadioZone& zone);
-[[nodiscard]] std::optional<RadioZone> decode_radio_zone(ByteView body);
+[[nodiscard]] Bytes encode_radio_zone(const RadioZone& zone, const RadioZone& station = {});
+// `station`, when given: the station radio's zone, none when it has none.
+[[nodiscard]] std::optional<RadioZone> decode_radio_zone(ByteView body, RadioZone* station = nullptr);
 [[nodiscard]] Bytes encode_radio_zones(const std::vector<DispatcherZone>& zones);
 // `rectangles`, when given: whether the sender wrote the extension (a server
 // that takes rectangles).
@@ -279,6 +322,9 @@ inline constexpr float radio_zone_largest = 100000.0f;
 [[nodiscard]] bool in_radio_zone(const RadioZone& zone, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
 [[nodiscard]] bool in_radio_circle(const RadioCircle& circle, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
 [[nodiscard]] bool in_radio_rectangle(const RadioRectangle& rectangle, std::int32_t tile_x, std::int32_t tile_z, double x, double z);
+// Whether two zones have a place in common (their edges touching too); one
+// with no shapes is the whole route.
+[[nodiscard]] bool radio_zones_touch(const RadioZone& a, const RadioZone& b);
 // An angle in degrees within 0..360.
 [[nodiscard]] float radio_angle(float degrees);
 // The zone within radio_zone_shapes (its circles first), its sizes within
@@ -292,7 +338,8 @@ void trim_radio_zone(RadioZone& zone);
 // "console_radio_zone" after the route and a tab): "tile_x tile_z x z
 // radius" a circle, "R tile_x tile_z x z length width angle" a rectangle,
 // ';' between them. An older game skips the rectangles (a field not a
-// number) and keeps the circles.
+// number) and keeps the circles. The station radio's zone is kept the same
+// way under a key of its own ("console_station_zone").
 [[nodiscard]] std::string radio_zone_text(const RadioZone& zone);
 [[nodiscard]] RadioZone radio_zone_from_text(std::string_view text);
 

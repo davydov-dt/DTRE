@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/track/alignment.hpp>
 
 #include <algorithm>
@@ -44,9 +48,9 @@ AlignmentPlan plan_alignment(const std::span<const AlignmentPoint> points) {
 
     double chainage = 0.0;
     PlanPose at = plan.origin;
-    const auto add = [&](const Element& element, const double cant_start, const double cant_end) {
+    const auto add = [&](const Element& element, const double cant_start, const double cant_end, const std::size_t point) {
         if (!(element.length > tiny)) return;
-        plan.elements.push_back({element, chainage, at, cant_start, cant_end});
+        plan.elements.push_back({element, chainage, at, cant_start, cant_end, point});
         at = advance(at, element, element.length);
         chainage += element.length;
     };
@@ -54,7 +58,7 @@ AlignmentPlan plan_alignment(const std::span<const AlignmentPoint> points) {
         const double run = glm::dot(target - at.position, ahead(at.heading));
         // Within the track's 1 mm a curve may start where the last ended.
         if (run < -overlap_allowed) plan.issues.push_back({AlignmentIssueKind::curves_overlap, point});
-        add(Element::straight(run), 0.0, 0.0);
+        add(Element::straight(run), 0.0, 0.0, point);
     };
 
     for (std::size_t j = 1; j + 1 < count; ++j) {
@@ -74,7 +78,9 @@ AlignmentPlan plan_alignment(const std::span<const AlignmentPoint> points) {
         double l1 = (std::max)(0.0, p.transition_in), l2 = (std::max)(0.0, p.transition_out);
         const double turn = std::abs(deflection);
         if ((l1 + l2) / (2.0 * radius) > turn) {
-            plan.issues.push_back({AlignmentIssueKind::transitions_too_long, used[j]});
+            // (A part of a curve that is a transition alone turns just so
+            // much: a rounding's worth over is no mistake.)
+            if ((l1 + l2) / (2.0 * radius) > turn + 1e-8) plan.issues.push_back({AlignmentIssueKind::transitions_too_long, used[j]});
             const double scale = turn * 2.0 * radius / (l1 + l2);
             l1 *= scale;
             l2 *= scale;
@@ -101,11 +107,11 @@ AlignmentPlan plan_alignment(const std::span<const AlignmentPoint> points) {
         const double cant = p.cant;
         for (const auto& element : curve) {
             if (element.kind == ElementKind::arc) {
-                add(element, cant, cant);
+                add(element, cant, cant, used[j]);
             } else if (element.curvature_start == 0.0) {
-                add(element, 0.0, cant);
+                add(element, 0.0, cant, used[j]);
             } else {
-                add(element, cant, 0.0);
+                add(element, cant, 0.0, used[j]);
             }
         }
         at.heading = out;

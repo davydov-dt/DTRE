@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The ВЛ10к's locomotive logic as a native openRTS plugin: an example of the
 // API (include/openrts/plugin/train_plugin.hpp), ported from the RTS DLL's
 // source (TRAINS/TRAINSET/tsrLoco_VL10k-1461/cab/vl10k_main.cpp) for one

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The game's log in Russian: the window, the start, the graphics (viewer/src/window_viewer.cpp, main.cpp, dlss_upscaler.cpp, vr_session.cpp, graphics_presets_ui.cpp, viewer_state.cpp). The key is the English text as the
 // code writes it (tr, trf), printf conversions kept in their order.
 
@@ -67,6 +71,7 @@ constexpr TextPair texts[] = {
      "звук: %s, устройство на %u Гц, смешивается на %u Гц, каналов %u, периодов %u по %.1f мс"},
     {"sound: the output does not keep up: %.1f s of sound in %.1f s; mixing takes %.1f ms (at most %.1f) for %.1f ms, voices heard %zu",
      "звук: вывод не успевает: %.1f с звука за %.1f с; смешивание занимает %.1f мс (самое долгое %.1f) на %.1f мс, слышно голосов: %zu"},
+    {"OpenGL: the map editor draws without MSAA", "OpenGL: редактор карт рисует без сглаживания MSAA"},
     {"OpenGL: the experimental renderer and the depth copy for ReShade are not available "
      "(wgpu cannot read depth textures with textureLoad in GLSL); the RTS path only.",
      "OpenGL: новый рендер и копию глубины для ReShade включить нельзя "

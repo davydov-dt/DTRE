@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openRTS's own shading. Lighting is computed in linear light (textures and
 // the RTS sun colours are display-encoded, gamma 2.2) and encoded back with a
 // soft shoulder instead of a hard clip:
@@ -18,7 +22,7 @@ fn vs_main(input: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.draw_slot = instance_ids[input.instance].y;
     draw = draws[out.draw_slot];
-    let place = placement(input.instance);
+    let place = placement(input.instance, input.colour1, input.colour2, input.normal);
     var from_eye = place.model * vec4<f32>(input.position, 1.0);
     // openRTS: a thin wire no thinner than a pixel (widen_thin_wire), in
     // its own pipelines (blended by its share).
@@ -372,7 +376,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         surface_colour = mix(layered, to_linear(snow.xyz) * draw.base_color.xyz, snow.w);
     }
     let shown = select(effects.views.x, 0.0, plain); // the debug view (0: none)
-    let base = select(surface_colour * mod_tint(input.alpha_cut), vec3<f32>(0.18), shown > 9.5 && shown < 13.5);
+    var base = select(surface_colour * mod_tint(input.alpha_cut), vec3<f32>(0.18), shown > 9.5 && shown < 13.5);
     var colour = base;
     if (shown > 0.5 && shown < 1.5) {
         // Debug view: the base colour (the texture times the factor).
@@ -418,6 +422,39 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
             let t = normalize(input.tangent.xyz - n * dot(n, input.tangent.xyz));
             let b = cross(n, t) * input.tangent.w;
             n = normalize(t * xy.x + b * xy.y + n * z);
+        }
+        var sky_kept = 1.0;
+        // Wet (common/wet). What is blended only where it lies flat: a track's
+        // bed or a road with soft edges, on the ground whose place is read;
+        // glass has its drops instead.
+        // A material's own `wet` (layer_data.w bits 18, 19): never, or as any
+        // surface though it reflects nothing. Nor a wire: a pixel wide, it is
+        // a string of sparks under the lamps.
+        // Not the next car's salon seen through a doorway.
+        if (effects.wet.x > 0.5 && (draw.layer_data.w & (0x40000u | thin_wire_draw)) == 0u && (!blended || input.normal.y > 0.7) && (plain || input.portal == 0)) {
+            var place = wet_place(input.clip);
+            // Not what shows through (a fake shadow under a car); a train
+            // takes its puddles nowhere.
+            if (blended) { place.x = place.x * smoothstep(0.5, 0.95, texel.w); }
+            let train = (input.alpha_cut & 4u) != 0u;
+            if (train) { place.y = 0.0; }
+            if (place.x > 0.0) {
+                let light = vec3<f32>(0.2126, 0.7152, 0.0722);
+                let across = vec2<f32>(textureDimensions(source_texture));
+                let long = max(dot(uv_dx * across, uv_dx * across), dot(uv_dy * across, uv_dy * across));
+                let round_it = textureSampleLevel(source_texture, source_sampler, uv, 0.5 * log2(max(long, 1.0)) + 2.0).xyz;
+                // A leaf reflects nothing; a lawn lies flat and is green.
+                let leaf = select(select(wet_green(round_it * round_it) * smoothstep(0.7, 0.9, n.y), 0.0, train), 1.0,
+                                  material_surface.w <= 0.0 && (draw.layer_data.w & 0x80000u) == 0u);
+                let wet = wet_surface(base, material_surface, n, place, dot(texel.xyz, light) / max(dot(round_it, light), 0.02), leaf);
+                base = wet.base;
+                material_surface = wet.material;
+                n = wet.n;
+                // The stones of a bed hide the sky from each other. The whole
+                // shader has no register to spare for it: all their gloss less
+                // there, the lamps' too.
+                if (plain) { sky_kept = wet.sky; } else { material_surface.w = material_surface.w * wet.sky; }
+            }
         }
         if (shown > 1.5) {
             // Debug views: roughness, metallic, the normal, the occlusion.
@@ -508,7 +545,7 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
         let sky_occlusion = min(occlusion, sky_seen_facing);
         // The reflection: the sky's and the ground's in it hidden alike (a
         // cab's walls reflect the cab, neither of them).
-        let reflection_occlusion = min(occlusion, sky_seen_all);
+        let reflection_occlusion = min(occlusion, sky_seen_all) * sky_kept;
         ambient = ambient * sky_occlusion;
         // The light thrown back by rays (effects/ray_sky, effects_bounce):
         // the lamps', the sun's and the sky's light on what the rays meet,
@@ -635,7 +672,9 @@ fn shade_model(input: VertexOut) -> vec4<f32> {
             }
         }
         lamps = lamps + cab_lamps * (1.0 - effects.lamps.z);
-        lamps_out = lamps_out + cab_out * (1.0 - effects.lamps.z);
+        // In water a lamp's light held back to what the picture can show, its
+        // colour kept (wet_places.hpp, SceneWet::held).
+        lamps_out = lamps_out * pow(1.0 + effects.wet.y * pow(dot(lamps_out, lamps_out), 2.0), -0.2) + cab_out * (1.0 - effects.lamps.z);
         if (pbr) {
             // The sun's light (DarkShade's: the sky's, Lambert alone) by the
             // BRDF; the sky's light Lambert on the albedo, less what its

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -13,6 +17,7 @@
 #include <openrts/server/game_server.hpp>
 #include <openrts/server/packet_dump.hpp>
 #include <openrts/server/server_route.hpp>
+#include <openrts/server/tape_desk.hpp>
 #include <openrts/server/transport.hpp>
 
 namespace openrts::mods {
@@ -26,6 +31,7 @@ namespace openrts::server {
 class SignallingHost;
 class SignallingRouteHost;
 class SpawnPoints;
+class ExitPoints;
 
 struct SessionSettings {
     std::filesystem::path root;  // the RTS installation
@@ -74,6 +80,9 @@ struct SessionSettings {
     // Each talk kept (VoiceRecorder) in <data>/voice_records/<the start's
     // date and time> (ServerOptions::voice_records).
     bool record_voice = false;
+    // The drivers' speed recorder tapes taken for decoding (tape_desk.hpp;
+    // --no-tapes, the console's `tapes on|off`): into <data>/tapes.
+    bool tapes = true;
     // Every train on the track saved as the placement "autosave" so often
     // and when the server stops (0: never); at the start the last run's is
     // kept as "autosave-previous" (docs/server.md, "Placements").
@@ -120,6 +129,9 @@ struct SessionSettings {
     // With it: the route's own signals compared with the interlocking's, the differences in a journal
     // (signalling_compare.hpp; --signalling-compare). It changes nothing of either.
     bool signalling_compare = false;
+    // With it, and with a map that has zones in its signalling file (signalling/signalling_file.hpp): who lights their
+    // signals, openRTS or the map (--signalling-lights openrts|map). A map without the file is lit by its scripts.
+    bool signalling_lights = true;
 };
 
 class ServerSession {
@@ -177,6 +189,10 @@ public:
     [[nodiscard]] SignallingRouteHost* signalling_route() noexcept { return signalling_route_.get(); }
     // The points where freight trains appear (spawn_points.hpp).
     [[nodiscard]] SpawnPoints& spawn_points() noexcept { return *spawn_points_; }
+    // The points where they leave the map (exit_points.hpp).
+    [[nodiscard]] ExitPoints& exit_points() noexcept { return *exit_points_; }
+    // The tapes the drivers handed in.
+    [[nodiscard]] TapeDesk& tapes() noexcept { return *tapes_; }
 
 private:
     ServerSession() = default;
@@ -193,6 +209,9 @@ private:
     std::shared_ptr<SignallingRouteHost> signalling_route_;
     // After game_ and route_: its trains' making reads them.
     std::unique_ptr<SpawnPoints> spawn_points_;
+    std::unique_ptr<ExitPoints> exit_points_;
+    // After game_: it answers its players.
+    std::unique_ptr<TapeDesk> tapes_;
     double autosaved_at_ = 0.0; // `now` of the last autosave
     // The journal's status line a minute (server_log.hpp): its last `now`,
     // the network's counters then, the steps since.
@@ -208,6 +227,10 @@ private:
     // The industry's statistics: their changes when last written, and when.
     std::uint64_t industry_saved_ = 0;
     double industry_saved_at_ = 0.0;
+    // The open stores' stocks as last written, and when.
+    std::string stores_saved_;
+    double stores_saved_at_ = 0.0;
+    std::string works_saved_; // the works' the same way, at the same time
     // The script mods (session.cpp): their host, the clock as they last saw it.
     struct Mods;
     std::unique_ptr<Mods> mods_;

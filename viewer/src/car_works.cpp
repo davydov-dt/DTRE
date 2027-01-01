@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "car_works.hpp"
 
 #include <algorithm>
@@ -80,9 +84,17 @@ void CarWorks::take(std::shared_ptr<const industry::RouteIndustries> route) {
         kept_.clear();
         return;
     }
+    made_ = route;
     own_ = std::make_unique<industry::Destinations>(std::move(route));
     for (const auto& [car, line] : std::exchange(kept_, {}))
         if (auto destination = industry::destination_from(line)) own_->restore(car, std::move(*destination));
+}
+
+void CarWorks::set_works(const std::vector<industry::Works>& works) {
+    if (!own_) return;
+    own_->set_works(works);
+    looked_.clear();
+    since_look_ = 1.0f;
 }
 
 bool CarWorks::due(const float elapsed) {

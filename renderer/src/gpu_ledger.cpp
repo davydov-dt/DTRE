@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/renderer/gpu_ledger.hpp>
 
 // gpu_ledger_hooks.hpp, included before this file too, turned the wgpu-native

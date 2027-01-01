@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/formats/activity.hpp>
 
 #include <algorithm>
@@ -239,6 +243,22 @@ ActivityWagonGroup read_wagon_group(const ActivityNode& group) {
             out.handbrake = static_cast<float>(value(p, 0, 0.0) * 0.01);
         } else if (key == "cold") {
             out.cold = value(p, 0, 0.0) != 0.0;
+        } else if (key == "trainpipepressure") {
+            out.pipe = static_cast<float>(value(p, 0, 0.0));
+        } else if (key == "chargingpipepressure") {
+            out.charging_pipe = static_cast<float>(value(p, 0, 0.0));
+        } else if (key == "brakecylinderpressure") {
+            out.cylinder = static_cast<float>(value(p, 0, 0.0));
+        } else if (key == "auxiliarypressure") {
+            out.auxiliary = static_cast<float>(value(p, 0, 0.0));
+        } else if (key == "raisepanto") {
+            out.raise_panto |= static_cast<std::uint8_t>(static_cast<int>(value(p, 0, 0.0)));
+        } else if (key == "lowerpanto") {
+            out.lower_panto |= static_cast<std::uint8_t>(static_cast<int>(value(p, 0, 0.0)));
+        } else if (key == "opendoors") {
+            out.open_doors |= bits(p);
+        } else if (key == "closedoors") {
+            out.close_doors |= bits(p);
         } else {
             out.other.push_back(key);
         }

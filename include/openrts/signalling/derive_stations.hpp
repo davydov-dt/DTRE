@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The derivation's step 4 (docs/native-signalling-implementation.md, "The
@@ -60,6 +64,7 @@ struct RouteTrack {
         std::uint32_t pieces[3] = {no_piece, no_piece, no_piece};
         std::uint8_t count = 0;
         bool by_hand = false; // a switch thrown on foot (its track shape is a ManualJunctionShape)
+        bool gentle = false;  // its side branch is a gentle one (1/18 and flatter: simulation::switch_speed)
         // A trap switch (route_corrections.hpp): which of its pieces, 1 or 2, is the short dead end its normal
         // position leads into; 0: an ordinary one. Its pieces stay as the track's shape has them.
         std::uint8_t trap = 0;
@@ -92,6 +97,12 @@ struct RouteTrack {
         // route's sigcfg; route_line.hpp)? Named or not.
         enum class BlockEnd : std::uint8_t { unknown, yes, no };
         BlockEnd block_end = BlockEnd::unknown;
+        // A head of it lights one yellow and one green together (mark_yellow_green, by the route's sigcfg): a mast of a
+        // four-aspect block.
+        bool yellow_green = false;
+        // Where `lenses` says nothing (the head's name is not one of RTS's): the colours of its NORMAL heads' lamps by the
+        // route's sigcfg, each once, in no order. For the author's questions alone: nothing is derived of it.
+        std::string lamps;
     };
     // A siding's or a platform's stretch of track: its text, its pieces.
     struct Span {

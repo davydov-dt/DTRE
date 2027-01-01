@@ -239,6 +239,10 @@ Lens letters W1, W2… where a colour repeats. Two yellow, the upper
 flashing when the next signal is open; invitation; shunting white and
 blue; two greens on an exit onto a branch; white alone onto a branch
 without block (the 2026-11-19 notes, checked against ИСИ).
+Built 2026-12-31 as one table for every signal,
+`signalling/data/cis/aspects.json5` (`native-signalling-implementation.md`,
+"The aspect table"): what the interlocking's code showed, row by row and by
+name; the ИСИ templates and an author's own rows are not.
 
 Route-dividing signals (testers, 2026-12-21, Krasnodar-1, where tracks 1,
 2, 3 and 4 are split into parts А and Б):

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The Russian of openRTS's sky's settings: its air (viewer/src/atmosphere_ui.cpp,
 // renderer::Atmosphere): the presets, the sliders, what colours a sunset.
 

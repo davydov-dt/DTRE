@@ -602,9 +602,9 @@ What the openRTS tier means:
   9. Mods, stage 5: train modules.
 
   Later: the mods' stage 6, mods in C++, UDP for more than the positions
-  if losses show. Plans waiting for their turn (2026-12-20): skeletal
-  animation and the animation controller (`animation.md`: people,
-  avatars, cab hands, pantograph and hose chains); grass, bushes and
+  if losses show. Skeletal animation and the animation controller are built
+  (`animation.md`: people, avatars, mods' models; cab hands, pantograph and
+  hose chains wait). Plans waiting for their turn (2026-12-20): grass, bushes and
   trees (`vegetation.md`: one world wind, swaying trees, the grass
   editor, forests by brush, a tree generator). The testers' fixes go on between the steps; each step
   ends in a release.

@@ -1,3 +1,6 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 struct Settings {
     curve: u32,     // 0 none, 1 Khronos PBR Neutral, 2 AgX, 3 ACES, 4 day Khronos / night AgX, 5 day ACES / night AgX

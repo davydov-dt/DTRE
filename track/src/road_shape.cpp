@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A road's mesh (road.hpp). The surface is a height over the plan, asked at
 // (along, aside): the laid heights with the crown, brought to the rails'
 // plane near a crossing and to the other road's surface near a mouth. Its

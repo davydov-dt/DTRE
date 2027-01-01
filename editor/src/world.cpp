@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/editor/world.hpp>
 
 #include <openrts/assets/route_content.hpp>
@@ -9,6 +13,7 @@
 #include <openrts/formats/shape_override.hpp>
 #include <openrts/project/build.hpp>
 #include <openrts/project/files.hpp>
+#include <openrts/scene/block.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/scene_file.hpp>
 #include <openrts/track/attach.hpp>
@@ -20,6 +25,7 @@
 #include <openrts/track/formula.hpp>
 #include <openrts/track/items.hpp>
 #include <openrts/track/network.hpp>
+#include <openrts/track/parts.hpp>
 #include <openrts/track/placements.hpp>
 #include <openrts/track/road.hpp>
 #include <openrts/track/train_paths.hpp>
@@ -337,7 +343,7 @@ struct World::Impl {
     std::vector<OpenPrefab> open;
     std::set<std::uint32_t> prefabs_edited; // since the project was opened
     std::set<SceneKey> looked_for_copies;   // tiles near the camera, not read: no copies in them
-    std::pair<std::int32_t, std::int32_t> view{};
+    std::optional<std::pair<std::int32_t, std::int32_t>> view; // the camera's tile
     std::uint64_t saves = 0;
 
     // The scenes' texts for the copy being made (autosave), object by object.
@@ -540,6 +546,7 @@ void World::detach() {
     impl.open.clear();
     impl.prefabs_edited.clear();
     impl.looked_for_copies.clear();
+    impl.view.reset();
     impl.copy_texts.clear();
     choice_.clear();
     moved_.clear();
@@ -622,6 +629,11 @@ scene::Scene* World::scene(const SceneKey& key) {
     if (!copies.empty() && impl.reading_prefab) impl.parts_later.push_back(key);
     else if (!copies.empty()) make_parts(key, copies);
     for (auto* object : loaded.scene->ordered()) make_lamps(key, *object);
+    // Blocks: each its own here, the built tile has models of many of them.
+    if (key.is_tile()) {
+        const auto all = loaded.scene->ordered();
+        if (std::any_of(all.begin(), all.end(), [](const scene::Object* o) { return o->get<scene::Block>() != nullptr; })) impl.pending.insert(key);
+    }
     ++revision_;
     return loaded.scene.get();
 }
@@ -726,6 +738,19 @@ namespace {
     return length;
 }
 
+// Its one part, when a track is no more than that.
+[[nodiscard]] std::optional<track::CurvePart> lone_part(const scene::Object& object) {
+    const auto* alignment = object.get<track::TrackAlignment>();
+    if (!alignment || alignment->points.size() < 3 || alignment->points.size() > 4 || object.get<track::TrackBundle>()) return std::nullopt;
+    static std::unordered_map<scene::ObjectId, std::pair<std::vector<track::AlignmentPoint>, std::optional<track::CurvePart>>> kept;
+    if (const auto it = kept.find(object.id()); it != kept.end() && it->second.first == alignment->points) return it->second.second;
+    if (kept.size() > 20000) kept.clear();
+    const auto parts = track::alignment_parts(track::plan_alignment(alignment->points));
+    const auto one = parts.size() == 1 ? std::optional(parts.front()) : std::nullopt;
+    kept[object.id()] = {alignment->points, one};
+    return one;
+}
+
 } // namespace
 
 std::string World::own_name(const scene::Object& object) {
@@ -741,9 +766,33 @@ std::string World::track_label(const scene::Object* const track, const std::uint
     return trf("%s, path %u", label(*track).c_str(), path);
 }
 
+namespace {
+
+std::string block_label(const scene::BlockShape& block) {
+    const auto figure = scene::figure_of(block);
+    if (!figure) return tr("Block");
+    switch (*figure) {
+    case scene::Figure::box: return tr("Cube");
+    case scene::Figure::plane: return tr("Plane");
+    case scene::Figure::wedge: return tr("Wedge");
+    case scene::Figure::cylinder: return tr("Cylinder");
+    case scene::Figure::ball: return tr("Sphere");
+    }
+    return tr("Block");
+}
+
+} // namespace
+
 std::string World::label(const scene::Object& object) {
     if (auto name = own_name(object); !name.empty()) return name;
-    if (drawn_track(object)) return trf("Track, %.0f m", drawn_length(object));
+    if (drawn_track(object)) {
+        // One laid in parts: a transition and an arc by their names.
+        if (const auto part = lone_part(object)) {
+            if (part->kind == track::CurvePartKind::transition) return trf("Transition, %.0f m", part->length());
+            if (part->kind == track::CurvePartKind::arc) return trf("Arc R %.0f, %.0f m", part->radius, part->length());
+        }
+        return trf("Track, %.0f m", drawn_length(object));
+    }
     if (plain_group(object)) return trf("Group, objects: %zu", object.children().size());
     if (const auto* model = object.get<scene::Model>(); model && !model->file.path.empty()) {
         const auto& path = model->file.path;
@@ -751,6 +800,7 @@ std::string World::label(const scene::Object& object) {
         return slash == std::string::npos ? path : path.substr(slash + 1);
     }
     if (const auto* prefab = object.get<scene::Prefab>(); prefab && !prefab->file.path.empty()) return scene::prefab_name(prefab->file.path);
+    if (const auto* block = object.get<scene::Block>()) return block_label(*block);
     return "#" + std::to_string(object.id());
 }
 
@@ -1172,6 +1222,12 @@ void World::touch(const ObjectKey& key) {
     if (const auto* a = object && key.scene.track ? object->get<track::TrackAttachment>() : nullptr)
         impl.attached_before.emplace(key,
                                      AttachedBefore{object->transform().position, object->transform().rotation, attachment_text(*a), track::spot_of(*a)});
+}
+
+void World::carried(const ObjectKey& key) {
+    const auto it = impl_->attached_before.find(key);
+    const auto* object = it != impl_->attached_before.end() ? find(key) : nullptr;
+    if (const auto* a = object ? object->get<track::TrackAttachment>() : nullptr) it->second.spot = track::spot_of(*a);
 }
 
 void World::touch_tree(const ObjectKey& key) {
@@ -1858,7 +1914,7 @@ std::vector<ObjectKey> World::paste(const std::string_view text, const std::opti
     return made;
 }
 
-std::optional<ObjectKey> World::group(const std::span<const ObjectKey> keys, const std::string& name) {
+std::optional<ObjectKey> World::group(const std::span<const ObjectKey> keys, const std::string& name, const bool commit_now) {
     if (keys.empty()) return std::nullopt;
     const auto scene_key = keys.front().scene;
     auto* s = scene(scene_key);
@@ -1890,7 +1946,7 @@ std::optional<ObjectKey> World::group(const std::span<const ObjectKey> keys, con
         scene::set_world_pose(*m, pose);
     }
     changed(scene_key);
-    commit(tr("Group"));
+    if (commit_now) commit(tr("Group"));
     const ObjectKey key{scene_key, made.id()};
     choose(std::span(&key, 1));
     return key;
@@ -1966,6 +2022,41 @@ std::optional<ObjectKey> World::create_model(const std::string& model_file, cons
     ObjectKey made{key, object.id()};
     if (!commit_now) return made;
     commit(tr("Place a model"));
+    if (const auto it = moved_.find(made); it != moved_.end()) made = it->second;
+    choose(std::span(&made, 1));
+    return made;
+}
+
+std::optional<ObjectKey> World::create_figure(const std::span<const FigurePart> parts, const RoutePose& at, const std::string& name, std::string& error,
+                                              const bool commit_now) {
+    if (parts.empty()) return std::nullopt;
+    const auto key = open_prefab().value_or(SceneKey::tile(at.tile_x, at.tile_z));
+    auto* s = scene(key);
+    if (!s) {
+        error = load_error(key);
+        return std::nullopt;
+    }
+    auto& object = s->create(name);
+    touch({key, object.id()});
+    impl_->before.back().second.clear();
+    set_route_pose({key, object.id()}, at);
+    std::vector<scene::Object*> made_of;
+    for (const auto& part : parts) {
+        auto* one = parts.size() == 1 ? &object : &s->create({}, &object);
+        if (one != &object) {
+            touch({key, one->id()});
+            impl_->before.back().second.clear();
+            one->transform().position = part.place;
+        }
+        static_cast<scene::BlockShape&>(one->add<scene::Block>()) = part.shape;
+        one->add<assets::MstsObject>().kind = formats::WorldObjectKind::static_object;
+        made_of.push_back(one);
+    }
+    fix_links(key, made_of);
+    changed(key);
+    ObjectKey made{key, object.id()};
+    if (!commit_now) return made;
+    commit(tr("Place a figure"));
     if (const auto it = moved_.find(made); it != moved_.end()) made = it->second;
     choose(std::span(&made, 1));
     return made;
@@ -2228,6 +2319,7 @@ bool World::flush_touched(const SceneKey& key) {
         told.insert(uid);
         if (p) had.insert_or_assign(uid, *p);
         else had.erase(it);
+        impl.content->set_live_structure(key.tile_x, key.tile_z, uid, p ? p->structure : nullptr);
         impl.changes.push_back({key.tile_x, key.tile_z, uid, std::move(p)});
     }
     return true;
@@ -2843,6 +2935,17 @@ void World::set_view(const std::int32_t tile_x, const std::int32_t tile_z) {
     if (impl.view == std::pair{tile_x, tile_z}) return;
     impl.view = {tile_x, tile_z};
     read_copies_near();
+    read_blocks_near();
+}
+
+// The tiles near the camera whose blocks the game shows as the build's
+// models: read, so that each block is one to choose.
+void World::read_blocks_near() {
+    auto& impl = *impl_;
+    if (!impl.content || !impl.view) return;
+    constexpr std::int32_t near_tiles = 2;
+    for (const auto& [x, z] : impl.content->block_tiles())
+        if (std::abs(x - impl.view->first) <= near_tiles && std::abs(z - impl.view->second) <= near_tiles) static_cast<void>(scene(SceneKey::tile(x, z)));
 }
 
 // The tiles the game shows near the camera have a changed prefab's copies as
@@ -2852,8 +2955,9 @@ void World::read_copies_near() {
     auto& impl = *impl_;
     constexpr std::int32_t near_tiles = 2;
     if (!impl.project || impl.prefabs_edited.empty()) return;
-    for (auto z = impl.view.second - near_tiles; z <= impl.view.second + near_tiles; ++z)
-        for (auto x = impl.view.first - near_tiles; x <= impl.view.first + near_tiles; ++x) {
+    const auto view = impl.view.value_or(std::pair{0, 0});
+    for (auto z = view.second - near_tiles; z <= view.second + near_tiles; ++z)
+        for (auto x = view.first - near_tiles; x <= view.first + near_tiles; ++x) {
             const auto key = SceneKey::tile(x, z);
             if (!impl.listed.contains(key) || impl.scenes.contains(key) || !impl.looked_for_copies.insert(key).second) continue;
             std::ifstream input(file_of(key), std::ios::binary);

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The builder's working state (builder.hpp), shared by its passes:
@@ -6,6 +10,7 @@
 
 #include <openrts/diagram/builder.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -15,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -32,11 +38,12 @@ inline constexpr double stub_columns = 3.0; // a stretch's two arrows past the e
 inline constexpr double access_columns = 1.0; // a console's: an access track past the last thing on it, its name beside its end
 
 struct Node {
-    enum class Kind : std::uint8_t { switch_, end, cut, joint };
+    // turn: a place amid a track where the line goes back the way it came, both its edges on one side (slice.cpp).
+    enum class Kind : std::uint8_t { switch_, end, cut, joint, turn };
     Kind kind = Kind::end;
     std::uint32_t slice_node = none;
     double x = 0.0, z = 0.0;
-    // switch: stem, plus, minus; joint: its two edges; end and cut: [0].
+    // switch: stem, plus, minus; joint and turn: its two edges; end and cut: [0].
     std::uint32_t ports[3] = {none, none, none};
     std::uint8_t degree = 0;
     std::vector<std::uint32_t> signals; // the slice's signals standing here
@@ -52,6 +59,7 @@ struct Node {
     // A signal on a connector put on a row between its run's ends, which
     // leaves both its switches on a diagonal (place_free_nodes).
     bool between = false;
+    bool low = false; // of a line's end drawn on a row by the switch it came from (Work::low_throats)
     std::uint32_t var = none; // its column's variable
 };
 
@@ -164,6 +172,16 @@ struct Street {
     std::uint32_t last = 0xFFFFFFFFu; // the run the last switch's other way leads to
 };
 
+// What this thread's drawing has taken so far (build.cpp starts it anew for each one).
+[[nodiscard]] Report::Effort& effort();
+
+// Two runs that stand side by side on the ground, 2.5-8 m apart: the lower one there first.
+struct NearRuns {
+    std::uint32_t below = 0, above = 0;
+    double s_lo = 0.0, s_hi = 0.0;
+    double metres = 0.0;
+};
+
 struct Work {
     const Slice* slice = nullptr;
     BuildOptions options;
@@ -202,14 +220,27 @@ struct Work {
     std::vector<std::pair<int, int>> row_edits;    // unit, amount
     std::vector<std::pair<std::uint32_t, int>> column_edits; // node, amount
     bool keep_blocks = false; // a node's block on its row kept whole (columns.cpp)
+    bool blocks_moved = false; // so kept, something had to go out of one: else the columns are those found without it
+    bool if_blocks_move = false; // no columns wanted where nothing had to (build.cpp)
     // Where the main lines may step a row (main_steps' joints), in the drawings held against one that is
     // there already (build.cpp); anywhere at a switch without.
     std::optional<std::set<std::pair<std::uint32_t, std::uint32_t>>> main_joints;
     bool join_slips = false; // a double slip's level line one line through it, whatever its two sides are (rows.cpp)
+    // A switch a line comes to by a slant on the row of the way nearer to where it comes from (rows.cpp,
+    // place_free_nodes), and with `links` the short ways between two such switches slants too, whatever line they
+    // are of. build.cpp keeps the best of the three drawings.
+    enum class Slants : std::uint8_t { none, switches, links };
+    Slants slants = Slants::none;
+    // The switches whose lines' ends are drawn by the switch they came from (LowThroat), in the drawings tried so.
+    std::set<std::uint32_t> low_throats;
+    // The scissors' switches drawn on the row of their track's other switch there (BentScissors), in the drawings tried so.
+    std::set<std::uint32_t> on_track;
     bool free_crossings = false; // lines that cross on site have no order between them on a row they share (columns.cpp)
     // Every numbered track at the station's scale (columns.cpp; build.cpp sets it for the
     // finished drawing's last solution only).
     bool length_rule = false;
+    double track_scale = 0.0; // the scale it took, columns per metre (0: none yet)
+    double scale_most = 0.0;  // and no more than this (0: any): a try that moves a switch or two on a drawing keeps its scale
     // On a console's layout (build.cpp sets it for the last solution): its labels over one another
     // in its window on the drawing as the columns stand; each try of the length rule kept only where
     // this does not grow, as its faults.
@@ -224,12 +255,17 @@ struct Work {
     // The signals that stand abreast before a throat (abreast_signals) each group in one column, on the finished
     // drawing's columns (columns.cpp; build.cpp sets it for one more solution).
     bool abreast_rule = false;
+    // The dead ends stopped before a line they do not cross on the ground (build.cpp, dead_ends_across): their
+    // length on the ground is not asked for (length_rule). Runs.
+    std::set<std::uint32_t> cut_short;
     // The labels' order along each row the finished drawing's columns were solved with (build.cpp).
     std::vector<double> column_order;
     // A track's labels on the side of its line with no platform's bar near it (labels.cpp,
     // label_items; build.cpp keeps it where the drawing has no more faults so): by the slice's
     // signal, drawn on the other side of its track.
     bool labels_off_platforms = false;
+    // Those sides given on finished columns, which were found without them (build.cpp's last pass): found so again.
+    bool sides_after = false;
     std::vector<char> signal_other_side;
     std::vector<std::string> label_edits_track;   // by slice track: its text, empty none
     std::vector<std::pair<std::string, std::string>> label_edits_exit; // beyond, text
@@ -281,6 +317,9 @@ struct Work {
     // build.cpp works them out once and every count_crossings of the station's drawings reads
     // them (null: count_crossings works them out itself).
     std::shared_ptr<const std::set<std::pair<std::uint32_t, std::uint32_t>>> real_edge_pairs;
+    std::shared_ptr<const std::vector<std::pair<std::uint32_t, std::uint32_t>>> real_runs; // of them, by runs (real_crossing_runs)
+    // And the runs side by side on the ground (near_rows.cpp, near_on_ground), for every near_runs of theirs.
+    std::shared_ptr<const std::vector<NearRuns>> near_on_ground;
     std::vector<std::vector<std::uint32_t>> adjacent; // node -> edges
     // The ladders drawn as slanting lines (find_streets; build.cpp), and by node the port of the way that
     // leaves its switch level there, 0 none (place_free_nodes).
@@ -297,7 +336,34 @@ struct Work {
     // s at the low and high end of an edge.
     [[nodiscard]] std::uint32_t low(const Edge& e) const { return nodes[e.a].s <= nodes[e.b].s ? e.a : e.b; }
     [[nodiscard]] std::uint32_t high(const Edge& e) const { return nodes[e.a].s <= nodes[e.b].s ? e.b : e.a; }
+    // A trap switch's dead end, drawn as a short stub (Slice::Node::trap); none where v is no such switch.
+    [[nodiscard]] std::uint32_t trap_stub(const std::uint32_t v) const {
+        const auto trap = nodes[v].slice_node != none ? slice->nodes[nodes[v].slice_node].trap : std::uint8_t{0};
+        const auto e = trap == 0 ? none : nodes[v].ports[trap];
+        return e != none && edges[e].a != edges[e].b && nodes[other(edges[e], v)].kind == Node::Kind::end ? e : none;
+    }
 };
+
+// A line that turns back amid a track (Node::Kind::turn), drawn round from the one of its rows to the other: a
+// dispatcher among the testers, 2026-12-31, on Ильичёвск-I's 2Б, drawn as a corner and nine columns of empty track:
+// «Петлю надо скруглить и покороче сделать». The node is at the arc's outermost point, halfway between the rows,
+// whichever of them Node::row names. A console's layout only: the overview (openrts-signalling's, shown nowhere else)
+// keeps the corner. crossings.cpp.
+inline constexpr double turn_radius = 2.0; // rows: a loop over more of them goes upright between its two bends
+struct TurnArc {
+    int below = 0, above = 0; // the rows it joins
+    double radius = 0.0;      // rows
+    double reach = 0.0;       // columns from its outermost point to where its lines go on level
+    double room = 0.0;        // the same in whole columns, with a little of the level line
+    int side = +1;            // the way its lines go from it: +1 right, -1 left
+    // Columns from its outermost point where it passes a height between its rows.
+    [[nodiscard]] double off(double y) const;
+};
+[[nodiscard]] std::optional<TurnArc> turn_arc(const Work& w, std::uint32_t node);
+// A line with such a turn at one of its ends: as long as what stands on it asks, not as it is on the ground.
+[[nodiscard]] inline bool loop(const Work& w, const Run& R) {
+    return w.options.spaced() && (w.nodes[R.first].kind == Node::Kind::turn || w.nodes[R.last].kind == Node::Kind::turn);
+}
 
 // slice.cpp
 void prepare(Work& w);
@@ -363,6 +429,34 @@ struct PlatformFacing {
 void name_unit(const Work& w, Unit& u);
 void apply_row_edits(Work& w);
 void place_free_nodes(Work& w);
+// A line that comes from a switch and has its throat's own switch and signals a short way past it on the ground, while
+// its row is many rows away: drawn at the end of that long slant they stand far from the switch they belong to
+// (Ильичёвск-I's 13СС and Ч1Б, 149 and 163 m from switch 9, ten rows over it; a dispatcher among the testers,
+// 2026-12-31: «13СС и Ч1Б перенеси ближе к стрелке 9»). They have room on a lower row, the first past what lies
+// between: the line goes up to its own only past them. On the rows as place_free_nodes leaves them.
+struct LowThroat {
+    std::uint32_t from = 0, throat = 0;      // the switch the line comes from, its throat's own
+    std::uint32_t way = 0, stub = 0;         // runs: between the two, the dead end at the second one
+    std::vector<std::uint32_t> signals;      // the line's nodes past it that come down too
+    int row = 0;                             // where to
+};
+[[nodiscard]] std::vector<LowThroat> low_throats(const Work& w);
+// A scissors crossover: four switches of two tracks, the two crossovers between them crossing on site; three of the
+// four at least go straight on along the tracks.
+struct Scissors {
+    std::array<std::uint32_t, 4> at{};     // the switches: 0 and 1 of the one track, 2 and 3 of the other
+    std::array<std::uint32_t, 2> along{};  // the tracks' pieces between them, runs: 0-1, 2-3
+    std::array<std::uint32_t, 2> across{}; // the crossovers', which cross on site: 0-2, 1-3
+};
+[[nodiscard]] std::vector<Scissors> scissors(const Work& w);
+// One whose track is bent: a switch of it on another row than its track's other one, as its plus goes over the crossing
+// and its row is that of the line there (Успенская's 186 among 186, 188, 190 and 192; a dispatcher among the testers,
+// 2026-12-31: «это 4 стрелки и глухое между ними»). Drawn on that row, its line goes to its own past it.
+struct BentScissors {
+    std::uint32_t node = 0, to = 0;       // the switch, and its track's other one
+    std::array<std::uint32_t, 3> runs{};  // between the four at `node`, no line's: the track's piece, the two crossovers
+};
+[[nodiscard]] std::vector<BentScissors> bent_scissors(const Work& w);
 // With `level_branches`, a switch's branch that keeps its row leaves it
 // level and the other on a diagonal; without, as the rows fall.
 void choose_drawing(Work& w, bool level_branches);
@@ -406,19 +500,30 @@ struct HeldFaults {
     std::map<std::pair<std::uint32_t, std::uint32_t>, int> lines;
     std::map<std::uint32_t, int> switches;
 };
-// Two runs that stand side by side on the ground, 2.5-8 m apart: the lower one there first.
-struct NearRuns {
-    std::uint32_t below = 0, above = 0;
-    double s_lo = 0.0, s_hi = 0.0;
-    double metres = 0.0;
-};
 [[nodiscard]] std::vector<NearRuns> near_runs(const Work& w);
+// The same by the ground alone, whatever units the runs are of or none (Work::near_on_ground).
+[[nodiscard]] std::vector<NearRuns> near_on_ground(const Work& w);
 // The ways between the lines no higher than they must be (a dispatcher among the testers, 2026-12-27, on
 // Околицы's 67-73: «зачем такое корыто»): the rows as close_near_gaps finds them, and each row over one that
 // a way climbs between the lines at its ends costs too. A line held up, or down, by nothing comes to
 // its neighbours. nullopt: no line moves.
 [[nodiscard]] std::optional<Work> close_climbs(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves, const HeldFaults& held,
                                                const std::vector<std::vector<std::uint32_t>>& mains);
+// A line that runs straight on over a switch on the ground and leaves its row for it on the drawing, a way beside it
+// going back at that switch (Report::back_switches; a dispatcher among the testers, 2026-12-31, on Ильичёвск-I's 39-29-21
+// to track 16: «если в мире она прямая, то лучше сделать прямой»).
+struct StraightWay {
+    std::uint32_t node = 0;          // the switch
+    std::vector<std::uint32_t> runs; // the line's with a row of their own, straight on from one to the next
+    std::size_t by = 0;              // of `runs`: the last before the switch, the first past it is the next one
+    std::vector<std::uint32_t> beside; // the short ways with a row that part from the line's ends there: slants, where in the way
+};
+// Of the switches `back` with a way going back; no main line's.
+[[nodiscard]] std::vector<StraightWay> straight_ways(const Work& w, const std::vector<std::uint32_t>& back);
+// The rows as close_climbs and the ladders of from.streets find them, all the runs of each of these on one row, or the
+// two at its switch (`whole`); the ways beside it slants with `slants`. nullopt: one has no room for it.
+[[nodiscard]] std::optional<Work> level_ways(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves,
+                                             const std::vector<std::vector<std::uint32_t>>& mains, const std::vector<StraightWay>& ways, bool whole, bool slants);
 // The rows the ways climb on a drawing, the first of each not counted (Report::Climbs).
 [[nodiscard]] std::size_t climbs(const Work& w);
 // The rows a line goes up over what it leads to on both its sides, or down under it, and comes back by the
@@ -484,7 +589,24 @@ struct Polyline {
 // The pairs of edges (the lower first) whose lines cross on site: the plan's lines, the same for
 // every drawing of the station (Work::real_edge_pairs).
 [[nodiscard]] std::set<std::pair<std::uint32_t, std::uint32_t>> real_crossing_edges(const Work& w);
+[[nodiscard]] std::vector<std::pair<std::uint32_t, std::uint32_t>> real_crossing_runs(const Work& w, const std::set<std::pair<std::uint32_t, std::uint32_t>>& edges); // their runs
 void count_crossings(const Work& w, Report& report, DrawnFaults* faults = nullptr);
+// The extra crossings, the bad switches and the overlaps it counts, no more: every solution of the columns is asked for them.
+[[nodiscard]] std::tuple<std::size_t, std::size_t, std::size_t> count_faults(const Work& w);
+// The dead ends drawn on through slants of lines they do not cross on site: each with those slants, the
+// nearest to its switch first.
+struct DeadEndAcross {
+    std::uint32_t run = 0, stop = 0; // its end's node
+    std::uint32_t before = 0;        // the node next to it: its last signal or its switch
+    bool right = false;              // the end is the way the columns grow
+    struct Slant {
+        std::uint32_t var = 0; // `off` columns past this one
+        double off = 0.0, x = 0.0;
+        double s = 0.0; // along the station, as the rows' order has it (columns.cpp)
+    };
+    std::vector<Slant> slants;
+};
+[[nodiscard]] std::vector<DeadEndAcross> dead_ends_across(const Work& w);
 
 // columns.cpp
 // With `order`, the columns of an earlier try with no labels: each band's
@@ -506,6 +628,96 @@ void label_items(Work& w);
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> overlapping_labels(const Layout& layout, const LabelView& view);
 // The labels over a signal's lamps in a view (count_labels' over_lamps), by the same names.
 [[nodiscard]] std::vector<std::string> labels_over_lamps(const Layout& layout, const LabelView& view);
+struct LabelBox {
+    double x0, y0, x1, y1;
+    [[nodiscard]] bool overlaps(const LabelBox& o, const double tol = 0.5) const {
+        return std::min(x1, o.x1) - std::max(x0, o.x0) > tol && std::min(y1, o.y1) - std::max(y0, o.y0) > tol;
+    }
+};
+// A layout's labels in a view, counted as count_labels counts them and again as one after another is tried elsewhere:
+// what no such try changes (the texts' widths, the switches' ways, the tracks' lines by their height) is found once.
+// The counts of a station's labels took most of its drawings' time (2026-12-31, Успенская: 180 000 of them). The layout
+// stays where it is, its lines, its window and the number of its things as they were.
+class LabelBoard {
+public:
+    LabelBoard(const Layout& layout, const LabelView& view);
+    struct Count {
+        std::size_t overlaps = 0, over_lamps = 0, on_tracks = 0, over_tracks = 0, past_branch = 0; // LabelCount's
+    };
+    // The labels as they stand on the layout now; without `tracks` those over a track's line are not counted.
+    [[nodiscard]] Count count(bool tracks = true);
+    // LabelCount whole, its boxes and its first pairs too.
+    [[nodiscard]] LabelCount whole();
+    // Of the labels last counted: the pairs over one another and those over lamps, by their names (overlapping_labels);
+    // the first pairs' texts as LabelCount::pairs has them.
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> pairs() const;
+    [[nodiscard]] std::vector<std::string> over_lamps() const;
+    [[nodiscard]] std::vector<std::string> pair_texts() const;
+    // Another neighbour's name there: over none of the labels last counted, with `tracks` over no track's line either.
+    [[nodiscard]] bool room_for(const StretchEnd& end, bool tracks);
+    // The pairs in all, the labels last counted as they are but this one of the tracks' numbers at each of these columns.
+    [[nodiscard]] std::vector<std::size_t> overlaps_along(std::size_t track_label, const std::vector<double>& columns) const;
+    // px per column (LabelCount::unit).
+    [[nodiscard]] double unit() const { return ux_; }
+
+private:
+    using Box = LabelBox;
+    struct Size {
+        double em = 0.0;
+        bool descends = false;
+    };
+    struct Text {
+        Box box;
+        std::uint8_t kind; // Kind
+        std::uint32_t index;
+    };
+    struct SwitchPlace {
+        std::array<double, 2> at{}, minus{};
+        double lp = 0.0, ux = 0.0, uy = 0.0, nx = 0.0, ny = 0.0;
+        double wpx = 0.0, reach = 0.0;
+        Size size;
+    };
+    struct Line {
+        std::array<double, 2> p, q;
+    };
+    // Boxes or lines by the rows they stand on, for what may touch one.
+    struct Shelves {
+        double low = 0.0, height = 1.0;
+        std::size_t rows = 1;
+        [[nodiscard]] std::size_t row(double y) const;
+    };
+    enum Kind : std::uint8_t { switch_number, signal_name, track_number, section_name, end_name };
+
+    [[nodiscard]] std::array<double, 2> grid(const Point p) const { return {ox_ + p.x * ux_, oy_ - p.y * uy_}; }
+    [[nodiscard]] bool inside(const Box& b) const;
+    [[nodiscard]] bool over_a_line(const Box& core);
+    [[nodiscard]] Box track_box(const Label& l, const Size& size, double x) const;
+    [[nodiscard]] Box end_box(const StretchEnd& e, const Size& size) const;
+    void read(bool switches, bool tracks);
+    void find_pairs();
+    [[nodiscard]] std::string text_of(const Text& t) const;
+    [[nodiscard]] std::string name_of(const Text& t) const;
+
+    const Layout* layout_;
+    LabelView view_;
+    double u_ = 0.0, ux_ = 0.0, uy_ = 0.0, ox_ = 0.0, oy_ = 0.0, lw_ = 0.0;
+    double f_track_ = 0.0, f_small_ = 0.0, f_sig_ = 0.0, f_sw_ = 0.0, f_sec_ = 0.0, f_st_ = 0.0;
+    std::vector<SwitchPlace> switches_;
+    std::vector<Size> signals_, track_labels_, section_labels_, stretch_ends_;
+    std::vector<std::size_t> lenses_;
+    // The lines, by shelf one after another: lines_[first_line_[r]] .. lines_[first_line_[r + 1]].
+    bool lines_ready_ = false;
+    Shelves line_shelves_;
+    std::vector<std::uint32_t> first_line_;
+    std::vector<Line> lines_;
+    std::vector<std::vector<Box>> placed_; // the switches' numbers slid so far, by shelf
+    std::vector<Text> texts_;
+    std::vector<Box> lamps_, masts_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs_; // of texts_, in their order
+    std::vector<std::uint32_t> on_lamps_;
+    std::vector<std::uint32_t> by_height_;
+    Count count_;
+};
 
 // edits.cpp
 void read_edits(Work& w, std::span<const Edit> edits, Report& report);

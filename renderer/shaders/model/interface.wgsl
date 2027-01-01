@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Bindings and types shared by both shading paths.
 struct Frame {
     lights: array<Light, 1>, // the sun
@@ -454,11 +458,11 @@ override plain: bool = false;
 // Bit 1: the alpha test by noise left out for this pixel
 // (set_stochastic_alpha): an instance with flags bit 2 (a train's) when
 // frame.temporal.x is 2. Bit 2: the cab's (flags bit 4), its thin cuts kept
-// open (mip_alpha).
+// open (mip_alpha). Bit 4: a train's, whatever the frame (no puddles on it).
 fn instance_alpha_cut(flags: i32) -> u32 {
     // Bits 8-15 carried on: a script mod's colours (mod_tint, mod_emission).
     return select(0u, 1u, frame.temporal.x > 1.5 && (flags & 2) != 0) | select(0u, 2u, (flags & 4) != 0)
-           | (u32(flags) & 0xFF00u);
+           | select(0u, 4u, (flags & 2) != 0) | (u32(flags) & 0xFF00u);
 }
 
 // A script mod's tint of the drawn instance (1: none), from its alpha_cut.
@@ -676,6 +680,29 @@ struct Placement {
     normal_matrix: mat4x4<f32>,
 };
 
+// openRTS: a draw held by bones (docs/animation.md; layer_data.w bit 20).
+// Its vertices' colours are not colours: colour1 the four bones' numbers,
+// colour2 their shares (1 together). An instance's `locals` have a matrix a
+// bone from the draw's matrix_index on: `matrix` what the bone does to the
+// vertices now, `normal` what it did a frame ago (depth.wgsl's vs_motion).
+const posed_draw: u32 = 0x100000u;
+fn bones_matrix(first: u32, bones: vec4<f32>, shares: vec4<f32>) -> mat4x4<f32> {
+    let bone = vec4<u32>(bones * 255.0 + 0.5) + first;
+    return locals[bone.x].matrix * shares.x + locals[bone.y].matrix * shares.y + locals[bone.z].matrix * shares.z
+           + locals[bone.w].matrix * shares.w;
+}
+// The normal turns by the cofactors; its length stays as it was (the RTS
+// path lights by it as it comes).
+fn bones_normal(by_bones: mat4x4<f32>, normal: vec3<f32>) -> mat4x4<f32> {
+    let a = by_bones[0].xyz;
+    let b = by_bones[1].xyz;
+    let c = by_bones[2].xyz;
+    let turned = mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b));
+    let k = length(normal) / max(length(turned * normal), 1e-9);
+    return mat4x4<f32>(vec4<f32>(turned[0] * k, 0.0), vec4<f32>(turned[1] * k, 0.0), vec4<f32>(turned[2] * k, 0.0),
+                       vec4<f32>(0.0, 0.0, 0.0, 1.0));
+}
+
 // The matrix and the normal matrix of this primitive for one instance:
 // the instance's transform times the primitive's (possibly animated) local
 // matrix, its place taken from the eye (frame.eye) first: the vertices come
@@ -686,14 +713,24 @@ struct Placement {
 // 2ТЭ116's oil and water gauges' backlight torn); near the eye the
 // rounding is a hundredth of that, and the transform's own the whole
 // car's alike. depth.wgsl's vs_depth the same way, to the bit.
-fn placement(instance_index: u32) -> Placement {
+// A draw held by bones (posed_draw) has no local matrix of its own: each
+// vertex the sum of its bones' (bones_matrix). The instance's index comes
+// by itself: DX12 adds the first instance's to it only where the entry
+// point reads it, not inside the vertex handed on.
+fn placement(instance_index: u32, colour1: vec4<f32>, colour2: vec4<f32>, normal: vec3<f32>) -> Placement {
     let instance = instances[instance_ids[instance_index].x];
     var local = draw.local;
     var local_normal = draw.local_normal;
     if (instance.locals >= 0 && draw.matrix_index >= 0) {
-        let animated = locals[u32(instance.locals + draw.matrix_index)];
-        local = animated.matrix;
-        local_normal = animated.normal;
+        let first = u32(instance.locals + draw.matrix_index);
+        if ((draw.layer_data.w & posed_draw) != 0u) {
+            local = bones_matrix(first, colour1, colour2);
+            local_normal = bones_normal(local, normal);
+        } else {
+            let animated = locals[first];
+            local = animated.matrix;
+            local_normal = animated.normal;
+        }
     }
     var transform = instance.transform;
     transform[3] = vec4<f32>(transform[3].xyz - frame.eye.xyz, transform[3].w);

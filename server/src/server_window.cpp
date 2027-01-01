@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "server_window.hpp"
 
 #include <algorithm>
@@ -31,6 +35,7 @@
 #ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+#include <shellapi.h>
 #endif
 
 #include <imgui.h>
@@ -48,12 +53,16 @@
 #include <openrts/renderer/webgpu_context.hpp>
 #include <openrts/renderer/renderer_capabilities.hpp>
 #include <openrts/server/console.hpp>
+#include <openrts/server/exit_points.hpp>
 #include <openrts/server/packet_dump.hpp>
 #include <openrts/server/server_log.hpp>
 #include <openrts/server/signalling_route_host.hpp>
 #include <openrts/server/spawn_points.hpp>
+#include <openrts/signalling/explain.hpp>
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/track_traveller.hpp>
+#include <openrts/tape/files.hpp>
+#include <openrts/tape/report_view.hpp>
 #include <openrts/trackmap/track_map.hpp>
 #include <openrts/ui/cargo_text.hpp>
 #include <openrts/ui/fonts.hpp>
@@ -349,9 +358,11 @@ struct StartForm {
     bool release_delay = true;       // ServerOptions::release_delay (--no-release-delay: off)
     bool signalling_route = false;   // SessionSettings::signalling_route (experimental)
     bool signalling_compare = false; // SessionSettings::signalling_compare
+    bool signalling_lights = true;   // SessionSettings::signalling_lights
     bool udp_positions = false; // ServerOptions::udp_positions (experimental)
     bool voice = true; // ServerOptions::voice
     bool record_voice = false; // SessionSettings::record_voice
+    bool tapes = true;         // SessionSettings::tapes
     bool packet_dump = false;  // SessionSettings::packet_dump
     bool protocol2 = true;     // SessionSettings::protocol 2 (off: 1, RTS's)
     char mods[512]{};          // SessionSettings::mods: the script mods' ids, by spaces
@@ -410,9 +421,11 @@ struct StartForm {
                 else if (key == "release_delay") release_delay = value != "0";
                 else if (key == "signalling_route") signalling_route = value == "1";
                 else if (key == "signalling_compare") signalling_compare = value == "1";
+                else if (key == "signalling_lights") signalling_lights = value != "0";
                 else if (key == "udp_positions") udp_positions = value == "1";
                 else if (key == "voice") voice = value == "1";
                 else if (key == "record_voice") record_voice = value == "1";
+                else if (key == "tapes") tapes = value != "0";
                 else if (key == "packet_dump") packet_dump = value == "1";
                 else if (key == "protocol") protocol2 = value != "1";
                 else if (key == "mods") std::snprintf(mods, sizeof mods, "%s", value.c_str());
@@ -432,9 +445,9 @@ struct StartForm {
             << "\nold_versions=" << (old_versions ? 1 : 0)
             << "\ndispatcher_password=" << password << "\nplaces=" << places << "\ndiscord_join=" << (discord ? 1 : 0) << "\npublic_address=" << address
             << "\nweather_dynamic=" << (weather_dynamic ? 1 : 0) << "\nfast_positions=" << (fast_positions ? 1 : 0) 
-            << "\nphysical_air=" << (physical_air ? 1 : 0) << "\nderailment=" << (derailment ? 1 : 0) << "\nrelease_delay=" << (release_delay ? 1 : 0) << "\nsignalling_route=" << (signalling_route ? 1 : 0) << "\nsignalling_compare=" << (signalling_compare ? 1 : 0)
+            << "\nphysical_air=" << (physical_air ? 1 : 0) << "\nderailment=" << (derailment ? 1 : 0) << "\nrelease_delay=" << (release_delay ? 1 : 0) << "\nsignalling_route=" << (signalling_route ? 1 : 0) << "\nsignalling_compare=" << (signalling_compare ? 1 : 0) << "\nsignalling_lights=" << (signalling_lights ? 1 : 0)
             << "\nudp_positions=" << (udp_positions ? 1 : 0) << "\nvoice=" << (voice ? 1 : 0)
-            << "\nrecord_voice=" << (record_voice ? 1 : 0) << "\npacket_dump=" << (packet_dump ? 1 : 0) << "\nprotocol=" << (protocol2 ? 2 : 1)
+            << "\nrecord_voice=" << (record_voice ? 1 : 0) << "\ntapes=" << (tapes ? 1 : 0) << "\npacket_dump=" << (packet_dump ? 1 : 0) << "\nprotocol=" << (protocol2 ? 2 : 1)
             << "\nmods=" << mods << "\nmods_watch=" << (mods_watch ? 1 : 0) << "\nnative_modules=" << (native_modules ? 1 : 0)
             << "\nprecipitation=" << static_cast<int>(weather_effects.strength) << "\nprecipitation_amount=" << weather_effects.amount
             << "\nwind=" << static_cast<int>(weather_effects.wind) << "\nwind_speed=" << weather_effects.wind_speed << "\nwind_from=" << weather_effects.wind_from << '\n';
@@ -584,12 +597,17 @@ public:
         panel(tr("Signals"), "signals", [&] { signals_tab(); });
         panel(tr("Players"), "players", [&] { players_tab(); });
         panel(tr("Industry"), "industry", [&] { industry_tab(); });
-        // A layout kept from before this panel was: beside the industry's.
-        if (const auto* beside = ImGui::FindWindowByName(window_name("industry").c_str()); beside && beside->DockId != 0)
-            ImGui::SetNextWindowDockID(beside->DockId, ImGuiCond_FirstUseEver);
+        // A layout kept from before these panels were: beside the industry's.
+        const auto beside_industry = [] {
+            if (const auto* beside = ImGui::FindWindowByName(window_name("industry").c_str()); beside && beside->DockId != 0)
+                ImGui::SetNextWindowDockID(beside->DockId, ImGuiCond_FirstUseEver);
+        };
+        beside_industry();
         panel(tr("Train points"), "spawn", [&] { spawn_tab(); });
+        beside_industry();
+        panel(tr("Tapes"), "tapes", [&] { tapes_tab(); });
         panel(tr("Time and weather"), "clock", [&] { clock_tab(); });
-        // OPENRTS_SERVER_TAB=power|mods|clock|spawn|routes (automated captures): that panel
+        // OPENRTS_SERVER_TAB=power|mods|clock|spawn|tapes|industry|routes (automated captures): that panel
         // shown first (the line on the map; the mods' settings open; routes:<train's id>: it picked).
         static const std::string first_tab = [] {
             const char* tab = std::getenv("OPENRTS_SERVER_TAB");
@@ -597,6 +615,7 @@ public:
         }();
         if (frames_ == 0 && first_tab == "power") show_power_ = true;
         if (frames_ == 0 && first_tab == "mods") mods_panel_.open_all_settings = true;
+        if (frames_ == 1 && first_tab == "exits") show_tab("spawn");
         panel(tr("Power supply"), "power", [&] { power_tab(); });
         if (s_.route().network().retarders()) panel(tr("Track retarders"), "retarders", [&] { retarders_tab(); });
         panel(tr("Mods"), "mods", [&] { mods_tab(); });
@@ -617,7 +636,7 @@ public:
                 if (test->put) finish_placement();
             }
         }
-        if (frames_ == 1 && (first_tab == "power" || first_tab == "mods" || first_tab == "clock" || first_tab == "spawn")) show_tab(first_tab);
+        if (frames_ == 1 && (first_tab == "power" || first_tab == "mods" || first_tab == "clock" || first_tab == "spawn" || first_tab == "tapes" || first_tab == "industry")) show_tab(first_tab);
         if (first_tab.rfind("routes", 0) == 0) {
             if (frames_ == 1) show_tab("routes");
             if (selected_train_ == 0 && first_tab.size() > 7) selected_train_ = static_cast<std::uint32_t>(std::atoi(first_tab.c_str() + 7));
@@ -646,7 +665,7 @@ public:
         ImGuiID map = 0;
         ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.32f, &bottom, &map);
         for (const char* id : {"trains", "routes", "signals", "players"}) ImGui::DockBuilderDockWindow(window_name(id).c_str(), left);
-        for (const char* id : {"log", "clock", "industry", "spawn", "power", "retarders", "mods"}) ImGui::DockBuilderDockWindow(window_name(id).c_str(), bottom);
+        for (const char* id : {"log", "clock", "industry", "spawn", "tapes", "power", "retarders", "mods"}) ImGui::DockBuilderDockWindow(window_name(id).c_str(), bottom);
         ImGui::DockBuilderDockWindow(window_name("map").c_str(), map);
         if (auto* node = ImGui::DockBuilderGetNode(map))
             node->LocalFlags |= ImGuiDockNodeFlags_NoTabBar | ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoCloseButton;
@@ -662,6 +681,7 @@ public:
                             : id == "players"   ? tr("Players")
                             : id == "industry"  ? tr("Industry")
                             : id == "spawn"     ? tr("Train points")
+                            : id == "tapes"     ? tr("Tapes")
                             : id == "clock"     ? tr("Time and weather")
                             : id == "power"     ? tr("Power supply")
                             : id == "retarders" ? tr("Track retarders")
@@ -970,6 +990,7 @@ private:
         map_.overlay = [this](ImDrawList* draw) {
             draw_route_marks(draw);
             draw_spawn_points(draw);
+            draw_exits(draw);
             if (placing_.active) draw_placement(draw);
             if (routing_.active) draw_routing(draw);
         };
@@ -1014,16 +1035,40 @@ private:
         } else if (const auto point = frame.left_click ? spawn_point_at(frame.mouse) : 0u; point != 0) {
             selected_point_ = point;
             show_tab("spawn");
+        } else if (const auto exit = frame.left_click ? exit_at(frame.mouse) : 0u; exit != 0) {
+            selected_exit_ = exit;
+            show_tab("spawn");
         } else if (frame.left_click && frame.left_click->kind == trackmap::PickKind::train) {
             selected_train_ = static_cast<std::uint32_t>(frame.left_click->train);
         }
         if (frame.right_click) {
             menu_ = *frame.right_click;
             menu_point_ = routing_.active || placing_.active ? 0u : spawn_point_at(frame.mouse);
+            menu_exit_ = routing_.active || placing_.active || menu_point_ != 0 ? 0u : exit_at(frame.mouse);
             std::memset(menu_filter_, 0, sizeof menu_filter_);
             ImGui::OpenPopup("map_menu");
         }
+        shown_signal();
         map_menu();
+    }
+
+    // OPENRTS_SERVER_SIGNAL=<item of the track database> (automated captures): that signal's menu open on the map,
+    // its "Why so?" unfolded.
+    void shown_signal() {
+        static const char* const given = std::getenv("OPENRTS_SERVER_SIGNAL");
+        const auto* signals = given ? s_.route().signals() : nullptr;
+        if (!signals || frames_ < 3) return;
+        const auto item = static_cast<std::uint32_t>(std::strtoul(given, nullptr, 10));
+        const auto head = std::find_if(signals->heads().begin(), signals->heads().end(), [&](const auto& h) { return h.track_item == item && h.placed; });
+        if (head == signals->heads().end()) return;
+        if (!ImGui::IsPopupOpen("map_menu")) {
+            if (const auto at = s_.route().network().point(head->node, head->offset)) map_.centre_on(*at, 1.0);
+            menu_ = {.kind = trackmap::PickKind::signal, .signal = head->object};
+            menu_point_ = menu_exit_ = 0;
+            ImGui::OpenPopup("map_menu");
+        }
+        why_shown_ = true;
+        ImGui::SetNextWindowPos({ImGui::GetIO().DisplaySize.x * 0.3f, ImGui::GetIO().DisplaySize.y * 0.25f});
     }
 
     // ---- placing a consist: seen on the map first, put when confirmed ----
@@ -1312,6 +1357,39 @@ private:
         if (std::hypot(front.x - rear.x, front.y - rear.y) < 3.0f) rear = map_.screen(placing_.cars.back().second);
         trackmap::draw_direction_arrow(draw, front, rear, IM_COL32(255, 120, 0, 255), outline, std::clamp(width * 2.2f, 18.0f, 30.0f));
         draw->AddText(ImVec2(front.x + 10.0f, front.y + 8.0f), trouble ? IM_COL32(200, 0, 0, 255) : IM_COL32(0, 0, 0, 255), placing_.consist.c_str());
+    }
+
+    // Why a signal shows that, in its menu (signalling/explain.hpp): the interlocking's conditions where one runs on
+    // the route, and what is known of what the route's own script went by.
+    void why_menu(const std::uint32_t item) {
+        auto* signals = s_.route().signals();
+        const auto script = signals ? server::script_why(*signals, item) : std::nullopt;
+        auto* host = s_.signalling_route();
+        const auto native = host ? host->map_why(item) : std::nullopt;
+        if (why_shown_) ImGui::OpenPopup(tr("Why so?"));
+        if (!ImGui::BeginMenu(tr("Why so?"), script || native)) return;
+        const auto show = [](const std::string& summary, const std::vector<signalling::WhyLine>& lines) {
+            using signalling::Verdict;
+            const float width = 34.0f * ImGui::GetFontSize();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+            ImGui::TextUnformatted(summary.c_str());
+            for (const auto& l : lines) {
+                const float from = ImGui::GetCursorPosX();
+                const auto colour = l.verdict == Verdict::met ? ImVec4(0.32f, 0.79f, 0.46f, 1.0f) : l.verdict == Verdict::unmet ? ImVec4(0.94f, 0.36f, 0.32f, 1.0f) : ImVec4(0.92f, 0.73f, 0.30f, 1.0f);
+                if (l.verdict != Verdict::note) ImGui::TextColored(colour, "%s", l.verdict == Verdict::met ? "+" : l.verdict == Verdict::unmet ? "−" : "?");
+                else ImGui::TextUnformatted(" ");
+                ImGui::SameLine(from + 1.2f * ImGui::GetFontSize());
+                ImGui::TextUnformatted((std::string(signalling::part_text(l.part)) + ": " + l.text).c_str());
+            }
+            ImGui::PopTextWrapPos();
+        };
+        if (native) {
+            ImGui::TextDisabled("%s", tr("Interlocking"));
+            show(native->summary, native->lines);
+        }
+        if (native && script) ImGui::Separator();
+        if (script) show(script->summary, script->lines);
+        ImGui::EndMenu();
     }
 
     // The consists to put at a place, in the map's menu: the one picked in
@@ -1761,7 +1839,7 @@ private:
     // Where the train's cars go to be loaded and unloaded, another place for
     // them by hand (the console's "destination"; docs/cargo.md).
     void destination_controls(GameServer& game, const std::uint32_t id) {
-        if (!game.has_industries()) return;
+        if (!game.has_destinations()) return;
         ImGui::TextUnformatted(tr("Where its cars go"));
         const auto going = game.cars_going(id);
         for (const auto& g : going)
@@ -1800,6 +1878,11 @@ private:
         }
         if (menu_point_ != 0) {
             spawn_point_menu();
+            ImGui::EndPopup();
+            return;
+        }
+        if (menu_exit_ != 0) {
+            exit_menu();
             ImGui::EndPopup();
             return;
         }
@@ -2010,7 +2093,9 @@ private:
             if (!item) break;
             const auto name = map_.signal_name(menu_.signal);
             const auto heading = (name.empty() ? std::string() : name + ": ") + game.signal_report(*item);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 34.0f * ImGui::GetFontSize());
             ImGui::TextDisabled("%s", heading.c_str());
+            ImGui::PopTextWrapPos();
             // The interlocking on the route (--signalling-route): its routes from this signal, the commands
             // the dispatchers' consoles give.
             if (auto* host = s_.signalling_route())
@@ -2027,6 +2112,7 @@ private:
                     if (ImGui::MenuItem(tr("Interlocking: cancel the route"), nullptr, false, !sig->set.empty())) report(true, host->map_cancel(*item), {});
                     ImGui::Separator();
                 }
+            why_menu(*item);
             if (ImGui::BeginMenu(tr("Set the aspect"))) {
                 for (int a = 0; a <= 7; ++a) {
                     const auto aspect = static_cast<formats::SignalAspect>(a);
@@ -2079,6 +2165,14 @@ private:
                 moved.node = location.node;
                 moved.offset = location.offset;
                 change_spawn_point(moved);
+            }
+            if (ImGui::MenuItem(tr("Point where trains leave"))) add_exit(location);
+            if (const auto chosen = exit_row(selected_exit_); chosen && chosen->point.label.empty() && ImGui::MenuItem(trf("Move \"%s\" here", chosen->title.c_str()).c_str())) {
+                auto moved = chosen->point;
+                moved.node = location.node;
+                moved.offset = location.offset;
+                moved.forward = way_out(s_.route().network(), moved.node, moved.offset).value_or(moved.forward);
+                change_exit(moved);
             }
             // A route without a train over this track: who took it, cancel.
             for (const auto& f : game.free_routes()) {
@@ -3027,6 +3121,275 @@ private:
         ImGui::TextWrapped("%s", trf("Saved into %s (the installation is not touched).", utf8_path(s_.route().saved_database_path()).c_str()).c_str());
     }
 
+    // The works (docs/cargo.md, "Works"): what each makes of what, what it
+    // has (typed anew: so much from now on), and the host's own: added,
+    // changed, removed.
+    void works_part(const ImGuiTableFlags flags) {
+        auto& game = s_.game();
+        if (!game.has_industries()) return;
+        ImGui::SeparatorText(tr("Works"));
+        const auto& all = game.works().works();
+        const auto& plan = s_.route().works_plan().works;
+        // OPENRTS_SERVER_WORKS=<n> (automated captures): the n-th's form open, 0 a new one's.
+        static bool first = true;
+        if (const char* form = std::getenv("OPENRTS_SERVER_WORKS"); form && std::exchange(first, false)) {
+            const auto n = static_cast<std::size_t>(std::strtoul(form, nullptr, 10));
+            if (n >= 1 && n <= plan.size()) works_form_ = WorksForm{.place = n - 1, .works = plan[n - 1]};
+            else works_form_ = WorksForm{.works = {.recipes = {{}}}};
+        }
+        if (works_told_ != &s_.route()) {
+            works_told_ = &s_.route();
+            works_left_out_.clear();
+            (void)s_.route().works(&works_left_out_);
+        }
+        for (std::size_t n = 0; n < plan.size(); ++n) {
+            if (works_form_ && works_form_->place == n) {
+                works_form();
+                continue;
+            }
+            const auto found = std::find_if(all.begin(), all.end(), [&](const auto& one) { return one.name == plan[n].name; });
+            const bool stands = found != all.end();
+            const industry::Works none{.name = plan[n].name};
+            const auto& works = stands ? *found : none;
+            const auto w = static_cast<std::size_t>(found - all.begin());
+            ImGui::PushID(static_cast<int>(n));
+            ImGui::TextUnformatted(works.name.c_str());
+            for (const auto& why : works_left_out_)
+                if (!stands && why.starts_with(works.name + ": ")) ImGui::TextWrapped("%s", trf("left out: %s", why.substr(works.name.size() + 2).c_str()).c_str());
+            for (const auto& recipe : works.recipes) {
+                std::string missing;
+                for (const auto& part : recipe.takes)
+                    if (works.cargoes[part.cargo].mass <= 0.0) missing += (missing.empty() ? "" : ", ") + works_cargo_text(game, works.cargoes[part.cargo]);
+                ImGui::TextWrapped("%s \xE2\x80\x94 %s", recipe_text(game, works, recipe).c_str(),
+                                  missing.empty() ? tr("working") : trf("waits for %s", missing.c_str()).c_str());
+            }
+            if (stands && ImGui::BeginTable("stock", 2, (flags & ~ImGuiTableFlags_ScrollX) | ImGuiTableFlags_NoHostExtendX)) {
+                ImGui::TableSetupColumn(tr("cargo"));
+                ImGui::TableSetupColumn(tr("in stock, t"));
+                ImGui::TableHeadersRow();
+                for (std::size_t c = 0; c < works.cargoes.size(); ++c) {
+                    ImGui::PushID(static_cast<int>(c));
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(works_cargo_text(game, works.cargoes[c]).c_str());
+                    ImGui::TableNextColumn();
+                    double tonnes = works.cargoes[c].mass / 1000.0;
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
+                    if (ImGui::InputDouble("##t", &tonnes, 0.0, 0.0, "%.1f", ImGuiInputTextFlags_EnterReturnsTrue)) game.set_works_stock(w, c, tonnes * 1000.0);
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            if (ImGui::Button(tr("Change it"))) works_form_ = WorksForm{.place = n, .works = plan[n]};
+            ui::same_line_for(tr("Remove"));
+            const bool remove = ImGui::Button(tr("Remove"));
+            ImGui::PopID();
+            if (remove) {
+                auto rest = plan;
+                rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(n));
+                works_form_.reset();
+                change_works(std::move(rest));
+                return; // the works are others now
+            }
+            ImGui::Spacing();
+        }
+        if (works_form_) {
+            if (!works_form_->place) works_form();
+            return;
+        }
+        if (ImGui::Button(tr("Add a works"))) works_form_ = WorksForm{.works = {.recipes = {{}}}};
+        if (s_.route().works_by_host()) {
+            ui::same_line_for(tr("As the route has them"));
+            if (ImGui::Button(tr("As the route has them"))) change_works(std::nullopt);
+        }
+    }
+
+    // The works set anew: written, set up, told to the players.
+    void change_works(std::optional<std::vector<industry::WorksPlan::Works>> works) {
+        auto problem = s_.route().set_works(std::move(works));
+        works_left_out_.clear();
+        s_.game().set_works(s_.route().works(&works_left_out_));
+        for (const auto& one : works_left_out_) problem += (problem.empty() ? "" : "; ") + trf("works: left out: %s", one.c_str());
+        report(problem.empty(), tr("the works are changed"), problem);
+    }
+
+    // A cargo to choose: the groups, the poured kinds, RTSObjects.dat's.
+    [[nodiscard]] std::string works_cargo_name(const std::string& id) const {
+        const auto same = [&](const auto& one) { return core::fold_case(one.id) == core::fold_case(id); };
+        const auto& groups = s_.route().works_plan().groups;
+        if (const auto g = std::find_if(groups.begin(), groups.end(), same); g != groups.end()) return g->name.empty() ? g->id : g->name;
+        const auto& objects = s_.route().industries()->objects;
+        if (s_.route().industries()->kinds.find(std::string_view(id))) return s_.game().cargo_name(id);
+        if (const auto o = std::find_if(objects.begin(), objects.end(), same); o != objects.end()) return o->name;
+        return id;
+    }
+    void works_cargo_combo(std::string& id) {
+        ImGui::SetNextItemWidth((std::min)(ImGui::GetFontSize() * 18.0f, ImGui::GetContentRegionAvail().x * 0.5f));
+        if (!ImGui::BeginCombo("##cargo", id.empty() ? tr("cargo") : works_cargo_name(id).c_str())) return;
+        if (ImGui::IsWindowAppearing()) {
+            works_filter_[0] = 0;
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##filter", tr("search"), works_filter_, sizeof works_filter_);
+        const auto wanted = core::fold_case(works_filter_);
+        const auto offer = [&](const std::string& one) {
+            const auto name = works_cargo_name(one);
+            if (!wanted.empty() && core::fold_case(name).find(wanted) == std::string::npos && core::fold_case(one).find(wanted) == std::string::npos) return;
+            if (ImGui::Selectable((name + "##" + one).c_str(), core::fold_case(one) == core::fold_case(id))) id = one;
+        };
+        for (const auto& group : s_.route().works_plan().groups) offer(group.id);
+        for (const auto& kind : s_.route().industries()->kinds.all()) offer(kind.id);
+        for (const auto& object : s_.route().industries()->objects) offer(object.id);
+        ImGui::EndCombo();
+    }
+
+    void works_form() {
+        auto& form = *works_form_;
+        auto& works = form.works;
+        ImGui::PushID("works_form");
+        ImGui::SeparatorText(form.place ? tr("Change the works") : tr("A new works"));
+        if (!form.typed) {
+            std::snprintf(form.name, sizeof form.name, "%s", works.name.c_str());
+            form.typed = true;
+        }
+        ImGui::SetNextItemWidth((std::min)(ImGui::GetFontSize() * 22.0f, ImGui::GetContentRegionAvail().x * 0.7f));
+        ImGui::InputText(tr("name"), form.name, sizeof form.name);
+        const auto place_name = [](const RoutePlace& p) { return ui::work_place_text(p.name, p.tracks) + (p.purpose.empty() ? "" : " (" + p.purpose + ")"); };
+        const auto places = s_.game().work_places();
+        ImGui::TextUnformatted(tr("Its places:"));
+        for (std::size_t i = 0; i < works.places.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            const auto known = std::find_if(places.begin(), places.end(), [&](const auto& p) {
+                return core::fold_case(p.key) == core::fold_case(works.places[i]) || core::fold_case(place_name(p)) == core::fold_case(works.places[i]);
+            });
+            if (ImGui::SmallButton("X")) {
+                works.places.erase(works.places.begin() + static_cast<std::ptrdiff_t>(i));
+                ImGui::PopID();
+                break;
+            }
+            ImGui::SameLine();
+            ImGui::TextUnformatted(known == places.end() ? works.places[i].c_str() : place_name(*known).c_str());
+            ImGui::PopID();
+        }
+        ImGui::SetNextItemWidth((std::min)(ImGui::GetFontSize() * 22.0f, ImGui::GetContentRegionAvail().x * 0.7f));
+        if (ImGui::BeginCombo("##place", tr("add a place"))) {
+            for (const auto& p : places) {
+                if (std::find(works.places.begin(), works.places.end(), p.key) != works.places.end()) continue;
+                ImGui::PushID(static_cast<int>(p.number));
+                if (ImGui::Selectable(place_name(p).c_str())) works.places.push_back(p.key);
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        const auto parts = [&](std::vector<industry::WorksPlan::Part>& list, const char* title, const char* add) {
+            ImGui::PushID(title);
+            ImGui::TextUnformatted(title);
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::SmallButton("X")) {
+                    list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+                    ImGui::PopID();
+                    break;
+                }
+                ImGui::SameLine();
+                works_cargo_combo(list[i].cargo);
+                ImGui::SameLine();
+                double tonnes = list[i].mass / 1000.0;
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+                if (ImGui::InputDouble(tr("t"), &tonnes, 0.0, 0.0, "%.1f")) list[i].mass = std::clamp(tonnes, 0.0, 1.0e6) * 1000.0;
+                ImGui::PopID();
+            }
+            if (ImGui::SmallButton(add)) list.push_back({.mass = 60000.0});
+            ImGui::PopID();
+        };
+        for (std::size_t r = 0; r < works.recipes.size(); ++r) {
+            auto& recipe = works.recipes[r];
+            ImGui::PushID(static_cast<int>(r));
+            ImGui::Separator();
+            parts(recipe.takes, tr("Raw material:"), tr("Add what it takes"));
+            parts(recipe.gives, tr("Products:"), tr("Add what it makes"));
+            // Not typed: a car of 60 t in a quarter of an hour.
+            double minutes = (recipe.seconds > 0.0 ? recipe.seconds : industry::usual_seconds(recipe)) / 60.0;
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+            if (ImGui::InputDouble(tr("minutes for all of it"), &minutes, 0.0, 0.0, "%.1f")) recipe.seconds = std::clamp(minutes, 0.1, 1.0e5) * 60.0;
+            if (works.recipes.size() > 1 && ImGui::SmallButton(tr("Remove the recipe"))) {
+                works.recipes.erase(works.recipes.begin() + static_cast<std::ptrdiff_t>(r));
+                ImGui::PopID();
+                break;
+            }
+            ImGui::PopID();
+        }
+        ImGui::Separator();
+        if (ImGui::SmallButton(tr("One more recipe"))) works.recipes.push_back({});
+        ImGui::Separator();
+        parts(works.stock, tr("In stock at first:"), tr("Add to the stock"));
+        works.name = form.name;
+        if (ImGui::Button(tr("Save"))) save_works_form();
+        ui::same_line_for(tr("Cancel"));
+        if (ImGui::Button(tr("Cancel"))) works_form_.reset();
+        ImGui::PopID();
+    }
+
+    void save_works_form() {
+        auto works = works_form_->works;
+        for (auto& recipe : works.recipes) {
+            for (auto* list : {&recipe.takes, &recipe.gives}) std::erase_if(*list, [](const auto& p) { return p.cargo.empty() || p.mass < 1.0; });
+            if (!(recipe.seconds > 0.0)) recipe.seconds = industry::usual_seconds(recipe);
+        }
+        std::erase_if(works.recipes, [](const auto& r) { return r.takes.empty() && r.gives.empty(); });
+        std::erase_if(works.stock, [](const auto& p) { return p.cargo.empty() || p.mass < 1.0; });
+        auto all = s_.route().works_plan().works;
+        const auto same = std::find_if(all.begin(), all.end(), [&](const auto& w) { return core::fold_case(w.name) == core::fold_case(works.name); });
+        const bool taken = same != all.end() && (!works_form_->place || static_cast<std::size_t>(same - all.begin()) != *works_form_->place);
+        const char* wrong = works.name.empty()      ? tr("the works needs a name")
+                            : taken                 ? tr("there is another works of that name")
+                            : works.places.empty()  ? tr("the works needs a place")
+                            : works.recipes.empty() ? tr("the works needs a cargo with its tonnes")
+                                                    : nullptr;
+        if (wrong) {
+            report(false, wrong, wrong);
+            return;
+        }
+        if (works_form_->place && *works_form_->place < all.size()) all[*works_form_->place] = std::move(works);
+        else all.push_back(std::move(works));
+        works_form_.reset();
+        change_works(std::move(all));
+    }
+
+    // The open stores (docs/cargo.md): how full each is, set by the slider;
+    // a works' own is as full as that has in stock.
+    void stores_table(const ImGuiTableFlags flags) {
+        auto& game = s_.game();
+        const auto& stocks = game.stores();
+        if (stocks.empty()) return;
+        ImGui::SeparatorText(tr("Open stores"));
+        const auto rows = (std::min)(stocks.stores().size(), std::size_t{8}) + 1;
+        if (ImGui::BeginTable("open_stores", 3, flags | ImGuiTableFlags_ScrollY,
+                              ImVec2(0.0f, static_cast<float>(rows + 1) * ImGui::GetFrameHeightWithSpacing()))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn(tr("cargo"));
+            ImGui::TableSetupColumn(tr("filled"));
+            ImGui::TableSetupColumn(tr("there, t"));
+            ImGui::TableHeadersRow();
+            for (std::size_t i = 0; i < stocks.stores().size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(store_text(game, s_.route(), i).c_str());
+                ImGui::TableNextColumn();
+                float percent = static_cast<float>(stocks.share(i) * 100.0);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+                if (game.store_of_works(i)) ImGui::Text("%.0f %%", percent);
+                else if (ImGui::SliderFloat("##share", &percent, 0.0f, 100.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp)) game.set_store(i, percent / 100.0);
+                ImGui::TableNextColumn();
+                if (const double capacity = stocks.stores()[i].capacity; capacity > 0.0) ImGui::Text("%.0f", stocks.share(i) * capacity / 1000.0);
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+
     // The industry's statistics (docs/server.md, "Industry statistics"):
     // each player's work at the pickups and the loaded cars his trains ran,
     // the total by cargo, where the files are, counting anew.
@@ -3062,6 +3425,8 @@ private:
             ImGui::Text("%.1f", r.tonne_km);
         };
         const auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit;
+        works_part(flags);
+        stores_table(flags);
         if (stats.players().empty()) {
             ImGui::TextWrapped("%s", tr("Nothing loaded, unloaded or run yet."));
         } else if (ImGui::BeginTable("industry", 5, flags | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 300.0f))) {
@@ -3291,7 +3656,159 @@ private:
         }
         if (ImGui::MenuItem(tr("Remove the point"))) remove_spawn_point(point.id);
     }
+    // ---- the points where they leave the map (exit_points.hpp) ----
+    [[nodiscard]] std::optional<ExitPoints::Row> exit_row(const std::uint32_t id) const {
+        for (auto& row : s_.exit_points().rows())
+            if (row.point.id == id) return std::move(row);
+        return std::nullopt;
+    }
+    void change_exit(const ExitPoint& point) {
+        std::string error;
+        if (!s_.exit_points().change(point, error)) report(false, {}, error);
+    }
+    void add_exit(const simulation::TrackLocation& at) {
+        std::string error;
+        const bool forward = way_out(s_.route().network(), at.node, at.offset).value_or(at.forward);
+        const auto id = s_.exit_points().add({.node = at.node, .offset = at.offset, .forward = forward}, error);
+        report(id.has_value(), id ? trf("exit %u is put", static_cast<unsigned>(*id)) : std::string(), error);
+        if (!id) return;
+        selected_exit_ = *id;
+        show_tab("spawn");
+    }
+    void remove_exit(const std::uint32_t id) {
+        std::string error;
+        const bool done = s_.exit_points().remove(id, error);
+        report(done, trf("exit %u is removed", static_cast<unsigned>(id)), error);
+        if (done && selected_exit_ == id) selected_exit_ = 0;
+    }
+    [[nodiscard]] std::uint32_t exit_at(const ImVec2 mouse) const {
+        std::uint32_t found = 0;
+        float nearest = 14.0f;
+        for (const auto& row : s_.exit_points().rows()) {
+            const auto at = s_.route().network().point(row.point.node, row.point.offset);
+            if (!at) continue;
+            const auto p = map_.screen(*at);
+            const float d = std::hypot(p.x - mouse.x, p.y - mouse.y);
+            if (d > nearest) continue;
+            nearest = d;
+            found = row.point.id;
+        }
+        return found;
+    }
+    // Each: a square with an arrow the way out, its name.
+    void draw_exits(ImDrawList* draw) const {
+        for (const auto& row : s_.exit_points().rows()) {
+            const auto pose = s_.route().network().point(row.point.node, row.point.offset);
+            if (!pose) continue;
+            const auto p = map_.screen(*pose);
+            const float heading = pose->heading + (row.point.forward ? 0.0f : 3.14159265f);
+            const ImVec2 along(std::sin(heading), -std::cos(heading));
+            const ImU32 colour = row.point.on ? IM_COL32(150, 60, 170, 255) : IM_COL32(120, 120, 120, 255);
+            const ImU32 rim = row.point.id == selected_exit_ ? IM_COL32(255, 200, 0, 255) : IM_COL32(255, 255, 255, 255);
+            draw->AddRectFilled(ImVec2(p.x - 7.0f, p.y - 7.0f), ImVec2(p.x + 7.0f, p.y + 7.0f), colour, 2.0f);
+            draw->AddRect(ImVec2(p.x - 7.0f, p.y - 7.0f), ImVec2(p.x + 7.0f, p.y + 7.0f), rim, 2.0f, 0, 2.5f);
+            trackmap::draw_direction_arrow(draw, ImVec2(p.x + along.x * 9.0f, p.y + along.y * 9.0f), p, colour, rim, 18.0f);
+            const auto size = ImGui::CalcTextSize(row.title.c_str());
+            const ImVec2 at(p.x - 18.0f - size.x, p.y - size.y * 0.5f);
+            draw->AddRectFilled(ImVec2(at.x - 4.0f, at.y - 2.0f), ImVec2(at.x + size.x + 4.0f, at.y + size.y + 2.0f), IM_COL32(255, 255, 255, 215), 3.0f);
+            draw->AddText(at, colour, row.title.c_str());
+        }
+    }
+    [[nodiscard]] static std::string exit_state(const ExitPoints::Row& row) {
+        return trf("gone: trains %u, cars %u; cars going: %u", static_cast<unsigned>(row.trains), static_cast<unsigned>(row.cars), static_cast<unsigned>(row.going));
+    }
+    void exit_menu() {
+        const auto row = exit_row(menu_exit_);
+        if (!row) {
+            ImGui::TextDisabled("%s", tr("nothing here"));
+            return;
+        }
+        ImGui::TextDisabled("%s", row->title.c_str());
+        ImGui::TextDisabled("%s", exit_state(*row).c_str());
+        auto point = row->point;
+        if (ImGui::MenuItem(tr("Trains leave here"), nullptr, point.on)) {
+            point.on = !point.on;
+            change_exit(point);
+        }
+        if (ImGui::MenuItem(tr("Turn round"))) {
+            point.forward = !point.forward;
+            change_exit(point);
+        }
+        if (ImGui::MenuItem(tr("Settings"))) {
+            selected_exit_ = point.id;
+            show_tab("spawn");
+        }
+        if (point.label.empty() && ImGui::MenuItem(tr("Remove the point"))) remove_exit(point.id);
+    }
+    void exits_part() {
+        auto& exits = s_.exit_points();
+        ImGui::SeparatorText(tr("Where trains leave the map"));
+        // OPENRTS_SERVER_TAB=exits (automated captures): scrolled to, the first one picked and shown on the map.
+        static bool first = [] {
+            const char* tab = std::getenv("OPENRTS_SERVER_TAB");
+            return tab && std::string(tab) == "exits";
+        }();
+        if (first) {
+            ImGui::SetScrollHereY(0.0f);
+            if (const auto all = exits.rows(); frames_ > 3 && !all.empty()) {
+                first = false;
+                selected_exit_ = all.front().point.id;
+                if (const auto at = s_.route().network().point(all.front().point.node, all.front().point.offset)) map_.centre_on(*at, 1.0);
+                seen_train_ = true;
+            }
+        }
+        bool random = exits.random();
+        if (ImGui::Checkbox(tr("Cars' destinations at random"), &random)) exits.set_random(random);
+        const auto rows = exits.rows();
+        if (rows.empty()) ImGui::TextWrapped("%s", tr("No points. Right-click a track on the map: \"Point where trains leave\"."));
+        for (const auto& row : rows) {
+            ImGui::PushID(static_cast<int>(row.point.id));
+            if (ImGui::Selectable(row.title.c_str(), row.point.id == selected_exit_)) selected_exit_ = row.point.id;
+            ImGui::TextWrapped("%s", (row.point.on ? exit_state(row) : std::string(tr("off (an exit)")) + "; " + exit_state(row)).c_str());
+            if (row.point.id == selected_exit_) {
+                ImGui::Indent();
+                exit_settings(row);
+                ImGui::Unindent();
+            }
+            ImGui::PopID();
+        }
+    }
+    void exit_settings(const ExitPoints::Row& row) {
+        auto point = row.point;
+        if (ImGui::Checkbox(tr("Trains leave here"), &point.on)) change_exit(point);
+        if (point.label.empty()) {
+            if (exit_named_ != point.id || !exit_typing_) {
+                exit_named_ = point.id;
+                std::snprintf(exit_name_, sizeof exit_name_, "%s", point.name.c_str());
+            }
+            ImGui::SetNextItemWidth((std::min)(260.0f, ImGui::GetContentRegionAvail().x * 0.5f));
+            ImGui::InputTextWithHint(tr("name"), row.title.c_str(), exit_name_, sizeof exit_name_);
+            exit_typing_ = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                point.name = exit_name_;
+                change_exit(point);
+            }
+        } else {
+            ImGui::TextWrapped("%s", trf("the route's own: %s", point.label.c_str()).c_str());
+        }
+        if (ImGui::Button(tr("Show on the map"))) {
+            if (const auto at = s_.route().network().point(point.node, point.offset)) map_.centre_on(*at, 1.0);
+            seen_train_ = true; // the map stays there
+        }
+        ui::same_line_for(tr("Turn round"));
+        if (ImGui::Button(tr("Turn round"))) {
+            point.forward = !point.forward;
+            change_exit(point);
+        }
+        if (!point.label.empty()) return;
+        ui::same_line_for(tr("Remove the point"));
+        if (ImGui::Button(tr("Remove the point"))) remove_exit(point.id);
+    }
     void spawn_tab() {
+        spawn_part();
+        exits_part();
+    }
+    void spawn_part() {
         auto& points = s_.spawn_points();
         const auto rows = points.rows();
         if (rows.empty()) {
@@ -3425,6 +3942,66 @@ private:
             }
             ImGui::PopID();
         }
+    }
+
+    // The speed recorder tapes the drivers handed in (tape_desk.hpp).
+    // openrts-tape.exe: beside the server (a release) or in the build's tools; empty: neither.
+    static const std::filesystem::path& tape_program() {
+        static const std::filesystem::path program = [] {
+            std::filesystem::path found;
+#ifdef _WIN32
+            const auto here = core::program_directory();
+            for (const auto& candidate : {here / "tools" / "openrts-tape.exe",
+                                          here.parent_path().parent_path() / "tools" / "tape-view" / here.filename() / "openrts-tape.exe"}) {
+                std::error_code error;
+                if (found.empty() && std::filesystem::is_regular_file(candidate, error)) found = candidate;
+            }
+#endif
+            return found;
+        }();
+        return program;
+    }
+
+    // One handed in on its paper, by the rules it was decoded by here.
+    static void show_tape(const TapeDesk& desk, const TapeDesk::Entry& tape) {
+#ifdef _WIN32
+        std::error_code error;
+        const auto file = std::filesystem::absolute(desk.folder() / tape::from_utf8(tape.file), error);
+        const auto rules = std::filesystem::absolute(desk.rules_file(), error);
+        const auto arguments = L"\"" + file.wstring() + L"\" --rules \"" + rules.wstring() + L"\"";
+        ShellExecuteW(nullptr, L"open", tape_program().c_str(), arguments.c_str(), nullptr, SW_SHOWNORMAL);
+#else
+        (void)desk, (void)tape;
+#endif
+    }
+
+    void tapes_tab() {
+        auto& desk = s_.tapes();
+        bool taking = desk.taking();
+        if (ui::wrapped_checkbox(tr("Take the drivers' tapes for decoding"), &taking)) desk.take(taking);
+        if (!desk.entries().empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Open the folder"))) {
+#ifdef _WIN32
+                ShellExecuteW(nullptr, L"open", desk.folder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+            }
+        }
+        const auto chosen = std::find_if(desk.entries().begin(), desk.entries().end(), [&](const TapeDesk::Entry& e) { return e.id == tape_; });
+        if (chosen != desk.entries().end() && !tape_program().empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Show the tape"))) show_tape(desk, *chosen);
+        }
+        if (const auto waiting = desk.waiting(); waiting > 0) ImGui::TextUnformatted(trf("being decoded: %zu", waiting).c_str());
+        if (desk.entries().empty()) {
+            ImGui::TextUnformatted(tr("No tapes yet."));
+            return;
+        }
+        std::vector<tape::HandedTape> rows;
+        for (auto e = desk.entries().rbegin(); e != desk.entries().rend(); ++e)
+            rows.push_back({.id = e->id, .driver = e->driver, .when = tape::received_text(e->received), .train_number = e->train_number, .report = &e->report});
+        if (tape_ == 0 && std::getenv("OPENRTS_SERVER_TAB")) tape_ = rows.front().id;
+        tape::draw_handed_tapes(rows, tape_, tape_facts_);
     }
 
     void power_tab() {
@@ -3709,11 +4286,26 @@ private:
     // The points where trains appear: the one chosen, the map menu's, the
     // settings as they are typed.
     std::uint32_t selected_point_ = 0, menu_point_ = 0;
+    std::uint32_t selected_exit_ = 0, menu_exit_ = 0, exit_named_ = 0;
+    bool exit_typing_ = false;
+    char exit_name_[128]{};
     SpawnPoint spawn_form_;
+    // A works being made or changed (works_form).
+    struct WorksForm {
+        std::optional<std::size_t> place; // in the plan; none: a new one
+        industry::WorksPlan::Works works;
+        bool typed = false; // `name` is filled
+        char name[96]{};
+    };
+    std::optional<WorksForm> works_form_;
+    std::vector<std::string> works_left_out_; // "<name>: <why>"
+    const void* works_told_ = nullptr;        // the route they are of
+    char works_filter_[64]{};
     bool spawn_typing_ = false;
     char spawn_name_[96]{};
     char spawn_consists_[128]{};
     trackmap::Pick menu_;
+    bool why_shown_ = false; // shown_signal
     // The map's "Задать маршрут" mode: the train, what is asked so far, the
     // way it would take (renewed when asked or every second).
     struct RouteEdit {
@@ -3795,6 +4387,8 @@ private:
     int type_ = -1;
     char message_[256]{};
     std::string player_;
+    std::uint32_t tape_ = 0;   // the tape chosen in the tapes' panel
+    bool tape_facts_ = false; // its facts shown too
     bool quit_ = false;
     bool seen_train_ = false;
     // The consist being placed (seen on the map, put when confirmed).
@@ -3887,7 +4481,7 @@ bool draw_form(StartForm& form) {
     ImGui::EndDisabled();
     ImGui::TextDisabled("%s", tr("The fast positions by UDP on the same port number where it gets through (open the UDP port too), else by TCP."));
     ImGui::Checkbox(tr("Voice between players and dispatchers"), &form.voice);
-    ImGui::TextDisabled("%s", form.voice ? tr("Players hear each other within 10 km, quieter farther off; the dispatcher everywhere.")
+    ImGui::TextDisabled("%s", form.voice ? tr("Players hear each other within 10 km (on the station channel, 4 km), quieter farther off; the dispatcher everywhere.")
                                          : tr("No voice: the text chat alone."));
     ImGui::BeginDisabled(!form.voice);
     ImGui::Checkbox(tr("Record the voice"), &form.record_voice);
@@ -3895,6 +4489,7 @@ bool draw_form(StartForm& form) {
     ImGui::TextWrapped("%s", form.voice && form.record_voice
                                  ? tr("Each talk an .opus file in voice_records in the server's folder, with a table of the talks' times (talks.csv); the players are told it is recorded.")
                                  : tr("The talks are not kept."));
+    ui::wrapped_checkbox(tr("Take the drivers' tapes for decoding"), &form.tapes);
     ImGui::Checkbox(tr("Packet dump from the start"), &form.packet_dump);
     ImGui::TextWrapped("%s", form.packet_dump
                                  ? tr("Every package in and out into packet_dumps in the server's folder, for taking a game apart (tools/mp-capture/mp_dump.py reads it); no passwords, voice or chat text.")
@@ -3929,6 +4524,15 @@ bool draw_form(StartForm& form) {
     // As --signalling-compare: it only looks at both, whichever runs the signals.
     ImGui::BeginDisabled(!form.signalling_route);
     ui::wrapped_checkbox(tr("Compare the route's signals with openRTS's and keep a journal (for testers)"), &form.signalling_compare);
+    // As --signalling-lights: who lights the signals of the zones the map's signalling.json5 names.
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("The lights in the map's zones"));
+    ImGui::SameLine();
+    int lights = form.signalling_lights ? 1 : 0;
+    const char* const who[] = {tr("the map's signalling"), "openRTS"};
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 14.0f));
+    if (ImGui::Combo("##signalling_lights", &lights, who, 2)) form.signalling_lights = lights == 1;
+    ImGui::TextWrapped("%s", tr("The zones are in the map's signalling.json5; without it the map lights every signal."));
     ImGui::EndDisabled();
     ImGui::TextUnformatted(tr("Script mods (their ids, by spaces)"));
     ImGui::SetNextItemWidth(-1.0f);
@@ -4043,6 +4647,7 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
         form.release_delay = settings.release_delay;
         form.signalling_route = form.signalling_route || settings.signalling_route;
         form.signalling_compare = form.signalling_compare || settings.signalling_compare;
+        form.signalling_lights = form.signalling_lights && settings.signalling_lights;
         form.udp_positions = settings.udp_positions;
         form.voice = settings.voice;
         form.record_voice = settings.record_voice;
@@ -4204,9 +4809,11 @@ int run_server_window(SessionSettings settings, const std::vector<std::string>& 
                 chosen.release_delay = form.release_delay;
                 chosen.signalling_route = form.signalling_route;
                 chosen.signalling_compare = form.signalling_route && form.signalling_compare;
+                chosen.signalling_lights = form.signalling_lights;
                 chosen.udp_positions = form.udp_positions;
                 chosen.voice = form.voice;
                 chosen.record_voice = form.voice && form.record_voice;
+                chosen.tapes = form.tapes;
                 chosen.packet_dump = form.packet_dump;
                 chosen.protocol = form.protocol2 ? 2 : 1;
                 chosen.max_players = static_cast<std::uint32_t>(form.places);

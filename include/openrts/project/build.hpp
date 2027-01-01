@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Building a project into a route (docs/editor.md, 2.3). Every file of
@@ -49,6 +53,7 @@
 // program changed in the built route since (rts_server's console) is kept
 // in Library before it is written over.
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -117,6 +122,10 @@ struct ImportSettings {
     assets::UpAxis up = assets::UpAxis::automatic; // "y", "z"
     bool two_sided = false;
     bool on_ground = false;
+    // A contact line's mast: where the messenger and the contact wire are
+    // fixed on it, m from its axis towards the track and over the rail heads
+    // (mast: { messenger: [3.4, 8.05], contact: [3.1, 6.25] }; none: 0).
+    std::array<double, 2> mast_messenger{}, mast_contact{};
     // Textures.
     std::uint32_t max_size = 0; // 0: as it is; else halved until no side is larger
     bool mipmaps = true;        // false: none kept (the renderer makes its own)
@@ -129,6 +138,8 @@ struct ImportSettings {
 // The file's text for `settings` (its `text` aside): only what differs from
 // the default; "" when nothing does.
 [[nodiscard]] std::string import_settings_text(const ImportSettings& settings);
+// Its "mast" member's value.
+[[nodiscard]] std::string import_mast_text(const std::array<double, 2>& messenger, const std::array<double, 2>& contact);
 // What of them an importer takes.
 [[nodiscard]] assets::ModelImportOptions model_import_options(const ImportSettings& settings);
 

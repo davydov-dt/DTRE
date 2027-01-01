@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A line with several people at its consoles (include/openrts/signalling/sim/room.hpp).
 
 #include <openrts/signalling/sim/room.hpp>
@@ -217,7 +221,56 @@ namespace {
 
 } // namespace
 
-std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& in, const diagram::CrossingStates& crossings) {
+namespace {
+
+// The coded sections, as the first and the last of each row of them: both ends have the same infrastructure (its hash).
+Value coding_value(const CodedLine& coding, const Infrastructure& in) {
+    Value v = canon::object();
+    Value rows = canon::array();
+    for (std::size_t i = 0; i < coding.sections.size();) {
+        std::size_t last = i;
+        while (last + 1 < coding.sections.size() && ix(coding.sections[last + 1]) == ix(coding.sections[last]) + 1) ++last;
+        rows.items.push_back(canon::number(static_cast<double>(ix(coding.sections[i]))));
+        rows.items.push_back(canon::number(static_cast<double>(ix(coding.sections[last]))));
+        i = last + 1;
+    }
+    canon::put(v, "sections", std::move(rows));
+    const auto& s = coding.settings;
+    canon::put(v, "side_tracks", canon::boolean(s.side_tracks));
+    canon::put(v, "diverging", canon::boolean(s.diverging));
+    canon::put(v, "invitation", canon::boolean(s.invitation));
+    canon::put(v, "semi_automatic", canon::boolean(s.semi_automatic));
+    if (!s.tracks.empty()) {
+        Value tracks = canon::object();
+        for (const auto& [section, coded] : s.tracks) canon::put(tracks, in.at(section).key, canon::boolean(coded));
+        canon::put(v, "tracks", std::move(tracks));
+    }
+    return v;
+}
+
+CodedLine coding_from(const Value& v, const Infrastructure& in) {
+    CodedLine out;
+    if (const Value* rows = v.find("sections"); rows && rows->is_array())
+        for (std::size_t i = 0; i + 1 < rows->items.size(); i += 2) {
+            const auto first = canon::integer(&rows->items[i]), last = canon::integer(&rows->items[i + 1]);
+            const auto from = out.sections.empty() ? 0 : static_cast<std::int64_t>(ix(out.sections.back())) + 1;
+            if (first < from || last < first || last >= static_cast<std::int64_t>(in.sections.size())) break;
+            for (auto n = first; n <= last; ++n) out.sections.push_back(static_cast<SectionId>(n));
+        }
+    auto& s = out.settings;
+    s.side_tracks = canon::flag(v.find("side_tracks"));
+    s.diverging = canon::flag(v.find("diverging"));
+    s.invitation = canon::flag(v.find("invitation"));
+    s.semi_automatic = canon::flag(v.find("semi_automatic"));
+    if (const Value* tracks = v.find("tracks"); tracks && tracks->is_object())
+        for (const auto& [key, coded] : tracks->members)
+            if (const auto id = in.section(key); id != SectionId::none) s.tracks[id] = canon::flag(&coded);
+    return out;
+}
+
+} // namespace
+
+std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& in, const diagram::CrossingStates& crossings, const CodedLine* coding) {
     Value v = canon::object();
     Value list = canon::array();
     for (const auto& t : trains) {
@@ -262,10 +315,11 @@ std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructu
         }
         canon::put(v, "crossings", std::move(rows));
     }
+    if (coding) canon::put(v, "coding", coding_value(*coding, in));
     return core::json5::write(v);
 }
 
-std::string trains_from(const std::string_view text, const Infrastructure& in, std::vector<LineTrain>& out, diagram::CrossingStates* crossings) {
+std::string trains_from(const std::string_view text, const Infrastructure& in, std::vector<LineTrain>& out, diagram::CrossingStates* crossings, CodedLine* coding) {
     std::string error;
     const Value v = parse(text, "sig_trains", error);
     if (!error.empty()) return error;
@@ -305,6 +359,7 @@ std::string trains_from(const std::string_view text, const Infrastructure& in, s
             trains.push_back(std::move(t));
         }
     out = std::move(trains);
+    if (const Value* told = v.find("coding"); coding && told && told->is_object()) *coding = coding_from(*told, in);
     if (crossings) {
         crossings->clear();
         if (const Value* list = v.find("crossings"); list && list->is_array())
@@ -485,6 +540,7 @@ struct Room::Impl {
         Role role = Role::dsp;
         StationId station = StationId::none;
         std::vector<std::size_t> sections; // a ДНЦ's, by their index on the line
+        std::optional<HumpView> hump;      // a ДСПГ's: what his console has
         std::unique_ptr<LocalSession> session;
         std::map<std::uint64_t, std::uint64_t> asks; // the simulator's number of a command: the console's own
         std::optional<Clock> clock;                  // the last one sent
@@ -510,12 +566,23 @@ struct Room::Impl {
     // A real line's trains: the host's last list, what the consoles have, the numbers asked.
     std::vector<LineTrain> real_trains;
     diagram::CrossingStates real_crossings, crossings_sent;
+    CodedLine coding, coding_sent;
     std::vector<LineTrain> real_sent;
     bool real_known = false;
     Tick real_sent_at = 0;
     std::vector<NumberGiven> numbers;
     std::vector<DestinationAsked> destination_asks;
     std::vector<PapersAsked> papers_asks;
+    std::vector<CaseAsked> case_asks;
+    // The line's humps, by their place in Infrastructure::humps.
+    struct HumpOf {
+        std::unique_ptr<HumpControl> control;
+        HumpCars cars;
+        std::vector<std::int32_t> forces; // of its brakes, as they were told to the host
+    };
+    std::vector<HumpOf> humps;
+    std::vector<Braked> braked;
+    std::vector<Uncouple> uncouples;
 
     Impl(Room& r, std::shared_ptr<const Line> l, Options o) : room(r), line(std::move(l)), options(o) { fresh(); }
 
@@ -525,6 +592,9 @@ struct Room::Impl {
     // (the people take theirs by sitting down and asking).
     void fresh() {
         sim = std::make_unique<Simulator>(line, line->scenario);
+        humps.clear();
+        for (std::size_t h = 0; h < in().humps.size(); ++h)
+            humps.push_back({std::make_unique<HumpControl>(in(), h), {}, std::vector<std::int32_t>(in().humps[h].brakes.size(), 0)});
         if (options.outside) sim->set_outside();
         const auto& st = sim->world().state();
         for (std::size_t i = 0; i < st.stations.size(); ++i) {
@@ -604,6 +674,21 @@ struct Room::Impl {
         if (wire::encode(Message{reply}, in(), type, out_text)) send(m, type, std::move(out_text));
     }
 
+    [[nodiscard]] HumpOf* hump_of(const StationId station) {
+        for (std::size_t h = 0; h < humps.size(); ++h)
+            if (in().humps[h].station == station) return &humps[h];
+        return nullptr;
+    }
+
+    // Who is on the line, as a console of that level reads it: an older one has no word for a hump's seat.
+    [[nodiscard]] std::string people_words(const int level) const {
+        auto list = people();
+        if (level < 14)
+            for (auto& p : list)
+                if (p.role == Role::hump) p.role = Role::dsp, p.seated = false, p.station = StationId::none;
+        return wire::people_text(list, in());
+    }
+
     [[nodiscard]] std::vector<wire::Person> people() const {
         std::vector<wire::Person> list;
         for (const auto& m : members) {
@@ -612,7 +697,7 @@ struct Room::Impl {
             p.name = m->name;
             p.seated = m->seated;
             p.role = m->role;
-            p.station = m->seated && m->role == Role::dsp ? m->station : StationId::none;
+            p.station = m->seated && m->role != Role::dnc ? m->station : StationId::none;
             if (m->seated && m->role == Role::dnc)
                 for (const auto s : m->sections) p.sections.push_back(line->sections[s].name);
             list.push_back(std::move(p));
@@ -639,6 +724,10 @@ struct Room::Impl {
             const auto& s = st.stations[ix(m.station)];
             if (s.control == Control::dsp && s.user == m.user) free_station(ix(m.station));
             say(trf("signalling: %s has left the seat of the DSP of %s", m.name.c_str(), in().at(m.station).name.c_str()));
+        } else if (m.role == Role::hump) {
+            hump_seat(m.station, 0);
+            if (auto* h = hump_of(m.station)) h->control->vacate();
+            say(trf("signalling: %s has left the hump's console of %s", m.name.c_str(), in().at(m.station).name.c_str()));
         } else {
             for (const auto section : m.sections) {
                 for (const auto station : line->sections[section].stations)
@@ -653,7 +742,16 @@ struct Room::Impl {
         m.clock.reset();
         m.sections.clear();
         m.station = StationId::none;
+        m.hump.reset();
         people_changed = true;
+    }
+
+    void hump_seat(const StationId station, const std::uint32_t user) {
+        SimAction a;
+        a.kind = SimAction::Kind::hump;
+        a.object = in().at(station).name;
+        a.user = user;
+        sim->act(std::move(a));
     }
 
     // A dispatch section's ДНЦ came or went: a ДНЦ answers for its stations, or the server does.
@@ -675,12 +773,13 @@ struct Room::Impl {
         seat.people = &room;
         seat.level = m.level;
         // What the seat answers for: a ДСП for his station, a ДНЦ for the stations of his sections.
-        if (m.role == Role::dsp) seat.districts = {m.station};
+        if (m.role != Role::dnc) seat.districts = {m.station};
         else
             for (const auto s : m.sections) seat.districts.insert(seat.districts.end(), line->sections[s].stations.begin(), line->sections[s].stations.end());
         m.asks.clear();
         m.clock.reset();
-        m.session = std::make_unique<LocalSession>(*sim, m.role, m.role == Role::dsp ? m.station : StationId::none, std::move(seat));
+        m.hump.reset();
+        m.session = std::make_unique<LocalSession>(*sim, m.role, m.role != Role::dnc ? m.station : StationId::none, std::move(seat));
         wire::Seated answer;
         answer.ok = true;
         const auto& hello = m.session->hello();
@@ -754,6 +853,20 @@ struct Room::Impl {
             std::string names;
             for (const auto s : m.sections) names += (names.empty() ? "" : ", ") + line->sections[s].name;
             say(trf("signalling: %s sits as the DNC of %s", m.name.c_str(), names.c_str()));
+        } else if (ask.role == Role::hump) {
+            // The ДСПГ: only where the map has a hump yard, one at each.
+            if (ask.station == StationId::none || ix(ask.station) >= in().stations.size()) return refuse_seat(m, tr("no such station on the line"));
+            if (!options.outside || !hump_of(ask.station)) return refuse_seat(m, trf("station %s has no hump", in().at(ask.station).name.c_str()));
+            for (const auto& other : members)
+                if (other.get() != &m && other->seated && other->role == Role::hump && other->station == ask.station)
+                    return refuse_seat(m, trf("the hump of %s: %s sits there", in().at(ask.station).name.c_str(), other->name.c_str()));
+            if (m.seated && m.role == Role::hump && m.station == ask.station) return seat_session(m);
+            unseat(m);
+            m.role = Role::hump;
+            m.station = ask.station;
+            m.seated = true;
+            hump_seat(m.station, m.user);
+            say(trf("signalling: %s sits at the hump's console of %s", m.name.c_str(), in().at(ask.station).name.c_str()));
         } else {
             return refuse_seat(m, tr("a console sits as a DSP or as a DNC"));
         }
@@ -809,9 +922,9 @@ struct Room::Impl {
             offer.your_name = m.name;
             offer.trainer = options.trainer;
             send(m, T::line, line_text(offer));
-            send(m, T::people, wire::people_text(people(), in()));
+            send(m, T::people, people_words(m.level));
             if (options.trainer) send(m, T::trainer, trainer_text(trainer_state(*sim), in()));
-            if (options.outside) send(m, T::trains, trains_text(real_trains, in(), real_crossings));
+            if (options.outside) send(m, T::trains, trains_text(real_trains, in(), real_crossings, coding.sections.empty() ? nullptr : &coding));
             if (m.seated) seat_session(m); // the console came anew on its seat
             return;
         }
@@ -842,6 +955,19 @@ struct Room::Impl {
                 return;
             }
             destination_asks.push_back({m.user, m.name, std::move(ask)});
+            return;
+        }
+        if (kind == T::papers && is_hump_message(text)) {
+            HumpAsk ask;
+            auto* h = m.seated && m.role == Role::hump ? hump_of(m.station) : nullptr;
+            if (!h || !hump_ask_from(text, ask).empty()) return;
+            h->control->ask(ask, sim->world().state().tick);
+            return;
+        }
+        if (kind == T::papers && is_case_message(text)) {
+            CaseAsk ask;
+            if (!options.outside || case_asks.size() >= 32 || !case_ask_from(text, ask).empty()) return;
+            case_asks.push_back({m.user, m.name, std::move(ask)});
             return;
         }
         if (kind == T::papers) {
@@ -947,9 +1073,8 @@ struct Room::Impl {
         }
         if (people_changed) {
             people_changed = false;
-            const auto text = wire::people_text(people(), in());
             for (const auto& m : members)
-                if (m->joined) send(*m, wire::Type::people, text);
+                if (m->joined) send(*m, wire::Type::people, people_words(m->level));
         }
         if (options.outside) {
             // Who is where goes out at once, a moving train's speed and place once a second.
@@ -963,13 +1088,15 @@ struct Room::Impl {
                 return list;
             };
             const bool changed = !(real_trains == real_sent);
-            const bool due = !real_known || real_crossings != crossings_sent || (changed && (sim->tick() >= real_sent_at + trains_period || !(steady(real_trains) == steady(real_sent))));
+            const bool coding_changed = !(coding == coding_sent);
+            const bool due = !real_known || coding_changed || real_crossings != crossings_sent || (changed && (sim->tick() >= real_sent_at + trains_period || !(steady(real_trains) == steady(real_sent))));
             if (due) {
                 real_known = true;
                 real_sent_at = sim->tick();
                 real_sent = real_trains;
                 crossings_sent = real_crossings;
-                const auto text = trains_text(real_trains, in(), real_crossings);
+                const auto text = trains_text(real_trains, in(), real_crossings, coding_changed ? &coding : nullptr);
+                coding_sent = coding;
                 for (const auto& m : members)
                     if (m->joined) send(*m, wire::Type::trains, text);
             }
@@ -1030,11 +1157,35 @@ struct Room::Impl {
         }
     }
 
+    // The hump's program, its switches and retarders, after the World's tick (hump.hpp).
+    void step_hump(const std::size_t index) {
+        auto& h = humps[index];
+        auto done = h.control->step(sim->world().state(), h.cars);
+        for (auto& body : done.commands) (void)sim->submit(Actor{0, 0, Role::server}, std::move(body));
+        for (auto& note : done.notes) sim->say(note.alarm ? JournalKind::alarm : JournalKind::event, in().humps[index].station, std::move(note.text));
+        if (done.uncouple) uncouples.push_back({index, *done.uncouple});
+        const auto& brakes = in().humps[index].brakes;
+        for (std::size_t b = 0; b < brakes.size(); ++b) {
+            const auto force = h.control->force(b);
+            if (force == h.forces[b]) continue;
+            h.forces[b] = force;
+            for (const auto id : brakes[b].retarders) braked.push_back({id, force});
+        }
+        const auto& view = h.control->view();
+        for (const auto& m : members)
+            if (m->seated && m->role == Role::hump && m->station == in().humps[index].station && !(m->hump && *m->hump == view)) {
+                const bool list = !m->hump || m->hump->list != view.list || m->hump->paper != view.paper;
+                m->hump = view;
+                send(*m, wire::Type::papers, hump_view_text(view, in(), list));
+            }
+    }
+
     void step() {
         settle();
         const auto& output = sim->step();
         for (auto& m : members)
             if (m->seated && m->session) m->session->on_step(output);
+        for (std::size_t h = 0; h < humps.size(); ++h) step_hump(h);
         flush();
     }
 };
@@ -1136,6 +1287,10 @@ void Room::set_crossings(diagram::CrossingStates crossings) {
     impl_->real_crossings = std::move(crossings);
 }
 
+void Room::set_coding(CodedLine coding) {
+    impl_->coding = std::move(coding);
+}
+
 std::vector<Room::NumberGiven> Room::take_numbers() {
     return std::exchange(impl_->numbers, {});
 }
@@ -1154,6 +1309,38 @@ std::vector<Room::PapersAsked> Room::take_papers_asks() {
 
 void Room::tell(const std::uint32_t user, const TrainPapers& papers) {
     if (auto* m = impl_->find(user); m && m->joined) impl_->send(*m, wire::Type::papers, papers_text(papers));
+}
+
+std::vector<Room::CaseAsked> Room::take_case_asks() {
+    return std::exchange(impl_->case_asks, {});
+}
+
+void Room::tell(const std::uint32_t user, const CaseAnswer& answer) {
+    if (auto* m = impl_->find(user); m && m->joined) impl_->send(*m, wire::Type::papers, case_answer_text(answer));
+}
+
+void Room::set_hump_cars(const std::size_t hump, HumpCars cars) {
+    if (hump < impl_->humps.size()) impl_->humps[hump].cars = std::move(cars);
+}
+
+std::vector<Room::Braked> Room::take_braked() {
+    return std::exchange(impl_->braked, {});
+}
+
+std::vector<Room::Uncouple> Room::take_uncouples() {
+    return std::exchange(impl_->uncouples, {});
+}
+
+void Room::set_hump_ground(const std::size_t hump, std::shared_ptr<const HumpGround> ground) {
+    if (hump < impl_->humps.size()) impl_->humps[hump].control->set_ground(std::move(ground));
+}
+
+void Room::set_hump_code(const std::size_t hump, std::string code) {
+    if (hump < impl_->humps.size()) impl_->humps[hump].control->set_code(std::move(code));
+}
+
+const HumpControl* Room::hump(const std::size_t index) const {
+    return index < impl_->humps.size() ? impl_->humps[index].control.get() : nullptr;
 }
 
 bool Room::free_seat(const std::uint32_t user) {

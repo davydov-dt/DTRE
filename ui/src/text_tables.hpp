@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The Russian texts kept apart from text.cpp's table, merged into it.
@@ -68,5 +72,14 @@ struct TextPair {
 [[nodiscard]] std::span<const TextPair> catenary_texts();
 // The map editor's signals: their letters and RTS values (text_signal_values.cpp).
 [[nodiscard]] std::span<const TextPair> signal_values_texts();
+// A map's signalling file, the zones openRTS lights (text_signalling_file.cpp).
+[[nodiscard]] std::span<const TextPair> signalling_file_texts();
+[[nodiscard]] std::span<const TextPair> signalling_editor_texts();
+// The cases of wrong signals: the server's history, the console's windows (text_signal_cases.cpp).
+[[nodiscard]] std::span<const TextPair> signal_case_texts();
+// The animation and the graphs it is written in (text_anim.cpp).
+[[nodiscard]] std::span<const TextPair> anim_texts();
+// The editor's graph window (text_graph.cpp).
+[[nodiscard]] std::span<const TextPair> graph_texts();
 
 } // namespace openrts::ui

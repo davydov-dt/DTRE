@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <array>
@@ -114,10 +118,12 @@ public:
     // The «Сеть» switch, each frame.
     void set_power(bool on);
     // Whether the cab has its ПУСК (USAVP_STB or USAVP_START): with it the
-    // screen counts nothing before the first ПУСК since the power came (the
-    // way 0, no times: "*", "00:00*"; 2026-12-20, testers: "it worked before
-    // ПУСК, the distance shown at once, the time counted"); each ПУСК, the
-    // first too, counts the time and the way from there. Until 2026-12-28
+    // screen counts no way to the next stop, nor the time to it, before the
+    // first ПУСК since the power came (the way 0, no times: "*", "00:00*";
+    // 2026-12-20, testers: "it worked before ПУСК, the distance shown at
+    // once, the time counted"); each ПУСК, the first too, counts both from
+    // there. A train chosen and standing at a stop: the time to its
+    // departure, ПУСК or not (a tester, 2026-12-31). Until 2026-12-28
     // the first gave the welcome alone (SavpeDevice::go) and a second one was
     // needed to count; a tester: one press does both. Without the key: as
     // before.

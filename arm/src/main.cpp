@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-arm: the dispatchers' workstation (АРМ ДСП/ДНЦ), a program of its
 // own on OpenGL (docs/native-signalling-implementation.md, "Modules"): it
 // never loads WebGPU, so it runs on an office PC.

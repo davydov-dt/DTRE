@@ -527,6 +527,22 @@ made-up line has none, so the recordings end in their states of rules 24 and kee
 their files. The rules' own check is `test_trap_switches` in
 `tests/signalling_route_test.cpp`.
 
+### Rules 27 and these recordings
+
+Rules 27 add the semi-automatic block (`native-signalling-implementation.md`).
+The made-up line has none, so the recordings end in their states of rules 26 and
+keep their files. The rules' own checks are `test_semi_automatic` in
+`tests/signalling_test.cpp` and `test_semi_automatic_block` in
+`tests/signalling_route_test.cpp`.
+
+### Rules 28 and these recordings
+
+Rules 28 add the flank switches that are trap ones and the joints that do not
+clear (`native-signalling-implementation.md`). The made-up line has neither, so
+the recordings end in their states of rules 27 and keep their files. The rules'
+own checks are in `tests/signalling_flanks_test.cpp`. The four-aspect block came
+with them and is off: turned on, it will be another version of the rules.
+
 ## Pictures of a moment
 
 For the documents and for a bug report a still picture of a recording's
@@ -541,8 +557,8 @@ openrts-arm --play file.json5 --until-tick 3900 --capture out.png
 
 `--script` does what the mouse would, one step a frame: a click on the
 diagram's object, the right button (`desk.confirm`; held: an invitation's
-hold), «Подтвердить» of a responsible command (`desk.responsible`), a window's button by
-its action, `step:N` for N ticks; the simulator's own window by
+hold), «Подтвердить» of a responsible command (`desk.responsible`), the codes in the
+rails over the diagram (`desk.codes:on|off`), a window's button by its action, `step:N` for N ticks; the simulator's own window by
 `sim.dnc:bot|none`, `sim.control:<station>:nobody|bot|dc|you`,
 `sim.request:<station>`, `sim.ring:dnc|<station>`,
 `sim.save:recording|snapshot`, `sim.seat:dnc|<station>`. `--live N` lets
@@ -573,3 +589,134 @@ consoles).
 selector's buttons. `--linger S` keeps the console on the server for S
 seconds after its picture, so that the pictures of several consoles show
 each other.
+
+## The history
+
+A server with the interlocking on its route (`--signalling-route`) keeps
+the last five minutes of game time of its line in memory, always: a whole
+state once a minute and, between them, only what came into the
+interlocking from outside, each with its tick:
+
+- the commands of the dispatchers and of the automation, and whose they were;
+- what the field said: sections taken and let go, switches, faults;
+- the settings: the rules, who holds which station, the ДНЦ's coming and going;
+- the clock set by hand.
+
+Beside them, for a look and never for the state: what the route's own
+signals show and what their scripts went by, when it changed, and the
+differences the comparison found, if it is on (`server.md`, "The two
+signallings compared"). Without it the review finds the differences itself:
+pictures apart for three seconds and longer.
+
+The interlocking asks nobody the time and draws no numbers, so the same
+state with the same inputs gives the same state, byte for byte
+(`canonical_text`). `openrts_signalling_history_test <game> <route>
+<minutes> [<seed> [<trains>]]` runs trains, routes, shunting, cancels and
+turned stretches on an installed route and plays its history again every
+minute; `openrts.content.signalling_history` does so on Kuban. At a running
+server: `signalling history check`.
+
+The memory is limited (32 MB): on a line that needs more the oldest goes
+first, and the server says that it holds less than five minutes. It writes
+nothing to the disk by itself.
+
+Code: `include/openrts/signalling/history.hpp`,
+`signalling/src/history.cpp`, `server/src/signalling_history.cpp`.
+
+## The case's file
+
+`case-<date>-<time>.json5`: a signal somebody says shows a wrong light
+(`server.md`, "A wrong signal reported"), with the history of its line up to
+that moment.
+
+- `format`: 1. A newer one is refused by name.
+- `head`: one line: when it was made, the game time, the route, the hash of
+  its line, of its level crossings and of the route's corrections, the
+  program and the rules, which signal, what each side showed, the words of
+  who reported it and what he expected. A list of cases reads this line alone.
+- `card`: what stood at the signal: both sides, what they went by, the
+  route, the sections ahead, the direction of the stretch.
+- `history`: the line's last minutes, as above.
+
+It has no name, no address, no chat and no voice of anybody: a player who
+asked for a route from his map stands in it as «игрок с карты». The trains'
+numbers stay, they are needed. The line itself is not in it, only its hash:
+see below.
+
+## A case looked at
+
+`openrts-arm` opens a case («Файл» → «Открыть…», `--play`, or «Ошибки СЦБ:
+случаи…») in a window of its own, only to look at: the console beside it
+goes on, the trainer's time waits.
+
+- On the left the events: the commands, the signals of both sides, the
+  trains, the differences. A click goes to that moment. «Только выбранный
+  светофор» leaves what concerns one signal.
+- In the middle the station, on the right the signal both ways: the route's
+  as it was written down, openRTS's worked out anew.
+- Back and forward by 0.1 s and 1 s, by events, by differences, to the
+  report; ×1 to ×20. Space runs and pauses, the arrows step.
+- «Продолжить копию в тренажёре» goes on from that moment in the trainer.
+  The case is not changed. Where on its section a train stood, how long it
+  is and where it stops are not known, so it stands at the section's
+  beginning, and a train that stood is held.
+
+A snapshot of a server opens the same way: one moment, nothing to play.
+
+The line a case needs is looked for in this order: the server's this
+console sits on; the lines kept in `arm-records/lines` (a case fetched from
+a server keeps its line there, the last six); the installed route of that
+name, if it gives the same line. None: the window says which route it is
+of. If the case was made by other rules, or the line's level crossings are
+others, it says that too.
+
+## A test made of a case
+
+A recording kept as a test checks the whole state, so any rule changed on
+purpose breaks them all, and it is tied to its line's track. A case needs
+less: "this signal, at this moment, shows two yellows". Once a case has been
+looked into and it is decided what is right there, a developer makes a test
+of it, in the same window: «Тест этого момента» on the right, under the
+signal chosen.
+
+- «Должен показывать»: what is right.
+- «Основание»: the instruction's place («РУ-56-2018, с. 13») or a
+  railwayman's answer. Without it no test is made: it would keep somebody's
+  opinion, and a mistake would become the right thing.
+- «Сохранить тест» writes `arm-records/tests/<station>-<signal>-<time>.json5`.
+  If openRTS shows something else there today, the window says that the test
+  fails until the rule is mended. That is what it is for.
+
+The file (`signal_test: 1`) holds what the test needs and asks for nothing
+else, no map and no game:
+
+- `signal`, `tick`, `time`, `expected`, `grounds`; `shown` and `rules`: what
+  openRTS showed when the test was made, and by which rules; `game`: what the
+  route's own signal showed; `words`, `from`, `route`, `made`.
+- `line`: the piece of the line about the signal: its station and the
+  stretches beside it (of a stretch's signal: the stretch and both its
+  stations), whole, with their sections, switches, signals, level crossings
+  and with their routes. The routes are written out, not found again, so a
+  station derived another way later, or another route search, does not touch
+  the test. If that piece does not show the same signal through the whole
+  history as the whole line did, a wider one is taken, up to all of it.
+- `history`: what came to that piece, from the beginning of the case's
+  history to the moment.
+
+`openrts_signalling_case_test` plays each file and compares that one signal.
+
+- `openrts.signalling_cases`: the repository's, `tests/data/signalling/cases`.
+  Only situations repeated on the learning station go there: a case of an
+  installed route carries a piece of somebody's map.
+  `openrts_signalling_history_test --learning <folder>` writes the ones the
+  program makes itself.
+- `openrts.signalling_cases_own`: a developer's own folder, given by CMake's
+  `OPENRTS_SIGNAL_CASES` or the environment's variable of that name (it goes
+  first). None given, or no such folder: the test is skipped and says so.
+
+What a test does not see: the station's derivation from the map. A signal
+wrong because its section or its lenses were derived wrong is mended there,
+and the piece in the test stays as it was cut.
+
+Code: `include/openrts/signalling/signal_test.hpp`,
+`signalling/src/signal_test.cpp`.

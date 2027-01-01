@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <chrono>
 #include <ctime>
 #include <cctype>
@@ -23,6 +27,7 @@
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/klub_screen.hpp>
 #include <openrts/simulation/savpe_panel.hpp>
+#include <openrts/simulation/signal_reading.hpp>
 #include <openrts/simulation/speed_limits.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/formats/shape_binary.hpp>
@@ -192,8 +197,9 @@ struct LegacyConsist::RecorderCar {
     // Б, unless the last code was КЖ, then the red stays. Without it a cab
     // with the speed recorder alone showed К and whistled where RTS shows Б
     // (a depot with no signal ahead; testers 2026-12-12).
-    std::uint32_t alsn(const std::uint32_t aspect) {
-        if (!takes_alsn) return aspect;
+    // `coded`: the aspect is of the code in the rails, not of a signal.
+    std::uint32_t alsn(const std::uint32_t aspect, const bool coded) {
+        if (!takes_alsn && !coded) return aspect;
         if (aspect == 1) {
             alsn_after_kzh = true;
         } else if (aspect != 0 && aspect != 8) {
@@ -2583,6 +2589,13 @@ const simulation::KlubState* LegacyConsist::klub_state(const std::size_t car) co
     return found != klub_.end() && found->second && found->second->on ? &found->second->state : nullptr;
 }
 
+std::optional<float> LegacyConsist::klub_milepost(const std::size_t car) const {
+    if (!klub_state(car)) return std::nullopt;
+    const auto& ek = klub_.find(cars_[flat(0, car)].key)->second->ek;
+    if (!ek.beside || ek.milepost.base < 0.0f) return std::nullopt;
+    return ek.milepost.base;
+}
+
 void LegacyConsist::klub_key(const std::size_t at, const std::uint32_t id) {
     if (at >= cars_.size()) return;
     const auto found = klub_.find(cars_[at].key);
@@ -2798,7 +2811,11 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
     // them, none reach the engine (the real rules; testers 2026-12-17: on a
     // track a train occupied in front of the coding signal the КЛУБ took
     // its codes).
-    const float other = request.train_direction ? world.other_train_ahead : world.other_train_behind;
+    // Where the rails are coded and the block ends nearer than that train, at
+    // a border without a mast, the code comes from there.
+    const auto& rail = world.rails.from(!request.train_direction);
+    float other = request.train_direction ? world.other_train_ahead : world.other_train_behind;
+    if (rail.given && rail.border >= 0.0f && other > rail.border) other = -1.0f;
     for (const auto& g : request.train_direction ? request.alsn_ahead : request.alsn_behind) {
         simulation::KlubSignal k;
         k.distance = g.distance;
@@ -2873,6 +2890,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         in.dt = request.dt;
         in.speed = flipped ? -input.velocity : input.velocity;
         in.signals = signals;
+        in.rail = rail;
         // The cab's own next signal: the front's, or from the rear cab the
         // first train signal of the rear pass (RTS: the last car's
         // Cabin::Signal when the train runs the other way).
@@ -3018,6 +3036,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
         // both ways' bits: the way runs from the driven end.
         std::vector<simulation::KlubTrackItem> way_items;
         bool way_known = false;
+        std::optional<simulation::MilepostState> way_milepost; // EkTarget::milepost
         // К1s entered since the last step (KlubState::branch_entries): the map's to take or refuse.
         const std::uint32_t branch_commands = car.state.branch_entries - car.ek_branch_entries;
         car.ek_branch_entries = car.state.branch_entries;
@@ -3038,6 +3057,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
             if (simulation::klub_real_rules() && world.electronic_map_other_way && simulation::klub_sign_back(car.state, car.ek.parity, in.powered))
                 target = world.electronic_map_other_way(car.state.track & 0x7Fu, car.ek, std::move(target));
             way_known = target.objects_known;
+            way_milepost = target.milepost;
             for (const auto& o : target.objects) {
                 const auto metres = static_cast<float>(o.distance);
                 if (o.item < 0) way_items.push_back({.type = simulation::klub_switch_item, .distance = metres, .pos = 3});
@@ -3065,6 +3085,12 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
             // КЛУБ lifts it once the train's entered length has run past).
             car.ek_turn_hold = (std::max)(car.ek_turn_hold - std::abs(in.speed) * in.dt, 0.0f);
             if (target.matched && target.way_known) {
+                // САУТ does not know the entered track: the limits of the way
+                // the train really goes (a tester, 2026-12-31).
+                in.saut_in.own_limits = true;
+                in.saut_in.limit = in.limit;
+                in.saut_in.next_limit = world.strictest_limit;
+                in.saut_in.next_limit_distance = world.strictest_distance;
                 for (const auto& [d, v] : target.turns) {
                     if (d > 3.0) continue;
                     car.ek_turn_speed = car.ek_turn_hold > 0.0f ? (std::min)(car.ek_turn_speed, v) : v;
@@ -3075,10 +3101,9 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                     in.limit_switch = in.limit == car.ek_turn_speed; // KlubWhy: the switch's
                 }
                 float speed = -1.0f, distance = -1.0f;
-                const auto need = [](const float v, const double d) { return v * v + 1.2 * d; }; // v² + 2·0.6 m/s²·d
                 for (const auto& [v, d] : target.limits) {
                     if (d <= 0.0 || (in.limit >= 0.0f && v >= in.limit)) continue;
-                    if (speed < 0.0f || need(v, d) < need(speed, distance)) {
+                    if (speed < 0.0f || simulation::limit_need(v, d) < simulation::limit_need(speed, static_cast<double>(distance))) {
                         speed = v;
                         distance = static_cast<float>(d);
                     }
@@ -3177,10 +3202,11 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
                 const auto& s = car.state;
                 std::fprintf(stderr,
                              "klub trace %.1f s: car %zu v %.1f km/h permitted %.1f (drawn %.1f) limit %.1f target %.1f at %.0f m signal %.0f m "
-                             "track %u aspect %u ek %d saut %d km %.3f\n",
+                             "track %u aspect %u ek %d saut %d km %.3f shown %u rail %d\n",
                              clock, i, std::abs(in.speed) * 3.6, s.permitted, s.drawn_permitted, s.limit, s.target_speed,
                              s.target_distance, s.signal_metres, s.track & 0x7Fu, static_cast<unsigned>(in.cab_signal.aspect[0]),
-                             in.ek.matched ? 1 : 0, s.saut_rules ? 1 : 0, static_cast<double>(out.engine.milepost));
+                             in.ek.matched ? 1 : 0, s.saut_rules ? 1 : 0, static_cast<double>(out.engine.milepost), static_cast<unsigned>(s.signal.aspect[0]),
+                             in.rail.given ? static_cast<int>(in.rail.code) : -1);
                 std::string power;
                 for (const auto id : p.power) power += " " + std::to_string(id) + "=" + std::to_string(state_in(car.switches, id));
                 std::fprintf(stderr, "klub trace: powered %d, power switches%s; ЭПК key %d, timer %.1f, flags 0x%x, device 0x%x, КОН %.1f, ТСКБМ %d %.1f, vent %d\n",
@@ -3228,7 +3254,7 @@ void LegacyConsist::klub_after(const StepRequest& request, const LegacyWorld& wo
             si.tskbm_switch = on(p.cabs[c].tskbm);
             si.block_value = var_at(296, 0.0f);
             si.saut_distance = (p.settings.setup & 1) ? car.state.saut_distance : var_at(308, 0.0f);
-            si.milepost = out.engine.milepost;
+            si.milepost = way_milepost ? simulation::car_milepost(*way_milepost, input.zord) : out.engine.milepost;
             si.saut_caught = (((p.settings.setup & 1) ? car.state.saut_flags : var_bits(88)) & 0x100u) != 0;
             simulation::draw_klub(car.state, p.settings, si, car.screens[c]);
         }
@@ -3530,7 +3556,12 @@ void LegacyConsist::recorder_after(const StepRequest& request, const LegacyWorld
     // the code, none reaches the engine, as in openRTS's КЛУБ (klub_after;
     // testers 2026-12-25: a ВЛ60 placed before the cars it is to couple to
     // had КЖ in the cab facing them). No code is Б, К after КЖ (alsn below).
-    const float other = !simulation::klub_real_rules() ? -1.0f : request.train_direction ? world.other_train_ahead : world.other_train_behind;
+    float other = !simulation::klub_real_rules() ? -1.0f : request.train_direction ? world.other_train_ahead : world.other_train_behind;
+    // The code of the section itself where openRTS codes the rails, as the КЛУБ
+    // takes it: no guess by the signals ahead then.
+    const auto& rail = world.rails.from(!request.train_direction);
+    const bool coded = rail.given && simulation::klub_real_rules();
+    if (coded && rail.border >= 0.0f && other > rail.border) other = -1.0f;
     const bool shunted = other >= 0.0f && !request.signals_ahead.empty() && request.signals_ahead.front().distance > other;
     // The next one a shunting signal: it gives no codes, a КЖ there is taken
     // only by a train come in the train order, as the КЛУБ takes it (testers
@@ -3552,10 +3583,11 @@ void LegacyConsist::recorder_after(const StepRequest& request, const LegacyWorld
         }
         if (g.flags & 1u) break;
     }
-    const auto run_aspect = [&](const std::size_t i, RecorderCar& car, const std::uint32_t aspect) {
+    const auto run_aspect = [&](const std::size_t i, RecorderCar& car, const std::uint32_t signal) {
+        const auto aspect = coded && i == leading ? simulation::coded_aspect(rail.code, signal) : signal;
         if (i == leading && !shunted && aspect >= 3 && aspect <= 7) car.train_order = true;
-        const bool none = i == leading && (shunted || (shunting && aspect == 1 && !car.train_order));
-        const auto code = car.alsn(none ? 0u : aspect);
+        const bool none = i == leading && (shunted || (coded ? rail.code == simulation::TrackCode::none : shunting && aspect == 1 && !car.train_order));
+        const auto code = car.alsn(none ? 0u : aspect, coded && i == leading);
         return i == leading && white_marker ? 2u : code;
     };
     for (std::size_t i = 0; i < cars_.size() && i < outputs_->cars.size() && i < request.cars.size(); ++i) {

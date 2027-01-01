@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The empty rows between near neighbours closed (builder_work.hpp,
 // close_near_gaps; testers 2026-12-25 on Краснодар-1's right throat, 2 and 1
 // two rows apart with no platform between: «зачем увеличил междупутье?»).
@@ -23,9 +27,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numeric>
-#include <queue>
 #include <tuple>
 #include <unordered_map>
 
@@ -51,6 +55,18 @@ constexpr double near_least = 2.5, near_side = 8.0; // metres across (spacing_ga
 } // namespace
 
 std::vector<NearRuns> near_runs(const Work& w) {
+    // By the ground all the same for every drawing, but for one with an end moved along the station (Work::cut_short).
+    std::vector<NearRuns> worked_out;
+    if (!w.near_on_ground || !w.cut_short.empty()) worked_out = near_on_ground(w);
+    std::vector<NearRuns> out;
+    for (const auto& n : w.near_on_ground && w.cut_short.empty() ? *w.near_on_ground : worked_out) {
+        const int below = w.runs[n.below].unit, above = w.runs[n.above].unit;
+        if (below >= 0 && above >= 0 && below != above) out.push_back(n);
+    }
+    return out;
+}
+
+std::vector<NearRuns> near_on_ground(const Work& w) {
     constexpr double step = 10.0;
     struct Place {
         std::uint32_t run = 0;
@@ -63,7 +79,7 @@ std::vector<NearRuns> near_runs(const Work& w) {
     std::unordered_map<long long, std::vector<std::uint32_t>> squares;
     for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
         const auto& E = w.edges[e];
-        if (E.run == none || w.runs[E.run].unit < 0 || E.a == E.b || E.line.size() < 2) continue;
+        if (E.run == none || E.a == E.b || E.line.size() < 2) continue;
         double total = 0.0;
         for (std::size_t i = 1; i < E.line.size(); ++i) total += std::hypot(E.line[i][0] - E.line[i - 1][0], E.line[i][1] - E.line[i - 1][1]);
         if (total < 1e-6) continue;
@@ -105,7 +121,7 @@ std::vector<NearRuns> near_runs(const Work& w) {
                 if (it == squares.end()) continue;
                 for (const auto q : it->second) {
                     const auto& Q = places[q];
-                    if (Q.run == p.run || w.runs[Q.run].unit == w.runs[p.run].unit) continue;
+                    if (Q.run == p.run) continue;
                     const double dx = Q.x - p.x, dz = Q.z - p.z;
                     const double across = p.tx * dz - p.tz * dx, along = std::abs(dx * p.tx + dz * p.tz);
                     if (across < near_least || across > near_side || along > step / 2 + 0.6) continue; // each pair from its lower run
@@ -132,61 +148,82 @@ namespace {
 // A least cut (Dinic): node 0 the source's side's root, 1 the sink.
 class Cut {
 public:
-    explicit Cut(const std::size_t nodes) : head_(nodes, -1), level_(nodes), next_(nodes) {}
-    void edge(const int from, const int to, const Cost cap, const Cost back = 0) {
-        arcs_.push_back({to, head_[static_cast<std::size_t>(from)], cap});
-        head_[static_cast<std::size_t>(from)] = static_cast<int>(arcs_.size()) - 1;
-        arcs_.push_back({from, head_[static_cast<std::size_t>(to)], back});
-        head_[static_cast<std::size_t>(to)] = static_cast<int>(arcs_.size()) - 1;
+    void start(const std::size_t nodes) {
+        nodes_ = nodes;
+        given_.clear();
     }
+    void edge(const int from, const int to, const Cost cap, const Cost back = 0) { given_.push_back({from, to, cap, back}); }
     Cost flow() {
+        // Each node's arcs one after another, each with its other way's place.
+        first_.assign(nodes_ + 1, 0);
+        for (const auto& g : given_) {
+            ++first_[static_cast<std::size_t>(g.from) + 1];
+            ++first_[static_cast<std::size_t>(g.to) + 1];
+        }
+        for (std::size_t v = 0; v < nodes_; ++v) first_[v + 1] += first_[v];
+        next_.assign(first_.begin(), first_.end() - 1);
+        arcs_.resize(given_.size() * 2);
+        for (const auto& g : given_) {
+            const int there = next_[static_cast<std::size_t>(g.from)]++, back = next_[static_cast<std::size_t>(g.to)]++;
+            arcs_[static_cast<std::size_t>(there)] = {g.cap, g.to, back};
+            arcs_[static_cast<std::size_t>(back)] = {g.back, g.from, there};
+        }
+        level_.resize(nodes_);
+        queue_.resize(nodes_);
         Cost sum = 0;
         while (levels()) {
-            next_ = head_;
-            while (const Cost f = push(0, most_cost)) sum += f;
+            next_.assign(first_.begin(), first_.end() - 1);
+            sum += push(0, std::numeric_limits<Cost>::max());
         }
         return sum;
     }
-    // After flow(): on the source's side (the smallest least cut).
+    // After flow(): on the source's side (the smallest least cut, whatever way the flow goes).
     [[nodiscard]] bool source_side(const int v) const { return level_[static_cast<std::size_t>(v)] >= 0; }
 
 private:
-    struct Arc {
-        int to, next;
-        Cost cap;
+    struct Given {
+        int from, to;
+        Cost cap, back;
     };
+    struct Arc {
+        Cost cap;
+        int to, back;
+    };
+    std::size_t nodes_ = 0;
+    std::vector<Given> given_;
     std::vector<Arc> arcs_;
-    std::vector<int> head_, level_, next_;
+    std::vector<int> first_, level_, next_, queue_;
     bool levels() {
         std::fill(level_.begin(), level_.end(), -1);
-        std::queue<int> q;
-        q.push(0);
+        std::size_t head = 0, tail = 0;
+        queue_[tail++] = 0;
         level_[0] = 0;
-        while (!q.empty()) {
-            const int v = q.front();
-            q.pop();
-            for (int a = head_[static_cast<std::size_t>(v)]; a >= 0; a = arcs_[static_cast<std::size_t>(a)].next) {
+        while (head < tail) {
+            const auto v = static_cast<std::size_t>(queue_[head++]);
+            for (int a = first_[v]; a < first_[v + 1]; ++a) {
                 const auto& A = arcs_[static_cast<std::size_t>(a)];
                 if (A.cap <= 0 || level_[static_cast<std::size_t>(A.to)] >= 0) continue;
-                level_[static_cast<std::size_t>(A.to)] = level_[static_cast<std::size_t>(v)] + 1;
-                q.push(A.to);
+                level_[static_cast<std::size_t>(A.to)] = level_[v] + 1;
+                if (A.to == 1) return true; // what lies farther than the far end is on no way to it
+                queue_[tail++] = A.to;
             }
         }
-        return level_[1] >= 0;
+        return false;
     }
     Cost push(const int v, const Cost most) {
         if (v == 1) return most;
-        for (int& a = next_[static_cast<std::size_t>(v)]; a >= 0; a = arcs_[static_cast<std::size_t>(a)].next) {
-            const int to = arcs_[static_cast<std::size_t>(a)].to;
-            if (arcs_[static_cast<std::size_t>(a)].cap <= 0 || level_[static_cast<std::size_t>(to)] != level_[static_cast<std::size_t>(v)] + 1) continue;
-            const Cost f = push(to, std::min(most, arcs_[static_cast<std::size_t>(a)].cap));
-            if (f > 0) {
-                arcs_[static_cast<std::size_t>(a)].cap -= f;
-                arcs_[static_cast<std::size_t>(a) ^ 1u].cap += f;
-                return f;
-            }
+        Cost sent = 0;
+        int& a = next_[static_cast<std::size_t>(v)];
+        for (const int end = first_[static_cast<std::size_t>(v) + 1]; a < end; ++a) {
+            auto& A = arcs_[static_cast<std::size_t>(a)];
+            if (A.cap <= 0 || level_[static_cast<std::size_t>(A.to)] != level_[static_cast<std::size_t>(v)] + 1) continue;
+            const Cost f = push(A.to, std::min(most - sent, A.cap));
+            A.cap -= f;
+            arcs_[static_cast<std::size_t>(A.back)].cap += f;
+            sent += f;
+            if (sent == most) break; // the arc may have more
         }
-        return 0;
+        return sent;
     }
 };
 
@@ -233,8 +270,18 @@ struct Rows {
     Rows(const Work& from, const std::vector<NearRuns>& near, const HeldFaults& held, const std::vector<std::vector<std::uint32_t>>& mains, bool straighten,
          std::uint32_t only = none, std::uint32_t joint = none);
     [[nodiscard]] static Cost value(const Pair& p, int apart);
-    // The set whose move by `dir` lowers the sum most, and by how much.
-    [[nodiscard]] Cost best_move(const std::vector<int>& row, int dir, std::vector<char>& moved) const;
+    // The set whose move by `dir` lowers the sum most, and by how much. `scratch`: each term's cost on these rows and a
+    // row to either side, worked out anew only where a term's two are not as far apart as they were.
+    struct Scratch {
+        struct Around {
+            int apart = 1 << 30;
+            Cost less = 0, now = 0, more = 0;
+        };
+        std::vector<Around> terms;
+        std::vector<Cost> alone;
+        Cut cut;
+    };
+    [[nodiscard]] Cost best_move(const std::vector<int>& row, int dir, std::vector<char>& moved, Scratch& scratch) const;
     // The ways between the lines (close_climbs): at a switch the lines that meet there, and over a short
     // way the ones at its two ends, a row apart free, each row more climb_cost. A switch with no line of
     // its own is a piece too, with no runs: it goes where its ways are the shortest. The main lines step
@@ -685,15 +732,19 @@ Cost Rows::value(const Pair& p, const int d) {
     return c;
 }
 
-Cost Rows::best_move(const std::vector<int>& row, const int dir, std::vector<char>& moved) const {
+Cost Rows::best_move(const std::vector<int>& row, const int dir, std::vector<char>& moved, Scratch& scratch) const {
     const std::size_t N = pieces.size();
-    Cut cut(N + 2);
-    std::vector<Cost> alone(N, 0); // the cost of piece i moving
-    for (const auto& p : terms) {
-        const int d = row[static_cast<std::size_t>(p.above)] - row[static_cast<std::size_t>(p.below)];
-        const Cost now = value(p, d);
-        Cost up = value(p, d + dir) - now;   // `above` moves alone
-        Cost down = value(p, d - dir) - now; // `below` moves alone
+    auto& cut = scratch.cut;
+    cut.start(N + 2);
+    auto& alone = scratch.alone; // the cost of piece i moving
+    alone.assign(N, 0);
+    scratch.terms.resize(terms.size());
+    for (std::size_t t = 0; t < terms.size(); ++t) {
+        const auto& p = terms[t];
+        auto& c = scratch.terms[t];
+        if (const int d = row[static_cast<std::size_t>(p.above)] - row[static_cast<std::size_t>(p.below)]; d != c.apart) c = {d, value(p, d - 1), value(p, d), value(p, d + 1)};
+        Cost up = (dir > 0 ? c.more : c.less) - c.now;   // `above` moves alone
+        Cost down = (dir > 0 ? c.less : c.more) - c.now; // `below` moves alone
         const auto ab = static_cast<std::size_t>(p.above), be = static_cast<std::size_t>(p.below);
         if (up < 0) {
             alone[ab] += up;
@@ -772,8 +823,9 @@ bool Rows::tie_humps(const std::vector<int>& row) {
 std::size_t Rows::descend(std::vector<int>& row) const {
     std::size_t moves = 0;
     std::vector<char> up, down;
+    Scratch scratch;
     for (int round = 0; round < 200; ++round) {
-        const Cost gain_up = best_move(row, +1, up), gain_down = best_move(row, -1, down);
+        const Cost gain_up = best_move(row, +1, up, scratch), gain_down = best_move(row, -1, down, scratch);
         if (gain_up <= 0 && gain_down <= 0) break;
         bool take_up = gain_up > gain_down;
         if (gain_up == gain_down) take_up = std::count(up.begin(), up.end(), 1) <= std::count(down.begin(), down.end(), 1);
@@ -877,6 +929,133 @@ std::optional<Work> straighten_streets(const Work& from, const std::vector<NearR
         if (all) return on_units(base, rows, row, moves);
     }
     return std::nullopt;
+}
+
+std::vector<StraightWay> straight_ways(const Work& w, const std::vector<std::uint32_t>& back) {
+    constexpr double sample = 40.0;   // metres of each way from the switch: past the point's own curve
+    constexpr double apart = 0.02;    // the straight way turns so much less than the other, radians
+    constexpr double longest = 300.0; // of the short ways to the run with a row
+    // The way from v along e at its start.
+    const auto along = [&](const std::uint32_t v, std::uint32_t e) {
+        std::uint32_t at = v;
+        double left = sample;
+        for (std::size_t n = 0; n < 8 && left > w.edges[e].length && w.nodes[w.other(w.edges[e], at)].kind == Node::Kind::joint; ++n) {
+            left -= w.edges[e].length;
+            at = w.other(w.edges[e], at);
+            const auto& ports = w.nodes[at].ports;
+            const auto next = ports[0] == e ? ports[1] : ports[0];
+            if (next == none) break;
+            e = next;
+        }
+        const auto& E = w.edges[e];
+        const auto& line = E.line;
+        std::array<double, 2> to{w.nodes[v].x, w.nodes[v].z};
+        if (!line.empty()) {
+            double gone = 0.0;
+            const bool from_a = E.a == at;
+            const auto point = [&](const std::size_t k) { return from_a ? line[k] : line[line.size() - 1 - k]; };
+            to = point(0);
+            for (std::size_t k = 1; k < line.size() && gone < left; ++k) {
+                gone += std::hypot(point(k)[0] - point(k - 1)[0], point(k)[1] - point(k - 1)[1]);
+                to = point(k);
+            }
+        }
+        const double x = to[0] - w.nodes[v].x, z = to[1] - w.nodes[v].z, l = std::hypot(x, z);
+        return l > 1e-6 ? std::array<double, 2>{x / l, z / l} : std::array<double, 2>{0.0, 0.0};
+    };
+    // The way that goes straight on over a switch: plus or minus; 0: neither.
+    const auto straight = [&](const std::uint32_t v) {
+        const auto& n = w.nodes[v];
+        if (n.kind != Node::Kind::switch_ || n.ports[0] == none || n.ports[1] == none || n.ports[2] == none) return 0;
+        const auto stem = along(v, n.ports[0]);
+        double turn[3] = {};
+        for (const int k : {1, 2}) {
+            const auto to = along(v, n.ports[k]);
+            turn[k] = std::abs(std::atan2(stem[0] * to[1] - stem[1] * to[0], -stem[0] * to[0] - stem[1] * to[1]));
+        }
+        return std::abs(turn[1] - turn[2]) < apart ? 0 : turn[1] < turn[2] ? 1 : 2;
+    };
+    // The runs with a row of their own that way from v, straight on over the switches between, to a numbered track;
+    // `beside`: where the line ends at a switch it comes to by a branch, the short way that leaves it by the other.
+    const auto walk = [&](std::uint32_t v, std::uint32_t e, std::vector<std::uint32_t>& beside) {
+        std::vector<std::uint32_t> out;
+        double metres = 0.0; // of short ways with no number
+        for (std::size_t n = 0; n < w.runs.size(); ++n) {
+            const auto r = w.edges[e].run;
+            if (r == none || w.main_edges[e]) return out;
+            const auto& R = w.runs[r];
+            if (R.first == R.last || std::find(out.begin(), out.end(), r) != out.end()) return out;
+            if (R.track < 0 && (metres += R.length) > longest) return out;
+            if (R.unit >= 0) out.push_back(r);
+            if (R.track >= 0) return out;
+            const bool from_first = R.first == v;
+            v = from_first ? R.last : R.first;
+            const auto came = from_first ? R.edges.back() : R.edges.front();
+            const int on = straight(v);
+            if (on == 0) return out;
+            const auto& ports = w.nodes[v].ports;
+            if (came == ports[0]) e = ports[on];
+            else if (came == ports[on]) e = ports[0];
+            else {
+                const auto o = w.edges[ports[on]].run;
+                if (o != none && !w.main_edges[ports[on]] && w.runs[o].unit >= 0 && w.runs[o].track < 0 && w.runs[o].length <= longest / 2) beside.push_back(o);
+                return out;
+            }
+        }
+        return out;
+    };
+    std::vector<StraightWay> out;
+    for (const auto v : back) {
+        const int on = straight(v);
+        if (on == 0) continue;
+        StraightWay way;
+        way.node = v;
+        way.runs = walk(v, w.nodes[v].ports[0], way.beside);
+        const auto past = walk(v, w.nodes[v].ports[on], way.beside);
+        if (way.runs.empty() || past.empty() || way.runs.front() == past.front()) continue;
+        std::reverse(way.runs.begin(), way.runs.end());
+        way.by = way.runs.size() - 1;
+        way.runs.insert(way.runs.end(), past.begin(), past.end());
+        const auto row = [&](const std::uint32_t r) { return w.units[static_cast<std::size_t>(w.runs[r].unit)].row; };
+        if (row(way.runs[way.by]) != row(past.front())) out.push_back(std::move(way));
+    }
+    return out;
+}
+
+std::optional<Work> level_ways(const Work& from, const std::vector<NearRuns>& near, NearGapMoves& moves,
+                               const std::vector<std::vector<std::uint32_t>>& mains, const std::vector<StraightWay>& ways, const bool whole, const bool slants) {
+    moves = {};
+    Work base = from;
+    for (const auto& way : ways)
+        for (const auto r : way.beside) {
+            auto& R = base.runs[r];
+            if (!slants || R.unit < 0) continue;
+            std::erase(base.units[static_cast<std::size_t>(R.unit)].runs, r);
+            R.unit = -1;
+        }
+    Rows rows(base, near, {}, mains, false);
+    rows.add_climbs(base, mains);
+    if (!base.streets.empty()) rows.add_streets(base);
+    std::vector<std::pair<int, int>> level;
+    for (const auto& way : ways)
+        for (std::size_t k = whole ? 0 : way.by; k + 1 < way.runs.size() && (whole || k == way.by); ++k) {
+            const int a = rows.piece_of[way.runs[k]], b = rows.piece_of[way.runs[k + 1]];
+            if (a < 0 || b < 0) return std::nullopt;
+            if (a == b) continue;
+            level.emplace_back(a, b);
+            Rows::Pair p;
+            p.below = a;
+            p.above = b;
+            p.order = false;
+            p.step.emplace_back(0, street_cost / 2); // over all the metres, under a ladder's
+            rows.terms.push_back(std::move(p));
+        }
+    std::vector<int> row;
+    for (const auto& p : rows.pieces) row.push_back(p.row);
+    moves.moves = rows.solve(row);
+    for (const auto& [a, b] : level)
+        if (row[static_cast<std::size_t>(a)] != row[static_cast<std::size_t>(b)]) return std::nullopt;
+    return on_units(base, rows, row, moves);
 }
 
 long long rows_cost(const Work& w, const std::vector<std::vector<std::uint32_t>>& mains) {

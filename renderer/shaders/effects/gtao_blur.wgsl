@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The blur (2026-11-21): a group's tile of the occlusion and of the view
 // depth read once into its shared memory, the taps from there.
 @group(0) @binding(0) var<uniform> effects: Effects;

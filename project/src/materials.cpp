@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/project/materials.hpp>
 
 #include <algorithm>
@@ -81,6 +85,23 @@ std::string colour_picture(const formats::MaterialPatch& material) {
     return formats::encode_png(side, side, pixels);
 }
 
+formats::MaterialPatch placed_material(formats::MaterialPatch shared, const std::string_view file, const std::string_view from, const std::string_view to) {
+    auto patch = formats::whole_material(std::move(shared));
+    const auto folder = std::string(from) + std::string(folder_of(file));
+    if (patch.base_color && patch.base_color->path.empty()) {
+        // No picture: its colour's, made beside it, the colour in it.
+        patch.base_color->path = colour_picture_name(file.substr(file.rfind('/') + 1));
+        patch.base_color_factor = std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    for (auto* map : {&patch.base_color, &patch.orm, &patch.ao_map, &patch.roughness_map, &patch.metallic_map, &patch.normal, &patch.emissive, &patch.height,
+                      &patch.snow, &patch.mask})
+        if (*map) {
+            (*map)->path = rebased_path((*map)->path, folder, to);
+            (*map)->from.clear(); // from what names it now
+        }
+    return patch;
+}
+
 WrittenOut write_out_materials(const std::string_view text, const std::string_view source,
                                const std::function<std::optional<std::string>(std::string_view file)>& read) {
     WrittenOut out{.text = std::string(text)};
@@ -110,18 +131,7 @@ WrittenOut write_out_materials(const std::string_view text, const std::string_vi
             } else if (auto parsed = formats::parse_material(*bytes, name, true); !parsed.ok()) {
                 say(out.notes, assets::ImportText::shared_unread, {parsed.error});
             } else {
-                auto patch = formats::whole_material(std::move(parsed.patch));
-                const auto from = std::string(folder) + std::string(folder_of(name));
-                if (patch.base_color && patch.base_color->path.empty()) {
-                    // No picture: its colour's, made beside it, the colour in it.
-                    patch.base_color->path = name.substr(name.rfind('/') + 1);
-                    patch.base_color->path = colour_picture_name(patch.base_color->path);
-                    patch.base_color_factor = std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f};
-                }
-                for (auto* map : {&patch.base_color, &patch.orm, &patch.ao_map, &patch.roughness_map, &patch.metallic_map, &patch.normal, &patch.emissive,
-                                  &patch.height, &patch.snow, &patch.mask})
-                    if (*map) (*map)->path = rebased_path((*map)->path, from, folder);
-                at->second.patch = std::move(patch);
+                at->second.patch = placed_material(std::move(parsed.patch), name, folder, folder);
             }
         }
         if (!at->second.patch) continue;

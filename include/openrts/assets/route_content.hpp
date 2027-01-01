@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A route's content as the game and the server read it (docs/editor.md,
@@ -34,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -109,6 +114,8 @@ public:
     // A built route's track objects placed in a tile (above; none on a
     // route without a track scene).
     [[nodiscard]] std::vector<formats::WorldObjectPlacement> track_placements(std::int32_t tile_x, std::int32_t tile_z) const;
+    // The tiles whose blocks the build made into models (project/block_models.hpp).
+    [[nodiscard]] std::set<TileKey> block_tiles() const;
 
     // The editor's live world (docs/editor.md, 3.1): while it works on this
     // route's project, a tile set here is what every reader gets instead of
@@ -117,6 +124,11 @@ public:
     // revision() grew.
     void set_live(bool on);
     void set_live_tile(std::int32_t tile_x, std::int32_t tile_z, std::shared_ptr<const formats::WorldTile> tile);
+    // The shape of an object the game was told of before its tile is set (in
+    // the middle of a step of the editor's: something put, dragged), for the
+    // loader; null: none. Till the tile is set.
+    void set_live_structure(std::int32_t tile_x, std::int32_t tile_z, std::uint32_t uid, std::shared_ptr<const formats::StructureShape> shape);
+    [[nodiscard]] std::shared_ptr<const formats::StructureShape> live_structure(const core::VirtualPath& world_file, std::uint32_t uid) const;
     void clear_live();
     [[nodiscard]] bool live() const;
     [[nodiscard]] std::uint64_t revision() const;
@@ -140,6 +152,9 @@ private:
 // for the dispatchers' diagrams (signalling/route_crossings.hpp) where nobody walks the whole world.
 [[nodiscard]] std::vector<formats::WorldObjectPlacement> level_crossing_objects(const core::Vfs& vfs, const core::VirtualPath& route,
                                                                                 const formats::TrackDatabase& tdb);
+// The Signal objects of these tiles ({x, z}): for the signals a map's signalling.json5 names (signalling_file.hpp).
+[[nodiscard]] std::vector<formats::WorldObjectPlacement> signal_objects(const core::Vfs& vfs, const core::VirtualPath& route,
+                                                                        const std::set<std::pair<std::int32_t, std::int32_t>>& tiles);
 
 // A world file's name, w-012345+014567.w (MSTS: x then z, signed, 6 digits).
 [[nodiscard]] std::string world_file_name(std::int32_t tile_x, std::int32_t tile_z);

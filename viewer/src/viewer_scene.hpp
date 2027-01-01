@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #ifdef OPENRTS_HAS_WGPU
@@ -33,14 +37,18 @@
 #include <openrts/renderer/model_renderer.hpp>
 #include <openrts/renderer/route_streamer.hpp>
 #include <openrts/renderer/rts_sky.hpp>
+#include <openrts/renderer/ground_mist.hpp>
+#include <openrts/renderer/lamp_air.hpp>
 #include <openrts/renderer/light_shafts.hpp>
 #include <openrts/renderer/scene_effects.hpp>
+#include <openrts/renderer/side_mirrors.hpp>
 
 #include "key_repeat.hpp"
 
 #include "camera.hpp"
 
 namespace openrts::editor {
+struct SignalsShown;
 class UndoStack;
 struct TerrainUpdate;
 struct PlayStart;
@@ -69,6 +77,9 @@ struct FrameView {
     // wanted (0: none).
     WGPUBindGroup effects = nullptr;
     float shadow_range = 0.0f;
+    // The rain's shelters drawn from above this frame: the still casters
+    // within this distance (SceneEffects::cover_range; 0: not drawn).
+    float cover_range = 0.0f;
     // Workers the scene may spread its culling over (nullptr: none).
     renderer::TaskPool* pool = nullptr;
 };
@@ -159,6 +170,14 @@ struct SceneInput {
     // The lamps' strength by day the last frame drew them with
     // (SceneEffects stats): the drops and flakes in their beams the same.
     float lamp_strength = 1.0f;
+    // The new renderer: the signals' lenses light the track
+    // (SceneEffectSettings::signal_lamps), and the sky's and the sun's light
+    // on it (SceneEffectStats::light): by day they light nothing.
+    bool signal_lamps = false;
+    float light_on_ground = 0.0f;
+    // The new renderer: the signals' lamps warm up and cool down
+    // (SceneEffectSettings::gradual_signals).
+    bool gradual_signals = false;
     bool step_up = false;        // Up arrow held (shape scenes: animation frames)
     bool step_down = false;      // Down arrow held
     bool toggle_follow = false;  // V
@@ -347,6 +366,16 @@ public:
     // what writes none (ModelRenderer::render, `after_solids`): the ground.
     virtual void draw_after_solids(WGPURenderPassEncoder, const FrameView&) {}
     virtual void submit(renderer::ModelRenderer& renderer, const FrameView& frame) = 0;
+    // The trains' side mirrors (renderer/side_mirrors.hpp): shown as mirrors
+    // or not (the setting); those within `distance` of the eye, where they
+    // are this frame. submit_mirror() gives the models seen in mirror `id`,
+    // draw_mirror() draws the scene into its image: both before the frame's
+    // own submit(), in a submission of their own, and nothing the frame keeps
+    // or steps is touched by them.
+    virtual void show_side_mirrors(bool) {}
+    [[nodiscard]] virtual std::vector<renderer::MirrorGlass> side_mirrors(const glm::vec3& /*eye*/, float /*distance*/) { return {}; }
+    virtual void submit_mirror(renderer::ModelRenderer&, const FrameView&, std::uint64_t /*id*/, float /*draw_distance*/) {}
+    virtual void draw_mirror(WGPURenderPassEncoder, renderer::ModelRenderer&, const FrameView&) {}
     // Draws after the models (debug overlays such as the track network).
     virtual void draw_foreground(WGPURenderPassEncoder, const FrameView&) {}
     // In the main pass after the opaque models, before the translucent ones
@@ -462,6 +491,14 @@ public:
     [[nodiscard]] virtual bool networked() const { return false; }
     // A network game's player with no train of his own (nothing of his to save).
     [[nodiscard]] virtual bool networked_without_train() const { return false; }
+    // The driver's tape on the Esc menu's Exit page (tape_handin.hpp): what
+    // is offered or how it goes; none: no tape, or a server that takes none.
+    struct TapeRow {
+        std::string label, note;
+        bool window = false; // chosen, its window shows it: the menu closes
+    };
+    [[nodiscard]] virtual std::optional<TapeRow> tape_row() const { return std::nullopt; }
+    virtual void tape_row_chosen() {}
     // The script mods' world in this scene (game_mods_world.hpp: its trains,
     // track, ground, weather); nullptr: none.
     [[nodiscard]] virtual GameModWorld* mod_world() { return nullptr; }
@@ -487,6 +524,8 @@ public:
     // The script mods' world objects with a model this frame (stage 4,
     // mod_objects_view.hpp): drawn with the route's.
     virtual void set_mod_objects(std::vector<mods::DrawnObject> /*objects*/) {}
+    // How those with bones are since it was last taken (ModObjectsView::take_news).
+    [[nodiscard]] virtual std::vector<mods::AnimationNews> take_mod_animations() { return {}; }
     // Their lights this frame (stage 6, render.Light): with the scene's
     // further lights, after the train's.
     virtual void set_mod_lights(std::vector<mods::DrawnLight> /*lights*/) {}
@@ -554,6 +593,8 @@ public:
     [[nodiscard]] virtual std::optional<std::pair<glm::vec3, float>> editor_track_near(const glm::vec3& /*local*/, float /*metres*/) const {
         return std::nullopt;
     }
+    // The lamps of the editor's signals in place of the game's (Bridge::show_signals).
+    virtual void show_signals(std::shared_ptr<const editor::SignalsShown> /*signals*/) {}
     [[nodiscard]] virtual std::optional<std::pair<glm::vec3, glm::vec3>> editor_model_box(const EditorObjectId&) const { return std::nullopt; }
     // The consist editor's "Show on the track" (docs/consist-editor.md): the
     // .con at `file` put down as a standing, sleeping train on the track
@@ -702,6 +743,21 @@ public:
     [[nodiscard]] virtual std::optional<renderer::LightShaftRoom> light_shaft_room() const { return std::nullopt; }
     // The lamps' beams in the falling snow or rain this frame (none: clear).
     [[nodiscard]] virtual renderer::LightShaftBeams light_shaft_beams() const { return {}; }
+    // How much of the lamps' light the air scatters, per metre, by the
+    // weather, the season and the hour (renderer::air_scattering), the mist
+    // `mist` times as thick (SceneEffectSettings::mist); 0: none. Its layer
+    // on the ground apart: mist().
+    [[nodiscard]] virtual float lamp_air(float mist) const {
+        static_cast<void>(mist);
+        return 0.0f;
+    }
+    // The map the morning's low patches lie on (ground_mist.hpp), the eye in
+    // it filled in; null while there are none.
+    virtual void fill_ground_mist(renderer::GroundMistFrame& /*frame*/) const {}
+    [[nodiscard]] virtual const renderer::SceneMist& mist() const {
+        static const renderer::SceneMist none;
+        return none;
+    }
     // In flight: the sphere the lamps' shadows cover, where the camera looks
     // (nullopt: the shadow focus, or around the view).
     [[nodiscard]] virtual std::optional<renderer::ShadowFocus> lamp_shadow_focus(const ViewerCamera&) const { return std::nullopt; }

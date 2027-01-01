@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "openrts/renderer/ray_scene.hpp"
 
 #include "shader_code.hpp"
@@ -458,7 +462,7 @@ glm::vec3 RayScene::texture_mean(const std::string& key, const std::uint8_t cuto
     return mean;
 }
 
-void RayScene::add(const WGPUBlas blas, const glm::mat4& m, const std::uint32_t custom, const std::uint32_t owner) {
+void RayScene::add(const WGPUBlas blas, const glm::mat4& m, const std::uint32_t custom, const std::uint32_t owner, const std::uint32_t mask) {
     if (!instances_ || !blas || count_ >= max_instances) return;
     if (count_ < owners_.size()) owners_[count_] = owner;
     auto& instance = instances_[count_++];
@@ -468,7 +472,7 @@ void RayScene::add(const WGPUBlas blas, const glm::mat4& m, const std::uint32_t 
         for (int column = 0; column < 4; ++column) instance.transform[row * 4 + column] = m[column][row];
     }
     instance.customData = custom & 0xFFFFFFu;
-    instance.mask = 0xFF;
+    instance.mask = static_cast<decltype(instance.mask)>(mask);
 }
 
 void RayScene::build(const WGPUDevice device, const WGPUBlasBuildEntry* blas, const std::size_t blas_count) {

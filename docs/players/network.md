@@ -43,11 +43,24 @@ instead: `91.231.182.3:800`. It is the same server.
 - **Voice on the radio:** hold the forward side mouse button. Another key
   can be chosen in the chat's "Voice settings". A dispatcher may have his
   own radio zone: whoever is outside it, he does not hear.
+- **Two radio channels:** the train one, everyone's at first, heard within
+  10 km, and the station one, for shunting, within 4 km. The "Channel: …"
+  button in the chat's window or Shift+Delete switches; you talk, call and
+  hear on the one chosen ("Voice settings" → "Hear both radio channels"). On
+  a server of v0.81.0 or older there is the train channel alone.
 - **Aloud:** hold the right Ctrl: heard only by those nearby, within 50 m.
 - **A radio call:** Delete: those who would hear you get a tone and see
   "Calling: …" on their screens.
 - **Your train is saved:** Esc → "Saves". When you join next time, you
   are offered it back.
+- **The tape for decoding:** the speed recorder's tape is kept by itself. At
+  the trip's end press "Send for decoding" in the window that opens (or
+  Esc → "Exit" on the way): the server checks the tape and shows you what
+  it found; its owner sees it too.
+- **A signal shows a wrong light:** press «Ошибка СЦБ…» on the F4 card, or
+  right-click the signal on the map. Say in a line what is wrong: the server
+  keeps the last five minutes, and it can be looked into. Only where the
+  server runs openRTS's interlocking.
 - In a network game the server sets the time, its speed and the weather:
   your own environment settings are then greyed out.
 

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The shadows by rays (ray_scene.hpp), from the camera's pre-pass depth, a
 // pixel at a time, into the mask the main pass reads (common/ray_shadow):
 //   a: the sun's colour through glass (bits 0-23), bit 24 its ray traced;

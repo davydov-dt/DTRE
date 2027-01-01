@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-rt-probe (docs/ray-tracing.md): a ray query check of openRTS's wgpu-native: one triangle in a BLAS,
 // a TLAS of it, a compute shader shooting two rays (one at it, one past it).
 #include <cstdio>

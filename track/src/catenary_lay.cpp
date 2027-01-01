@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/track/catenary_lay.hpp>
 
 #include <algorithm>
@@ -135,6 +139,14 @@ public:
     CatenaryLaid lay() {
         choose_side();
         double from = 0.0, to = way_.length;
+        // An end put by hand stays where it is.
+        std::array<const CatenarySupport*, 2> ends{};
+        for (const auto& support : ask_.held)
+            if (const auto at = way_.at({support.track.id, support.path, support.distance}); at && (*at < 0.005 || *at > way_.length - 0.005)) {
+                const bool end = *at > way_.length * 0.5;
+                ends[end ? 1 : 0] = &support;
+                (end ? last_ : first_) = end ? way_.length : 0.0;
+            }
         for (double d = 0.0; d <= (std::min)(end_moves, way_.length / 4.0); d += 1.0) {
             if (!first_ && stand(d)) first_ = d;
             if (!last_ && stand(way_.length - d)) last_ = way_.length - d;
@@ -183,15 +195,20 @@ public:
             const double s = from + mast.at;
             const auto known = std::find_if(held.begin(), held.end(), [&](const auto& h) { return std::abs(h.first - s) < 0.005; });
             auto put = catenary_support(way_.place(s), mast.stand);
-            if (known != held.end()) {
-                put.side = known->second->side;
-                put.away = known->second->away;
-                put.held = true;
+            const auto* by_hand = known != held.end() ? known->second : i == 0 ? ends[0] : i + 1 == plan.masts.size() ? ends[1] : nullptr;
+            if (by_hand) {
+                auto kept = *by_hand;
+                kept.track = put.track;
+                kept.path = put.path;
+                kept.distance = put.distance;
+                kept.place = put.place;
+                kept.held = true;
+                put = std::move(kept);
             } else if (mast.blocked) {
                 out.blocked.push_back(i);
             }
             // An end's mast carries the wires' pull: a little farther off.
-            if ((i == 0 || i + 1 == plan.masts.size()) && put.away < catenary_anchor_away)
+            if (!by_hand && (i == 0 || i + 1 == plan.masts.size()) && put.away < catenary_anchor_away)
                 if (const auto room = ground_.room(way_, s, mast.stand.side, catenary_anchor_away, true); room.stand) put.away = room.stand->away;
             put.away = std::round(put.away * 100.0) / 100.0;
             out.supports.push_back(put);
@@ -256,7 +273,7 @@ std::vector<CatenaryFault> catenary_faults(const scene::Object& object, const Pi
     std::vector<CatenaryFault> out;
     const auto* line = object.get<TrackCatenary>();
     if (!line) return out;
-    if (line->supports.size() < 2) {
+    if (line->supports.empty()) {
         out.push_back({.kind = Kind::too_few, .position = object.transform().position});
         return out;
     }
@@ -282,6 +299,8 @@ std::vector<CatenaryFault> catenary_faults(const scene::Object& object, const Pi
                 near.track = ways.index().entries[track.entry].track;
             }
         if (near.value < catenary_away_least - 0.05) out.push_back(near);
+        if (post.contact_at.y > 0.0 && !post.anchor && std::abs(post.stagger) > catenary_aside_straight + 0.05)
+            out.push_back({.kind = Kind::wire_off, .mast = i, .value = std::abs(post.stagger), .limit = catenary_aside_straight, .position = mast});
         if (i + 1 == posts.size() || !posts[i + 1]) continue;
         const auto& next = line->supports[i + 1];
         const auto middle = (post.pose.position + posts[i + 1]->pose.position) * 0.5;
@@ -307,6 +326,7 @@ CatenaryFaultText catenary_fault_text(const CatenaryFault& fault) {
     case Kind::too_near: return {"its mast %s is %s m from a track, %s m at least", {mast, metres((std::max)(fault.value, 0.0), 2), metres(fault.limit, 1)}};
     case Kind::too_long: return {"the span from its mast %s to %s is %s m, %s m at most there", {mast, next, metres(fault.value, 0), metres(fault.limit, 0)}};
     case Kind::too_few: return {"it has no masts", {}};
+    case Kind::wire_off: return {"the contact wire at its mast %s is %s m from the track's middle, %s m at most", {mast, metres(fault.value, 2), metres(fault.limit, 1)}};
     }
     return {};
 }

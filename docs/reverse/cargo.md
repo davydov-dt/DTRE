@@ -290,7 +290,7 @@ is animated.
 
 Done 2026-11-25..26 (`cargo.md`): stages 1–6 (with fuel and sand,
 sounds, the network, the cranes' lowering and nodes, the cars'
-LoadingAnimation); left: stage 7.
+LoadingAnimation); stage 7 on 2026-12-30 (`cargo.md`, "Works").
 
 Plan (request 2026-11-25-1: twelve bulk cargos of openRTS's own and the
 loading itself, animated):

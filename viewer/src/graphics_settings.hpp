@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The graphics settings the start menu and the game's panel both show, as
@@ -22,6 +26,16 @@ namespace openrts::viewer {
 // the nearest below (at least 1).
 [[nodiscard]] constexpr std::uint32_t valid_msaa_samples(const int wanted) noexcept {
     return wanted >= 8 ? 8u : wanted >= 4 ? 4u : wanted >= 2 ? 2u : 1u;
+}
+
+// GraphicsSettings::platform_people as it is shown.
+[[nodiscard]] constexpr int platform_people_shown(const int setting, const bool new_renderer) noexcept {
+    return setting < 0 ? (new_renderer ? 1 : 0) : setting > 2 ? 2 : setting;
+}
+
+// GraphicsSettings::side_mirrors as it is shown.
+[[nodiscard]] constexpr int side_mirrors_shown(const int setting, const bool new_renderer) noexcept {
+    return setting < 0 ? (new_renderer ? 1 : 0) : setting > 2 ? 2 : setting;
 }
 
 struct GraphicsSettings {
@@ -84,6 +98,14 @@ struct GraphicsSettings {
     float grass_density = 0.25f; // 0.1..2
     float grass_reach = 120.0f;  // m, 20..200
     float world_draw_distance = 1800.0f; // m, 500..4000 (world_draw_distance)
+    // The motionless people on the platforms (platform_people.hpp; key
+    // platform_people): 0 none, 1 few, 2 many; -1 as the renderer has it
+    // (platform_people_shown): few in the new one, none in RTS's.
+    int platform_people = -1;
+    // The trains' side mirrors (renderer/side_mirrors.hpp; key side_mirrors):
+    // 0 off, 1 ordinary, 2 detailed; -1 as the renderer has it
+    // (side_mirrors_shown): ordinary in the new one, off in RTS's.
+    int side_mirrors = -1;
     bool signal_lights_real_size = true;
     // The models' night textures (TEXTURES\NIGHT, ESD_Alternative_Texture)
     // at night, as RTS; off: the day's, lit by the lamps (night_textures).

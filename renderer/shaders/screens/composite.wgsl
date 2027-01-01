@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A screen's image on the panel: linear premultiplied back to the display's
 // encoding, blended as RTS blends (straight alpha, display values).
 struct Frame {

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <array>
@@ -22,6 +26,8 @@
 #include <openrts/formats/shape_binary.hpp>
 #include <openrts/formats/shape_description.hpp>
 #include <openrts/renderer/fog_ring.hpp>
+#include <openrts/renderer/mist.hpp>
+#include <openrts/renderer/wet_places.hpp>
 #include <openrts/formats/material.hpp>
 #include <openrts/renderer/model_assets.hpp>
 
@@ -30,6 +36,8 @@
 #endif
 
 namespace openrts::renderer {
+
+struct GroundMistMap;
 
 // Scene lighting in the form the RTS shape shader consumes as Light[0]
 // (the sun) plus its fog block. Colours are RGBA in 0..1.
@@ -64,6 +72,14 @@ struct ModelExtraLight {
     // seen in the air, LightShaftBeams). False: surfaces only (a train's
     // fill light the content puts metres off the car, openRTS 2026-12-05).
     bool in_air = true;
+    // Its light in the air by the lamps' own pass (lamp_air.hpp), a factor:
+    // a lamp of the scenery goes out of the air softly before its distance
+    // leaves it out altogether.
+    float air = 1.0f;
+    // A signal's lens (signal_lamp.hpp): it lights the track and the air,
+    // not the falling rain and snow (eight lamps at most light them: a
+    // throat's signals would take the floodlights' places).
+    bool signal = false;
 };
 
 // A light's own reach as a sphere round the lamp (its shape's: a cone's by
@@ -118,6 +134,9 @@ struct LightRings {
     void reset(const glm::vec3& camera, float max_light_distance, float view_distance);
     // Adds a light whose reach is a sphere at `centre`.
     void add(const ModelExtraLight& light, const glm::vec3& centre, float reach);
+    // A light for the clusters alone (the new renderer's own, a signal's
+    // lens): in `all`, in no ring, so what the rings light stays as it is.
+    void add_clustered(const ModelExtraLight& light, const glm::vec3& centre, float reach) { all.push_back({light, centre, reach}); }
     // The ring an object (bounding sphere) takes.
     [[nodiscard]] std::uint32_t ring_for(const glm::vec3& centre, float radius) const noexcept;
     // Distinct lights placed (a light in several rings counts once).
@@ -235,6 +254,13 @@ struct ModelLighting {
     float fog_end = 0.0f; // <= 0 disables fog
     // openRTS's sky: the fog's colour by direction (off: fog_colour everywhere).
     FogRing fog_ring;
+    // openRTS's mist (mist.hpp), as the weather makes it: SceneEffects draws
+    // it by the player's strength (SceneEffectSettings::mist).
+    SceneMist mist;
+    // How wet what lies open is (wet_places.hpp), as the weather makes it.
+    SceneWet wet;
+    // The ground round the eye its puddles go by (none: as on the flat).
+    std::shared_ptr<const GroundMistMap> wet_ground;
     LightRings light_rings; // the further lights (RTS Shader.NumLights 10, the sun first)
     // Lamps of the cab or salon the player is in (RTS LightsInt): kind 4 cone,
     // 2 sphere, 3 box; up to max_interior_lights.
@@ -295,6 +321,9 @@ struct ModelFrameContext {
     glm::vec3 camera_position{};
     ModelLighting lighting{};
     bool cull_ranges = false;
+    // A second view of the same frame (a side mirror's): the ray scene, the
+    // frame's one, is left to the frame's own.
+    bool second_view = false;
 };
 
 using ModelTransform = glm::mat4;
@@ -352,6 +381,22 @@ struct NodeAdjustment {
     // RTS looks the state up by the primitive's own matrix, so the node's
     // children still show (a zero `local` would hide them too).
     bool hidden = false;
+};
+
+// How a model held by bones stands (docs/animation.md): what each of its
+// rig's bones does to the vertices tied to it (anim::Figure::bones). Nothing
+// for a bone: as at rest.
+struct BonePose {
+    std::span<const anim::Matrix34> bones;
+    // As it was drawn a frame ago, for the screen's motion (the TAA, DLSS);
+    // empty: the same.
+    std::span<const anim::Matrix34> before;
+    // Where the model itself stood a frame ago (this frame's route space);
+    // none: where it stands.
+    std::optional<ModelTransform> stood;
+    // Another number for another pose, never 0: the shadow maps are kept
+    // while nothing that moves changed. 0: worked out of the matrices.
+    std::uint64_t stamp = 0;
 };
 
 // RTS object pass of an instance (the object's pass byte, 0x408574).
@@ -430,14 +475,24 @@ public:
     [[nodiscard]] ModelAnimationInfo animation() const noexcept;
     // Matrices (with names), hierarchy and animations of the shape.
     [[nodiscard]] const assets::Model* rig() const noexcept;
+    // The skeleton its bones hang on and its clips (docs/animation.md);
+    // none: no vertex of it is held by bones.
+    [[nodiscard]] std::shared_ptr<const anim::Rig> skeleton() const noexcept;
     // Where a car's shape would carry the shared tail disc (assets/tail_disc.hpp).
     [[nodiscard]] assets::TailDiscPlaces tail_discs() const noexcept;
+    // A car's side mirrors, as its shape shows them (assets/mirror_faces.hpp);
+    // what its companion says of them is not in it.
+    [[nodiscard]] std::span<const assets::MirrorFace> mirrors() const noexcept;
     // Choosing it by its mesh: where a ray (in the shape's space; `direction`
     // need not be of length 1, the answer is in its steps) first meets a
     // triangle of the nearest distance level at rest, either face; nullopt
     // when it misses. has_pick_mesh: there are triangles to test.
     [[nodiscard]] bool has_pick_mesh() const noexcept;
     [[nodiscard]] std::optional<float> ray_hit(const glm::vec3& origin, const glm::vec3& direction) const noexcept;
+    // A car's glass (a TRAINS/ shape's; else none): the nearest level's
+    // blended triangles that write depth and are seen through, at rest, in the
+    // shape's space, three points each (renderer/lamp_panes.hpp).
+    [[nodiscard]] std::span<const glm::vec3> panes() const noexcept;
     // A WHEELS* node's wheel as drawn (formats::shape_wheels: its height and
     // its rim); none for other nodes or one that draws nothing. Rolling
     // stock puts the drawn wheel on the rails with it where the file's
@@ -596,6 +651,9 @@ public:
     // ... with some of its images drawn as other textures, in an object pass.
     void submit(RenderModel& model, const ModelTransform& transform, std::span<const NodeAdjustment> adjustments,
                 std::span<const TextureOverride> textures, ObjectPass object_pass = ObjectPass::by_model);
+    // Draws a model held by bones in a pose. The other submits draw one as it
+    // is at rest.
+    void submit(RenderModel& model, const ModelTransform& transform, const BonePose& pose);
     // A texture for overrides: the ACE decoded and uploaded the first time
     // (null when it does not read); kept while something holds it.
     [[nodiscard]] std::shared_ptr<const GpuTexture> texture(const core::Vfs& vfs, const core::VirtualPath& path);
@@ -718,15 +776,25 @@ public:
     // Depth slots: the cascades, the camera, the focus, 8 lamps, the shadow
     // cache's pieces (8 a cascade), its check (a cascade each), the moving
     // models' camera depth, the untraced cascades (one each), the snow's
-    // shelters seen from above (snow_wind.hpp) and the map editor's pick (the last).
-    static constexpr std::uint32_t depth_slots = 57;
+    // shelters seen from above (snow_wind.hpp) and the map editor's pick (the
+    // last); before those two what bones hold (render_motion).
+    static constexpr std::uint32_t depth_slots = 58;
     static constexpr std::uint32_t pick_slot = depth_slots - 1;
     static constexpr std::uint32_t cover_slot = depth_slots - 2;
+    static constexpr std::uint32_t motion_slot = depth_slots - 3; // render_motion()
+    // The motion of what bones hold (BonePose), into the screen's motion
+    // (MotionVectors) where the camera's depth has it in front: a waving arm
+    // moves otherwise than the ground behind it. `steady` this frame's
+    // view-projection without the jitter, `last` the last frame's. After
+    // prepare(); has_posed(): there is any to draw.
+    [[nodiscard]] bool has_posed() const noexcept;
+    void render_motion(WGPURenderPassEncoder pass, const glm::mat4& view_projection, const glm::mat4& steady, const glm::mat4& last);
     // The last frame's instances' owners (set_owner) by index, for a pick
     // (its ids are instance indices + 1): copied when the pick is drawn.
     [[nodiscard]] std::vector<std::uint32_t> instance_owners() const;
     // An instance out of view that casts a shadow into it: shadow passes only.
     void submit_shadow_caster(RenderModel& model, const ModelTransform& transform);
+    void submit_shadow_caster(RenderModel& model, const ModelTransform& transform, const BonePose& pose);
     // Group 2 of the experimental path (SceneEffects::bind_group); nullptr: a
     // built-in one with every effect off. `ordinary`: SceneEffects::ordinary,
     // without which nothing is drawn by the short shader (plain_shaders).
@@ -747,6 +815,7 @@ public:
 private:
     void work_out_still(std::size_t index, const StillObject& object);
     void submit_posed(RenderModel& model, const ModelTransform& transform, std::span<const NodeAdjustment> adjustments);
+    void enqueue(RenderModel& model, const ModelTransform& transform);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

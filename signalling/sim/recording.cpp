@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Recordings and snapshots (include/openrts/signalling/sim/recording.hpp).
 
 #include <openrts/signalling/sim/recording.hpp>
@@ -6,8 +10,6 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
-#include <map>
-#include <sstream>
 
 namespace openrts::signalling::sim {
 
@@ -255,36 +257,7 @@ std::unique_ptr<Simulator> read_snapshot(std::string_view text, std::shared_ptr<
 }
 
 std::vector<std::string> state_difference(const std::string& before, const std::string& after, std::size_t limit) {
-    const auto lines = [](const std::string& text) {
-        std::vector<std::string> out;
-        std::istringstream in(text);
-        for (std::string line; std::getline(in, line);) {
-            const auto first = line.find_first_not_of(' ');
-            if (first != std::string::npos) out.push_back(line.substr(first));
-        }
-        return out;
-    };
-    const auto a = lines(before), b = lines(after);
-    std::map<std::string, int> count;
-    for (const auto& line : a) ++count[line];
-    for (const auto& line : b) --count[line];
-    std::vector<std::string> out;
-    for (const auto& line : a)
-        if (count[line] > 0) {
-            --count[line];
-            out.push_back("- " + line);
-        }
-    for (const auto& line : b)
-        if (count[line] < 0) {
-            ++count[line];
-            out.push_back("+ " + line);
-        }
-    if (out.size() > limit) {
-        const auto more = out.size() - limit;
-        out.resize(limit);
-        out.push_back(trf("… and %d more lines", static_cast<int>(more)));
-    }
-    return out;
+    return text_difference(before, after, limit);
 }
 
 } // namespace openrts::signalling::sim

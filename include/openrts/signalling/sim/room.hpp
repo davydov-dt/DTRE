@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A line with several people at its consoles: what a server keeps of a
@@ -16,6 +20,9 @@
 // automation and his sections' stations too.
 
 #include <openrts/diagram/layout.hpp>
+#include <openrts/signalling/case_file.hpp>
+#include <openrts/signalling/coding.hpp>
+#include <openrts/signalling/hump.hpp>
 #include <openrts/signalling/train_papers.hpp>
 #include <openrts/signalling/sim/local_session.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
@@ -119,9 +126,10 @@ struct LineTrain {
     friend bool operator==(const LineTrain&, const LineTrain&) = default;
 };
 // With them the level crossings they close (diagram::LevelCrossing::id): told only while some are not open,
-// an older console passes them over, an older server tells none.
-[[nodiscard]] std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& infra, const diagram::CrossingStates& crossings = {});
-[[nodiscard]] std::string trains_from(std::string_view text, const Infrastructure& infra, std::vector<LineTrain>& out, diagram::CrossingStates* crossings = nullptr);
+// an older console passes them over, an older server tells none. And whose codes are in the rails (`coding`): to a
+// console that joins and when it changes; a text without it leaves what was told before.
+[[nodiscard]] std::string trains_text(const std::vector<LineTrain>& trains, const Infrastructure& infra, const diagram::CrossingStates& crossings = {}, const CodedLine* coding = nullptr);
+[[nodiscard]] std::string trains_from(std::string_view text, const Infrastructure& infra, std::vector<LineTrain>& out, diagram::CrossingStates* crossings = nullptr, CodedLine* coding = nullptr);
 // A train's number asked by a ДНЦ's console.
 struct NumberAsk {
     std::uint64_t train = 0;
@@ -244,6 +252,8 @@ public:
     void set_trains(std::vector<LineTrain> trains);
     // Its level crossings closing and closed: a change goes out at once.
     void set_crossings(diagram::CrossingStates crossings);
+    // The part of it whose codes in the rails are openRTS's.
+    void set_coding(CodedLine coding);
     // The numbers the ДНЦs' consoles gave to trains; taken by the call.
     struct NumberGiven {
         std::uint32_t user = 0;
@@ -269,6 +279,33 @@ public:
     };
     [[nodiscard]] std::vector<PapersAsked> take_papers_asks();
     void tell(std::uint32_t user, const TrainPapers& papers);
+    // What the consoles asked of the cases (signalling/case_file.hpp): a wrong signal reported, the cases
+    // kept, one of them, the line's last minutes. Taken by the call, answered by tell().
+    struct CaseAsked {
+        std::uint32_t user = 0;
+        std::string name;
+        CaseAsk ask;
+    };
+    [[nodiscard]] std::vector<CaseAsked> take_case_asks();
+    void tell(std::uint32_t user, const CaseAnswer& answer);
+    // The humps of the line (signalling/hump.hpp), by their place in Infrastructure::humps: their ДСПГ sits at a
+    // console of the room, the host tells where the cars are before each step ...
+    void set_hump_cars(std::size_t hump, HumpCars cars);
+    void set_hump_ground(std::size_t hump, std::shared_ptr<const HumpGround> ground); // its slopes, for the retarders that work by themselves
+    void set_hump_code(std::size_t hump, std::string code); // its station's ЕСР code, for the printed sheets
+    // ... and does what comes of it: the retarders whose force is another since the last call, by their number and
+    // the per cent of their greatest; the couplings to be opened.
+    struct Braked {
+        std::uint32_t retarder = 0;
+        std::int32_t percent = 0;
+    };
+    [[nodiscard]] std::vector<Braked> take_braked();
+    struct Uncouple {
+        std::size_t hump = 0;
+        HumpControl::Step::Uncouple what;
+    };
+    [[nodiscard]] std::vector<Uncouple> take_uncouples();
+    [[nodiscard]] const HumpControl* hump(std::size_t index) const; // null: there is none
     // The host frees a person's seat (the server's console): his console stays on the line.
     bool free_seat(std::uint32_t user);
     // What to send, in order; taken by the call.

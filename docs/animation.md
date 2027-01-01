@@ -1,15 +1,139 @@
-# Skeletal animation and the animation controller: a plan
+# Skeletal animation and the animation controller
 
-Status: **a plan only** (2026-12-20, the developer's request: "some features
-come only with bones: write the stage with bones, their animation and an
-animation controller, properly"). No code yet. It builds on the models'
+Status: **stages 1–4 and the first users are built** (2026-12-31, "What is
+built" below): bones, clips, skinning in both renderers, blending, the
+controller, the mods' module `anim`, the people. **The rest is a plan**
+(2026-12-20, the developer's request: "some features come only with bones:
+write the stage with bones, their animation and an animation controller,
+properly"): the procedural nodes, the editor's window, ray-traced skinned
+meshes, crowds from textures. It builds on the models'
 rigid node animation (below), glTF import (`assets.md`), the editor
-(`editor.md`), the mods' API (`mods-api.md`) and the passengers' plan
-(`passengers.md`), whose crowd waits for it.
+(`editor.md`), the graphs (`graphs.md`), the mods' API (`mods-api.md`) and
+the passengers' plan (`passengers.md`).
 
-## What there is today
+## What is built (2026-12-31)
 
-- **Rigid node animation only.** An MSTS `.s` has a hierarchy of nodes
+### A model with bones
+
+- `assets::Model` has a `rig` (`anim::Rig`: joints, bones, clips) and four
+  `influences` a vertex (a bone in a byte, a share in a byte). At most 256
+  bones and 1024 joints. In a built model (`.orc`) they are the sections
+  `SKEL` and `SKIN`; a model without bones has neither, and its triangles go
+  to the video card as before.
+- **glTF**: skins, any number of clips by name; translation, rotation and
+  scale; step, linear and cubic keys; more than four influences brought to
+  the four largest. What glTF has no place for is written in an animation's
+  `extras`:
+
+  ```json
+  { "loop": true, "stride": 1.3, "events": [{ "name": "step", "time": 0.1 }], "curves": { "open": { "times": [0, 1], "values": [0, 1] } } }
+  ```
+
+  `loop`: over and over (when nothing is said, by whether its end is its
+  beginning); `stride`: the metres the feet go over in one turn of a walk on
+  the spot.
+- Clips are kept compressed: rotations in 16 bits a number, keys a straight
+  line already gives left out, with the error counted in millimetres at the
+  bone's end.
+- **An FBX's skeleton is still left out** (`assets.md`): through Blender to
+  glTF.
+
+### The graph: `<model>.animgraph.json5`
+
+A graph as `graphs.md` has it, `kind: "animation"`. It lies beside the model
+under its name (`crane.glb`, `crane.animgraph.json5`); a model with clips and
+no graph plays its first one. The nodes at the top are **layers**, the lowest
+first.
+
+| Node | What | Its properties |
+|---|---|---|
+| `clip` | a clip of the model | `clip`; `speed` (a number or a parameter), `loop`, `start` 0–1, `scatter` (each starts at a place of its own), `spread` (0.1: speeds differ by a tenth), `ground_speed` (a parameter in m/s: the clip goes as fast as its `stride` needs), `travel` (a bone whose way over the ground is taken out and becomes the stride) |
+| `blend1d` | between its nodes by one parameter | `x`, `smooth` (s), `sync` (they step together, on by default), `ground_speed`; each node inside has `value` |
+| `blend2d` | by two | `x`, `y`, the same; `value: [x, y]` |
+| `machine` | one of its nodes, a state | `start`; each inside may have `enter`, `exit`: events; the links are transitions |
+| `random` | one after another, by chance | `time` (the crossfade); each inside has `chance`, `turns`, `enter`, `exit` |
+
+| Transition | |
+|---|---|
+| `from`, `to` | states; `from: "*"`: from any |
+| `when` | conditions, all of them |
+| `after` | not before this much of the state was played (1: its end) |
+| `time`, `curve` | the crossfade, s; `smooth` or `linear` |
+| `sync` | the new state goes on from the same phase |
+| `interrupt` | `any`: another transition may break it off; `forced`: only one from `"*"`; `never` |
+
+| Layer (a node at the top) | |
+|---|---|
+| `layer` | `over` those below or `add` to them |
+| `weight`, `fade` | a number or a parameter, and how fast it follows |
+| `mask` | one of the document's `masks`: `{ name, bones, without, soft }`, bones with all that hangs on them |
+| `base` | an added clip is counted from its beginning (`start`) or from the pose at rest (`rest`) |
+
+- The file is read again as it changes; everybody goes on by the new one from
+  the state of the same name. A wrong file: the reason in the log with the
+  line, the old graph goes on; a model whose first graph is wrong stands at
+  rest.
+- What is by chance is by the figure's own seed: the same for the same one.
+
+### Playing it (C++)
+
+```cpp
+auto figure = figures.make_beside(path, model.skeleton(), seed); // viewer/src/animated_figures.hpp
+figure->body.animator.set("speed", 1.4f);
+figure->body.animator.fire("jolt");
+figure->body.distance = metres;                   // farther ones rest longer
+figures.work_out(all, frame.pool);                // the poses, on the frame's workers
+figures.submit(renderer, model, *figure, place, steady);
+for (auto& e : figure->body.animator.take_events()) ...
+```
+
+- `anim::Animator` is one that plays, `anim::Figure` with its bones,
+  `anim::update` many at once. A turn may be laid over the graph's pose
+  (`Figure::turns`: another player's head).
+- The bones of those far away are worked out less often: from 20 m at most 60
+  times a second, from 100 m 15; nobody's bones while nobody sees them. Time and events
+  go on.
+- **Mods**: `require("@openrts/anim")` (`mods-api.md`, §1.21), the example
+  `sdk/mods/examples/water_crane`: a glTF model with bones, its graph, its
+  events.
+
+### On the video card
+
+- The bones' matrices go to the frame's storage buffer the models' nodes
+  already use; the four bones and their shares are in the vertices' colour
+  attributes, which such a model has no use for. No new binding, no other
+  layout: a model without bones costs what it did.
+- The same function (`bones_matrix` in `model/interface.wgsl` and
+  `model/depth.wgsl`) in the picture, the depth pass and the shadows, in both
+  renderers, on Vulkan, DX12 and OpenGL. `openrts.bones_gpu.*` draws a figure
+  by its bones and the same one put there by the processor, once an API: the
+  pictures must be the same.
+- **Motion** for TAA and DLSS: with the matrices of the frame before.
+- **Rays** (the new renderer's reflections and thrown-back light) see such a
+  model at rest where it stands; its sun shadow comes from the shadow maps,
+  and in the shadows of lamps by rays it is not there.
+
+### Who has them
+
+- The people of the platforms and the other players (`passengers.md`,
+  `tools/people`): 18 bones; clips made by `tools/people/moves.py`:
+  standing, a change of leg, looks about, a phone call, sitting at the desk,
+  three gaits.
+- A mod's world object whose model has bones.
+
+### Otherwise than planned
+
+- **Rigid models did not become skeletons.** The cars' doors, pantographs
+  and wheels keep their own keys as they were: nothing in the RTS part
+  changed. One controller for both is still possible: a joint is a node.
+- **Its own runtime**, no library; four influences; the clips are openRTS's
+  own, made by a script.
+- **No reference skeleton with a map of names yet**: openRTS's people share
+  their bones' names, each has its clips in its file.
+
+## The models without bones
+
+- **Rigid node animation.** An MSTS `.s` has a hierarchy of nodes
   (matrices) and keys per node (`formats/shape_binary.hpp`,
   `formats/shape_animation.hpp`: rotation by slerp, position linearly,
   animation 0 only). Each vertex follows one node. Doors, pantographs,
@@ -88,14 +212,11 @@ rigid node animation (below), glTF import (`assets.md`), the editor
 - **The GPU side.** A posed instance writes every node's world and normal
   matrix into one storage buffer a frame (`GpuLocal`, 128 B a node,
   `model_renderer.cpp`); a draw range reads `locals[instance.locals +
-  draw.matrix_index]` (`model/interface.wgsl`, `depth.wgsl`). No vertex has
-  more than one matrix.
+  draw.matrix_index]` (`model/interface.wgsl`, `depth.wgsl`).
 - **glTF** (cgltf, `assets/src/gltf_import.cpp`): nodes, meshes, PBR
-  materials, LODs; translation and rotation channels resampled to 30 fps
-  rigid keys. Skins, scale keys and morph targets are dropped with a
+  materials, LODs; for a model without a skin the translation and rotation
+  channels resampled to 30 fps rigid keys. Morph targets are dropped with a
   warning.
-- **People** are not drawn at all: other players are name labels
-  (`players_panel.cpp`); walking is a first-person camera.
 
 ## What bones bring
 
@@ -113,7 +234,7 @@ rigid node animation (below), glTF import (`assets.md`), the editor
   a few "hero" trees (forests sway by vertex wind instead,
   `vegetation.md`).
 
-## The design
+## The design (2026-12-20)
 
 ### Data
 
@@ -208,17 +329,20 @@ counts, a car's components as today. No pose is ever sent.
 
 ### Tools
 
-- **The editor's Animation window:** a model, its clips (play, scrub,
-  loop), the skeleton drawn over it, the controller's graph (states as
-  nodes, transitions as arrows) with live parameters to move; saving the
-  `.animgraph.json5`. MCP tools for the same (`anim_clips`,
-  `anim_graph_get`, `anim_graph_set`, `anim_preview`).
+- **The editor's Graph window** (built 2026-12-31, `graph-editor.md`): the
+  controller's graph (states as nodes, transitions as arrows), a model beside
+  it that plays it, its skeleton, the parameters live; saving the
+  `.animgraph.json5`; MCP tools for the same (`graph_open`, `graph_read`,
+  `graph_edit`, `graph_preview` and others). Not there: scrubbing one clip,
+  watching a graph of the running game.
 - **The inspector (F5)** shows a character's current states, weights and
   parameters live.
 
 ## Stages
 
-Each stage ends with its tests and checks, as the editor's stages.
+Each stage ends with its tests and checks, as the editor's stages. Built
+2026-12-31: 1 to 4; of 6 the motion vectors; of 7 the editor's window and its
+MCP tools; of 8 the players and the platforms' people.
 
 1. **Data and import.** Skeleton, skin and clip types; glTF skins and
    animations kept (all channels); the cache. Tests: a glTF made in the
@@ -241,14 +365,17 @@ Each stage ends with its tests and checks, as the editor's stages.
 6. **The renderer done properly.** Motion vectors from the last palette,
    ray-traced shadows of near characters (compute skinning, BLAS refit),
    the vertex-animation-texture baker for crowds (`passengers.md`).
-7. **Tools.** The editor's Animation window, MCP tools, the inspector's
+7. **Tools.** The editor's Graph window, MCP tools, the inspector's
    live view.
 8. **First users.** Other players' avatars in the network game (walking,
    standing, sitting, relative to the car); then passengers; then the
    driver's hands in the cab; then rolling stock (pantograph chains,
    hoses).
 
-## Open questions
+## Questions of the plan
+
+Answered 2026-12-31: our own runtime; our own people and clips, made by a
+script; four influences.
 
 1. **Our own runtime or a library?** ozz-animation (MIT) does sampling,
    blending, compression and IK jobs well, but brings its own offline

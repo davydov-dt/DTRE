@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-build: builds an openRTS project into a route (docs/editor.md, 2.3).
 //
 //   openrts-build <project folder> [--root <installation>] [--output <folder>]

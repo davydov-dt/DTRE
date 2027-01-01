@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "particle_effects.hpp"
 
 #ifdef OPENRTS_HAS_WGPU
@@ -85,7 +89,7 @@ void PrecipitationView::set_lamps(const std::vector<renderer::SceneLight>& light
     };
     std::vector<Pick> picks;
     for (const auto& entry : lights) {
-        if (!entry.light.in_air) continue;
+        if (!entry.light.in_air || entry.light.signal) continue;
         auto cone = renderer::extra_light_cone(entry.light);
         if (!cone && (static_cast<int>(entry.light.kind) & 31) == 2) {
             // A sphere (a platform's lamp, an arc): round its place, its widest radius (at most 40 m).

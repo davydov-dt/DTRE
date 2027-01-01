@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A console's bells: when they ring and what they sound like (sounds.hpp).
 
 #include <openrts/dispatch/sounds.hpp>

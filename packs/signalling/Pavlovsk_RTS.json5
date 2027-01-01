@@ -9,5 +9,7 @@
     "Немцово": ["-6159,14840,26"],
     // No. 6, of crossover 6/10: the catch dead end left of М6; 6 and 10 go back together.
     "Березовский": ["-6151,14890,1368"],
+    // Track 20, «улавливающий тупик» on the map (a dispatcher, 2026-12-30).
+    "Данилово": ["-6156,14918,107"],
   },
 }

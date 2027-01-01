@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/assets/container.hpp>
 #include <openrts/assets/texture.hpp>
 
@@ -8,6 +12,7 @@
 #include <openrts/core/zip_archive.hpp>
 
 #include "binary_io.hpp"
+#include "rig_io.hpp"
 
 namespace openrts::assets {
 
@@ -168,6 +173,10 @@ constexpr auto sec_patches = fourcc("PBRM");
 // Which of their maps are read by the second uv set, when some are: an
 // older model has no such section, its maps read by the first.
 constexpr auto sec_patch_uvs = fourcc("PBRU");
+// A model with bones: its rig, and its vertices' bones and shares. A file
+// without them reads as a model without bones, as ever.
+constexpr auto sec_skeleton = fourcc("SKEL");
+constexpr auto sec_influences = fourcc("SKIN");
 
 // A material patch's maps, in one order.
 template <class Patch> auto maps_of(Patch& p) {
@@ -489,6 +498,14 @@ Container model_container(const Model& m) {
         }
         if (some) c.sections.push_back({sec_patch_uvs, std::move(uvs.out)});
     }
+    if (m.rig) {
+        Writer rig;
+        detail::put_rig(rig, *m.rig);
+        c.sections.push_back({sec_skeleton, std::move(rig.out)});
+        Writer w;
+        w.pods(m.influences);
+        c.sections.push_back({sec_influences, std::move(w.out)});
+    }
     {
         Writer w;
         w.text(m.origin.source);
@@ -703,6 +720,15 @@ std::optional<Model> model_from_container(const Container& c, std::string& error
                 if (*maps[i] && second & 1u << i) (*maps[i])->uv = 1;
         }
         finish(r);
+    }
+    if (c.find(sec_skeleton)) {
+        Reader r(section(sec_skeleton));
+        m.rig = detail::get_rig(r);
+        finish(r);
+        Reader w(section(sec_influences));
+        w.pods(m.influences);
+        if (m.influences.size() != m.vertices.size()) w.bad = true;
+        finish(w);
     }
     {
         Reader r(section(sec_origin));

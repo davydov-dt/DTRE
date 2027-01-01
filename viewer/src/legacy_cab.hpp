@@ -1,4 +1,8 @@
-﻿#pragma once
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
 
 // The player's train when its locomotives run legacy RTS DLLs
 // (docs/train-dll.md): owns the LegacyConsist, puts its controllers on the
@@ -176,6 +180,8 @@ public:
     [[nodiscard]] std::size_t klub_cars() const { return driver_ ? driver_->consist().klub_cars() : 0; }
     // openRTS's КЛУБ on car `car` of the driven train (null: none working there).
     [[nodiscard]] const simulation::KlubState* klub_state(const std::size_t car) const { return driver_ ? driver_->consist().klub_state(car) : nullptr; }
+    // The kilometre its ЭК shows on a line the train is not on (LegacyConsist::klub_milepost).
+    [[nodiscard]] std::optional<float> klub_milepost(const std::size_t car) const { return driver_ ? driver_->consist().klub_milepost(car) : std::nullopt; }
     [[nodiscard]] std::size_t without_brakes_dll() const { return driver_ ? driver_->consist().without_brakes_dll() : 0; }
     // Made with openRTS's САВПЭ: the cars' Usavp.dll not loaded.
     [[nodiscard]] bool savpe_stubbed() const { return driver_ && driver_->consist().savpe_stubbed(); }

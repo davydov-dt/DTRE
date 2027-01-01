@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-server: the openRTS server, Legacy on (docs/server.md). rts1.exe
 // and openRTS clients log in to it as to rts_server.exe; its console is the
 // dispatcher's (type "help").
@@ -57,12 +61,12 @@ constexpr const char* usage =
     "                      [--season spring|summer|autumn|winter] [--weather clear|snow|rain|storm] [--weather-dynamic] [--time HH:MM]\n"
     "                      [--no-admit] [--old-versions] [--data <folder>] [--dispatcher-password <text>]\n"
     "                      [--discord-join] [--public-address <host:port>] [--max-players <n>] [--autosave <minutes>]\n"
-    "                      [--no-fast-positions] [--udp-positions] [--server-runs-trains] [--physical-air] [--no-derail] [--no-release-delay] [--tick-threads <n>|auto] [--no-voice] [--record-voice] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
+    "                      [--no-fast-positions] [--udp-positions] [--server-runs-trains] [--physical-air] [--no-derail] [--no-release-delay] [--tick-threads <n>|auto] [--no-voice] [--record-voice] [--no-tapes] [--run <seconds>] [--command \"<line>\"]... [--no-window]\n"
     "                      [--protocol 1|2] [--mod <id>]... [--no-mod-watch] [--mods-folder <folder>]\n"
     "                      [--silence-limit <seconds>] [--packet-dump-keep <n>] [--proxy-protocol <address>[,<address>...]]\n"
     "                      [--native-modules] [--native-module <sha256>]...\n"
     "                      [--signalling-line <file>] [--signalling-no-trainer] [--signalling-route]\n"
-    "                      [--signalling-compare]\n"
+    "                      [--signalling-compare] [--signalling-lights openrts|map]\n"
     "  without --no-window (or --run) the server's window opens: its start form, then its map console;\n"
     "  --no-window runs it at the console (--route needed)\n"
     "  --data      where the server keeps its files (openRTS's user data folder by default)\n"
@@ -90,6 +94,7 @@ constexpr const char* usage =
     "  --protocol 1|2       the network protocol: 2, openRTS's protocol v2 (openRTS v0.72.0 and newer; the default);\n"
     "                      1, RTS's (older openRTS and RTS's programs). One game speaks one of them\n"
     "  --record-voice       each talk kept as an .opus file in <data>/voice_records/<the start>, with talks.csv\n"
+    "  --no-tapes           the drivers' speed recorder tapes are not taken for decoding (else into <data>/tapes)\n"
     "  --packet-dump [file] every package in and out written from the start, into <data>/packet_dumps/<the start>.mpdump\n"
     "                      or that file (tools/mp-capture/mp_dump.py reads it; also the console's packets on|off)\n"
     "  --packet-dump-keep <n>  past 4 GiB the dump goes on in a new file (<first>_2.mpdump, ...) and keeps the newest n\n"
@@ -114,6 +119,8 @@ constexpr const char* usage =
     "              signals kept by the server over the game's trains (docs/server.md; console: signalling)\n"
     "  --signalling-compare  with --signalling-route: what the route's own signals show beside what the interlocking shows, the\n"
     "              differences in a journal in <data>/signalling (it changes nothing; console: signalling compare)\n"
+    "  --signalling-lights  with --signalling-route, on a map with zones in its signalling.json5 (docs/signalling-file.md): who lights\n"
+    "              their signals, openRTS (the default) or the map's scripts (console: signalling lights)\n"
     "  --autosave  every train saved as the placement autosave so often (2 minutes by default, 0 never)\n"
     "              and at the stop; the last run's kept as autosave-previous\n"
     "                      [--relay <host:port> <room> <secret> <streams>] [--local] [--no-consoles]\n"
@@ -248,6 +255,7 @@ int main(int argc, char** argv) {
     unsigned tick_threads = 1; // --tick-threads (0: auto)
     bool voice = true;
     bool record_voice = false;
+    bool tapes = true;
     bool packet_dump = false;
     fs::path packet_dump_file;
     unsigned packet_dump_keep = 4; // --packet-dump-keep
@@ -280,6 +288,7 @@ int main(int argc, char** argv) {
     bool signalling_trainer = true; // --signalling-no-trainer: off
     bool signalling_route = false;  // --signalling-route
     bool signalling_compare = false; // --signalling-compare
+    bool signalling_lights = true;   // --signalling-lights openrts|map
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
         const bool has_value = i + 1 < args.size();
@@ -340,6 +349,8 @@ int main(int argc, char** argv) {
             voice = false;
         } else if (a == "--record-voice") {
             record_voice = true;
+        } else if (a == "--no-tapes") {
+            tapes = false;
         } else if (a == "--packet-dump") {
             packet_dump = true;
             if (has_value && !args[i + 1].starts_with("--")) {
@@ -427,6 +438,8 @@ int main(int argc, char** argv) {
             signalling_route = true;
         } else if (a == "--signalling-compare") {
             signalling_compare = true;
+        } else if (a == "--signalling-lights" && has_value && (args[i + 1] == "map" || args[i + 1] == "openrts")) {
+            signalling_lights = args[++i] == "openrts";
         } else {
             std::cerr << usage;
             return 2;
@@ -438,7 +451,7 @@ int main(int argc, char** argv) {
                                      .dispatcher_password = dispatcher_password, .discord_join = discord_join,
                                      .public_address = public_address, .max_players = max_players,
                                      .fast_positions = fast_positions, .udp_positions = udp_positions, .server_runs_trains = server_runs_trains, .physical_air = physical_air, .derailment = derailment, .release_delay = release_delay, .tick_threads = tick_threads,
-                                     .voice = voice, .record_voice = voice && record_voice, .autosave_minutes = autosave_minutes,
+                                     .voice = voice, .record_voice = voice && record_voice, .tapes = tapes, .autosave_minutes = autosave_minutes,
                                      .packet_dump = packet_dump, .packet_dump_file = packet_dump_file,
                                      .packet_dump_keep = packet_dump_keep, .silence_limit = silence_limit, .protocol = protocol,
                                      .mods = mods, .mods_watch = mods_watch, .mods_folder = mods_folder,
@@ -446,6 +459,7 @@ int main(int argc, char** argv) {
                                      .signalling_line = signalling_line, .signalling_trainer = signalling_trainer,
                                      .signalling_route = signalling_route, .signalling_compare = signalling_compare};
     settings.proxy_protocol = proxy_protocol;
+    settings.signalling_lights = signalling_lights;
     // The journal from the first line on, and the crash report into it
     // (server_log.hpp): testers 2026-12-12, the server fell with many players
     // and left no trace.

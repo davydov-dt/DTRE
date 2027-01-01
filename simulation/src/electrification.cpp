@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/electrification.hpp>
 
 #include <algorithm>
@@ -572,13 +576,24 @@ Electrification::FileWire Electrification::file_wire(const std::uint32_t node, c
 
 std::vector<Electrification::NeutralInsert> Electrification::neutral_inserts(const TrackTraveller& lead, const double ahead, const double behind) const {
     std::vector<NeutralInsert> out;
-    if (mode_ != Mode::sections || !network_) return out;
+    if (!network_) return out;
     struct Run {
         double from{}, to{};
         FileWire wire{};
     };
+    // The map's own marks of a neutral section on the way: the sidings named
+    // "%1 ...", in pairs, САУТ's and the САВПЭ's (saut.cpp). A map may have
+    // them where its wire has no break: Pavlovsk's Загорье - Новая, one track
+    // of the two (testers 2026-12-31).
+    struct Mark {
+        double at{};
+        std::uint32_t item{}, linked{};
+        double other{}; // which way its other end lies: -1 back, 1 on, 0 not on this node
+    };
+    std::vector<Mark> marks;
+    const auto& items = network_->database().items;
     // The way's runs of one kind of wire from the leading end on, m walked.
-    const auto walk = [&](TrackTraveller walker, const double limit) {
+    const auto walk = [&](TrackTraveller walker, const double limit, const double way) {
         std::vector<Run> runs;
         double done = 0.0;
         while (done < limit) {
@@ -600,8 +615,18 @@ std::vector<Electrification::NeutralInsert> Electrification::neutral_inserts(con
                     if (piece.length > 0.0f) add(piece.start + piece.length);
                 }
             }
+            for (const auto& placed : node->items) {
+                const double d = forward ? placed.offset - at : at - placed.offset;
+                if (d < 0.0 || d >= step || placed.item >= items.size()) continue;
+                const auto& item = items[placed.item];
+                if (item.kind != formats::TrackItemKind::siding || !item.name.starts_with("%1")) continue;
+                Mark mark{.at = way * (done + d), .item = static_cast<std::uint32_t>(placed.item), .linked = item.linked};
+                for (const auto& other : node->items)
+                    if (other.item == item.linked && other.offset != placed.offset) mark.other = (other.offset > placed.offset) == forward ? way : -way;
+                marks.push_back(mark);
+            }
             std::sort(cuts.begin(), cuts.end());
-            for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+            for (std::size_t i = 0; i + 1 < cuts.size() && mode_ == Mode::sections; ++i) {
                 if (cuts[i + 1] - cuts[i] < 0.05) continue;
                 const double middle = (cuts[i] + cuts[i + 1]) * 0.5;
                 const auto wire = file_wire(n, forward ? at + middle : at - middle);
@@ -619,9 +644,9 @@ std::vector<Electrification::NeutralInsert> Electrification::neutral_inserts(con
     TrackTraveller turned = lead;
     turned.reverse();
     std::vector<Run> runs;
-    const auto back = walk(turned, behind);
+    const auto back = walk(turned, behind, -1.0);
     for (auto it = back.rbegin(); it != back.rend(); ++it) runs.push_back({-it->to, -it->from, it->wire});
-    for (const auto& run : walk(lead, ahead)) {
+    for (const auto& run : walk(lead, ahead, 1.0)) {
         if (!runs.empty() && runs.back().wire == run.wire) runs.back().to = run.to;
         else runs.push_back(run);
     }
@@ -631,6 +656,29 @@ std::vector<Electrification::NeutralInsert> Electrification::neutral_inserts(con
         if ((!before && !after) || (before && runs[i - 1].wire != FileWire::ac) || (after && runs[i + 1].wire != FileWire::ac)) continue;
         out.push_back({runs[i].from, runs[i].to, before, after});
     }
+    // The marks' where the wire has none of its own near.
+    std::sort(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) { return a.item != b.item ? a.item < b.item : std::abs(a.at) < std::abs(b.at); });
+    marks.erase(std::unique(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) { return a.item == b.item; }), marks.end());
+    std::vector<NeutralInsert> marked;
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        const auto& mark = marks[i];
+        const auto pair = std::find_if(marks.begin(), marks.end(), [&](const Mark& m) { return m.item == mark.linked && m.item != mark.item; });
+        if (pair != marks.end()) {
+            if (pair->at > mark.at) marked.push_back({mark.at, pair->at, true, true});
+            continue;
+        }
+        if (mark.linked >= items.size()) continue;
+        const bool on = mark.other != 0.0 ? mark.other > 0.0 : mark.at > 0.0;
+        if (on) marked.push_back({mark.at, ahead, true, false});
+        else marked.push_back({-behind, mark.at, false, true});
+    }
+    constexpr double same_place = 300.0; // m: the marks may stand off the wire's break by the length of a train
+    const std::size_t wired = out.size();
+    for (const auto& m : marked)
+        if (std::none_of(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(wired),
+                         [&](const NeutralInsert& w) { return m.from < w.to + same_place && m.to > w.from - same_place; }))
+            out.push_back(m);
+    std::sort(out.begin(), out.end(), [](const NeutralInsert& a, const NeutralInsert& b) { return a.from < b.from; });
     return out;
 }
 

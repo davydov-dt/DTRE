@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Handles (docs/mods-api.md §4.2): one userdata per thing by its lasting
 // id; h.X finds (1) the methods, (2) the engine's members (Id, the
 // described events), (3) the declared fields by the reflection, (4) the

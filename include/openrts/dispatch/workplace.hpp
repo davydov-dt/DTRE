@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A dispatcher's workplace: the consoles' windows (desk.hpp, line_desk.hpp)
@@ -69,7 +73,7 @@ struct WorkplaceOptions {
     std::filesystem::path records; // where recordings and snapshots go
     std::string play;              // a recording or a snapshot to start from
     std::uint64_t until = 0;       // with a recording: played at once to this tick (0: to its end)
-    std::string seat;              // "dnc", or a station's name (its ДСП); empty: the first station a ДСП holds
+    std::string seat;              // "dnc", "hump:<station>" (its hump yard's ДСПГ, on a server's line), or a station's name (its ДСП); empty: the first station a ДСП holds
     std::string show;              // for a capture: windows shown in front, by their ids, with commas ("graph,selector")
     std::string select;            // for a capture: the object chosen on the diagram ("signal:Н", "switch:5", "section:9СП")
     std::string open;              // for a capture: «Тренажёр»'s parts opened ("faults,trains,files"); empty: the usual ones

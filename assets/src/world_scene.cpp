@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/assets/world_scene.hpp>
 
 #include <algorithm>
@@ -11,6 +15,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
 
+#include <openrts/assets/block_model.hpp>
 #include <openrts/scene/prefab.hpp>
 #include <openrts/track/components.hpp>
 
@@ -555,6 +560,7 @@ std::optional<WorldObjectPlacement> placement_of(const scene::Object& object, co
             p.position.tile_z = tile_z;
         }
         if (const auto* model = object.get<scene::Model>(); model && msts) p.shape_file = from_utf8(model->file.path);
+        if (const auto* block = object.get<scene::Block>(); block && msts) p.structure = block_shape(*block);
         if (const auto* s = object.get<MstsSignal>()) {
             p.signal_sub_objects = s->sub_objects;
             for (const auto& u : s->units) p.signal_units.push_back({u.sub_object, u.track_item});

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "terrain_tools.hpp"
 
 #include "field_ui.hpp"
@@ -153,6 +157,12 @@ bool double_row(const char* label, const char* id, double& value, const double s
             tile_z * tile_size + tile_size * 0.5};
 }
 
+constexpr ImU32 colour_grid = IM_COL32(120, 200, 255, 150);
+constexpr ImU32 colour_square = IM_COL32(120, 200, 255, 80);
+constexpr ImU32 colour_marked = IM_COL32(90, 230, 110, 110);
+constexpr ImU32 colour_removable = IM_COL32(90, 230, 110, 240);
+constexpr ImU32 colour_kept = IM_COL32(255, 80, 70, 240);
+
 // The mode buttons' names.
 constexpr const char* mode_names[] = {"Brushes", "Add ground", "Remove a tile", "Real relief (click the tiles)"};
 
@@ -189,6 +199,101 @@ void TerrainTools::update(const TerrainFrame& frame) {
     }
     // Relief from geodata: a load finished shown.
     geodata_poll();
+    update_covers();
+}
+
+// The covers
+
+void TerrainTools::update_covers() {
+    if (frame_.project && used_covers_of_ != tiles_.edits()) {
+        used_covers_of_ = tiles_.edits();
+        std::set<std::string> used;
+        if (const auto& ground = frame_.project->new_ground.material; !ground.empty()) used.insert(ground);
+        for (const auto& [x, z] : tiles_.keys())
+            if (const auto* tile = tiles_.loaded(x, z))
+                for (const auto& layer : tile->layers) used.insert(layer.material);
+        used_covers_.assign(used.begin(), used.end());
+    }
+    covers_.update({.project = frame_.project, .bridge = frame_.bridge, .world = frame_.world, .files_version = frame_.files_version, .build = frame_.build, .used = used_covers_});
+    if (const auto news = covers_.take_news(); !news.empty()) ui::look::toast(ui::look::Icon::terrain, news, ui::look::Tone::good, 4.0f, "ground_covers");
+    // The brush paints with something there is: the first cover, not with
+    // another project's.
+    if (frame_.tool == Tool::terrain && brush_.kind == BrushKind::paint && !edit_ && covers_.listed() && !covers_.all() && !covers_.items().empty()
+        && !covers_.find(brush_.layer.material)) {
+        std::error_code ec;
+        const auto file = frame_.project->content() / core::utf8_path(brush_.layer.material);
+        if (brush_.layer.material.empty() || !fs::is_regular_file(file, ec)) choose_cover(covers_.items().front().source);
+    }
+}
+
+float TerrainTools::tiling_of(const std::string& material) {
+    const auto folded = core::fold_case(material);
+    if (const auto it = tilings_.find(folded); it != tilings_.end()) return it->second;
+    for (const auto& [x, z] : tiles_.keys())
+        if (const auto* tile = tiles_.loaded(x, z))
+            for (const auto& layer : tile->layers)
+                if (core::fold_case(layer.material) == folded) return layer.tiling;
+    if (frame_.project && core::fold_case(frame_.project->new_ground.material) == folded) return static_cast<float>(frame_.project->new_ground.tiling);
+    return 4.0f;
+}
+
+void TerrainTools::choose_cover(const std::string& material) {
+    brush_.layer = {.material = material, .tiling = tiling_of(material)};
+}
+
+bool TerrainTools::take_files(const std::string_view window, const std::vector<fs::path>& files) {
+    const bool painting = frame_.tool == Tool::terrain && mode_ == TerrainMode::brushes && brush_.kind == BrushKind::paint;
+    if (!frame_.project || std::none_of(files.begin(), files.end(), &GroundCovers::picture_file)) return false;
+    if (window.find("###editor_terrain") == std::string_view::npos && !(painting && window.find("###editor_edit") != std::string_view::npos)) return false;
+    std::string error;
+    const auto first = covers_.bring(files, false, error);
+    last_result_ = error;
+    if (first.empty()) return true;
+    choose_cover(first);
+    set_mode(TerrainMode::brushes);
+    brush_.kind = BrushKind::paint;
+    return true;
+}
+
+std::optional<TerrainKey> TerrainTools::tile_in_view() {
+    if (!frame_.world || !frame_.world->active() || !frame_.frame || !frame_.frame->edit_camera.valid) return std::nullopt;
+    const auto& camera = frame_.frame->edit_camera;
+    const glm::dvec3 origin{camera.origin.tile_x * tile_size + camera.origin.x, camera.origin.y, camera.origin.tile_z * tile_size + camera.origin.z};
+    const glm::dvec3 eye = origin + glm::dvec3(glm::vec3(glm::inverse(camera.view)[3]));
+    constexpr double in_sight = 1500.0;
+    if (frame_.bridge && frame_.bridge->ground_under)
+        if (const auto hit = frame_.bridge->ground_under(0.5f, 0.5f)) {
+            const auto at = point_of(hit->place);
+            if (std::hypot(at.x - eye.x, at.z - eye.z) < in_sight) return tile_of(at.x, at.z);
+        }
+    const auto over = tile_of(eye.x, eye.z);
+    return has_ground(over.first, over.second) ? std::optional(over) : std::nullopt;
+}
+
+StrokeResult TerrainTools::fill_tile(const std::int32_t tile_x, const std::int32_t tile_z, const assets::TerrainLayer& layer) {
+    StrokeResult result;
+    if (edit_ || import_ || (frame_.world && frame_.world->stepping())) {
+        result.error = tr("Something else is being changed (a stroke, a heightmap shown): finish it first.");
+        return result;
+    }
+    if (layer.material.empty()) {
+        result.error = tr("Choose a cover first.");
+        return result;
+    }
+    if (tiles_.shared(tile_x, tile_z) == nullptr) {
+        result.error = tiles_.files_kept(tile_x, tile_z) ? trf("Tile %d, %d is left alone: its file is there and was not read.", tile_x, tile_z)
+                                                         : trf("Tile %d, %d: no ground of the project or the route here.", tile_x, tile_z);
+        return result;
+    }
+    BrushSettings brush;
+    brush.kind = BrushKind::paint;
+    brush.layer = layer;
+    auto edit = std::make_unique<TerrainEdit>(tiles_, brush);
+    std::string error;
+    (void)edit->fill_tile(tile_x, tile_z, layer, error);
+    result = finish(std::move(edit), false, tr("Fill the tile"));
+    result.error = error;
+    return result;
 }
 
 void TerrainTools::attach() {
@@ -642,8 +747,10 @@ void TerrainTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const bo
     if (!on) {
         if (edit_) end_stroke();
         hovered_tile_.reset();
+        fill_shown_.reset();
         return;
     }
+    if (const auto shown = std::exchange(fill_shown_, std::nullopt)) outline_tile(*shown, colour_removable, pos, size);
     if (mode_ != TerrainMode::brushes) {
         if (edit_) end_stroke();
         if (mode_ == TerrainMode::geodata) geodata_in_picture(pos, size, hovered);
@@ -881,11 +988,6 @@ void picture_label(ImDrawList* list, const ImVec2 at, const std::string& text, c
     list->AddText(ImGui::GetFont(), ImGui::GetFontSize(), a, IM_COL32(255, 255, 255, 255), text.c_str(), nullptr, wrap);
 }
 
-constexpr ImU32 colour_grid = IM_COL32(120, 200, 255, 150);
-constexpr ImU32 colour_square = IM_COL32(120, 200, 255, 80);
-constexpr ImU32 colour_marked = IM_COL32(90, 230, 110, 110);
-constexpr ImU32 colour_removable = IM_COL32(90, 230, 110, 240);
-constexpr ImU32 colour_kept = IM_COL32(255, 80, 70, 240);
 
 } // namespace
 
@@ -928,6 +1030,11 @@ std::string TerrainTools::tool_line() const {
     if (mode_ == TerrainMode::add_tiles) return tr("A click on an empty square makes ground there, a drag on several");
     if (mode_ == TerrainMode::remove_tiles) return tr("A click removes a tile with nothing on it");
     if (mode_ == TerrainMode::geodata) return tr("A click or a drag marks the tiles the relief is for");
+    if (brush_.kind == BrushKind::paint && !brush_.layer.material.empty()) {
+        const auto* cover = covers_.find(brush_.layer.material);
+        return trf("%s, a repeat every %.4g m; Ctrl rubs it out", (cover ? GroundCovers::shown_name(*cover) : brush_.layer.material).c_str(),
+                   static_cast<double>(brush_.layer.tiling));
+    }
     return {};
 }
 
@@ -1355,6 +1462,30 @@ std::optional<ImVec2> TerrainTools::on_screen(const double x, const double y, co
     return ImVec2{pos.x + (sx + 1.0f) * 0.5f * size.x, pos.y + (1.0f - sy) * 0.5f * size.y};
 }
 
+// A tile's edges on its ground, just inside it (they are the neighbours' too).
+void TerrainTools::outline_tile(const TerrainKey& key, const ImU32 colour, const ImVec2 pos, const ImVec2 size) const {
+    auto* list = ImGui::GetWindowDrawList();
+    const auto area = tile_area(key.first, key.second);
+    const auto edge = [&](const double x0, const double z0, const double x1, const double z1) {
+        constexpr int parts = 48;
+        std::optional<ImVec2> last;
+        for (int i = 0; i <= parts; ++i) {
+            const double f = static_cast<double>(i) / parts;
+            const RoutePoint at{x0 + (x1 - x0) * f, z0 + (z1 - z0) * f};
+            std::optional<ImVec2> p;
+            if (frame_.bridge && frame_.bridge->ground_at)
+                if (const auto hit = frame_.bridge->ground_at(route_position(at))) p = on_screen(at.x, hit->place.y + 0.5, at.z, pos, size);
+            if (p && last) list->AddLine(*last, *p, colour, 3.0f);
+            last = p;
+        }
+    };
+    const double in = 1.0;
+    edge(area.west + in, area.south + in, area.east - in, area.south + in);
+    edge(area.east - in, area.south + in, area.east - in, area.north - in);
+    edge(area.east - in, area.north - in, area.west + in, area.north - in);
+    edge(area.west + in, area.north - in, area.west + in, area.south + in);
+}
+
 void TerrainTools::tiles_in_picture(const ImVec2 pos, const ImVec2 size, const bool hovered) {
     hovered_tile_.reset();
     if (size.x <= 0.0f || size.y <= 0.0f) return;
@@ -1460,27 +1591,7 @@ void TerrainTools::tiles_in_picture(const ImVec2 pos, const ImVec2 size, const b
         if (hovered_tile_ && has_ground(hovered_tile_->first, hovered_tile_->second)) {
             const auto key = *hovered_tile_;
             const auto why = why_kept(key.first, key.second, hovered_contents(key));
-            const auto colour = why.empty() ? colour_removable : colour_kept;
-            const auto area = tile_area(key.first, key.second);
-            const auto edge = [&](const double x0, const double z0, const double x1, const double z1) {
-                constexpr int parts = 48;
-                std::optional<ImVec2> last;
-                for (int i = 0; i <= parts; ++i) {
-                    const double f = static_cast<double>(i) / parts;
-                    const RoutePoint at{x0 + (x1 - x0) * f, z0 + (z1 - z0) * f};
-                    std::optional<ImVec2> p;
-                    if (frame_.bridge && frame_.bridge->ground_at)
-                        if (const auto hit = frame_.bridge->ground_at(route_position(at))) p = on_screen(at.x, hit->place.y + 0.5, at.z, pos, size);
-                    if (p && last) list->AddLine(*last, *p, colour, 3.0f);
-                    last = p;
-                }
-            };
-            // Just inside it (its edges are the neighbours' too).
-            const double in = 1.0;
-            edge(area.west + in, area.south + in, area.east - in, area.south + in);
-            edge(area.east - in, area.south + in, area.east - in, area.north - in);
-            edge(area.east - in, area.north - in, area.west + in, area.north - in);
-            edge(area.west + in, area.north - in, area.west + in, area.south + in);
+            outline_tile(key, why.empty() ? colour_removable : colour_kept, pos, size);
             label = why.empty() ? trf("Tile %d, %d: nothing stands on it, a click removes it.", key.first, key.second) : why;
             if (hovered && why.empty() && !io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 const auto result = remove_tile(key.first, key.second);
@@ -1548,6 +1659,16 @@ void TerrainTools::new_ground_ui() {
     }
     ImGui::Spacing();
     ui::wrapped_text(tr("The cover of a tile with no ground beside it"));
+    if (auto chosen = ground.material; covers_.draw_tiles("##terrain_new_covers", chosen, 2.0f)) {
+        auto next = ground;
+        next.material = chosen;
+        next.tiling = static_cast<double>(tiling_of(chosen));
+        next.texture.clear();
+        next.microtexture.clear();
+        std::string message;
+        if (!set_new_ground(next, message)) tiles_result_ = message;
+        return;
+    }
     row_label(tr("A material (.material.json5) or a TERRTEX texture (.ace)"));
     char text[512]{};
     std::snprintf(text, sizeof text, "%s", ground_field_.c_str());
@@ -1724,6 +1845,54 @@ std::string TerrainTools::status() const {
     return {};
 }
 
+// What the brush paints with, the covers to choose from, the tile filled.
+void TerrainTools::cover_ui() {
+    namespace look = ui::look;
+    const auto* cover = covers_.find(brush_.layer.material);
+    const float side = ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetFrameHeight();
+    covers_.draw_picture(cover, side);
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(cover ? GroundCovers::shown_name(*cover).c_str() : brush_.layer.material.empty() ? tr("No cover chosen") : brush_.layer.material.c_str());
+    ImGui::TextDisabled("%s", tr("A repeat every"));
+    ImGui::PopTextWrapPos();
+    auto tiling = brush_.layer.tiling;
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##terrain_tiling", &tiling, 0.25f, 100.0f, tr("%.1f m"), ImGuiSliderFlags_Logarithmic)) {
+        brush_.layer.tiling = tiling;
+        tilings_[core::fold_case(brush_.layer.material)] = tiling;
+    }
+    ImGui::EndGroup();
+    if (auto chosen = brush_.layer.material; covers_.draw_tiles("##terrain_covers", chosen, 3.0f)) choose_cover(chosen);
+    if (ImGui::BeginDragDropTarget()) {
+        if (const auto* dropped = ImGui::AcceptDragDropPayload(material_payload)) choose_cover(std::string(static_cast<const char*>(dropped->Data), static_cast<std::size_t>(dropped->DataSize)));
+        ImGui::EndDragDropTarget();
+    }
+    const auto& items = covers_.items();
+    if (covers_.listed() && std::none_of(items.begin(), items.end(), [](const GroundCoverItem& item) { return item.own && !item.grid; }))
+        ui::wrapped_hint(tr("Drop a picture here: it becomes a cover"));
+    if (look::button(look::Icon::plus, tr("Add a picture...")) && frame_.bridge && frame_.bridge->open_files) {
+        if (const auto files = frame_.bridge->open_files(tr("Pictures"), "*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ace"); !files.empty()) {
+            std::string error;
+            if (const auto first = covers_.bring(files, false, error); !first.empty()) choose_cover(first);
+            last_result_ = error;
+        }
+    }
+    const auto target = tile_in_view();
+    const auto label = target ? trf("Fill tile %d, %d", target->first, target->second) : std::string(tr("Fill the tile"));
+    ui::same_line_for(label.c_str());
+    ImGui::BeginDisabled(!target || brush_.layer.material.empty());
+    if (look::button(look::Icon::terrain, label.c_str())) {
+        const auto result = fill_tile(target->first, target->second, brush_.layer);
+        last_result_ = !result.error.empty() ? result.error : result.changed ? std::string() : std::string(tr("The tile is covered so already."));
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) fill_shown_ = target;
+    if (bool all = covers_.all(); ui::wrapped_checkbox(tr("All the project's materials"), &all)) covers_.set_all(all);
+    ImGui::Separator();
+}
+
 void TerrainTools::brush_settings_ui() {
     // The brushes as buttons, each a row's room.
     for (std::size_t i = 0; i < brush_kind_count; ++i) {
@@ -1734,6 +1903,7 @@ void TerrainTools::brush_settings_ui() {
         if (ui::look::button(ui::look::Icon::none, label, {.selected = on})) brush_.kind = kind;
     }
     ImGui::Spacing();
+    if (brush_.kind == BrushKind::paint) cover_ui();
     auto radius = static_cast<float>(brush_.radius);
     if (float_row(tr("Radius ([ and ] in the picture)"), "##terrain_radius", radius, 1.0f, 2000.0f, tr("%.1f m"), true)) brush_.radius = radius;
     auto strength = static_cast<float>(brush_.strength);
@@ -1808,26 +1978,6 @@ void TerrainTools::brush_settings_ui() {
         auto width = static_cast<float>(brush_.ramp_width);
         if (float_row(tr("The ramp's top width"), "##terrain_ramp_width", width, 0.0f, 200.0f, tr("%.1f m"))) brush_.ramp_width = width;
         ui::wrapped_hint(tr("Press where the ramp begins, let go where it ends."));
-        break;
-    }
-    case BrushKind::paint: {
-        static char material[512]{};
-        if (std::strcmp(material, brush_.layer.material.c_str()) != 0 && !ImGui::IsAnyItemActive())
-            std::snprintf(material, sizeof material, "%s", brush_.layer.material.c_str());
-        row_label(tr("Material (a .material.json5 of the route)"));
-        if (ImGui::InputText("##terrain_material", material, sizeof material)) brush_.layer.material = material;
-        auto tiling = brush_.layer.tiling;
-        if (float_row(tr("Its textures repeat every"), "##terrain_tiling", tiling, 0.25f, 100.0f, tr("%.1f m"), true)) brush_.layer.tiling = tiling;
-        // The layers of the tile under the brush, to take one.
-        if (cursor_)
-            if (const auto* tile = tiles_.loaded(cursor_->tile_x, cursor_->tile_z); tile && !tile->layers.empty()) {
-                ui::wrapped_text(tr("This tile's layers (a click takes one):"));
-                for (std::size_t i = 0; i < tile->layers.size(); ++i) {
-                    const auto label = tile->layers[i].material + "##terrain_layer" + std::to_string(i);
-                    if (ImGui::Selectable(label.c_str(), tile->layers[i].material == brush_.layer.material)) brush_.layer = tile->layers[i];
-                }
-            }
-        ui::wrapped_hint(tr("A tile holds 8 layers at most; Ctrl rubs the layer out."));
         break;
     }
     case BrushKind::holes: ui::wrapped_hint(tr("Cuts holes in the ground (tunnels' mouths); Ctrl fills them.")); break;
@@ -2407,6 +2557,88 @@ void TerrainTools::add_tools(mcp::Endpoint& endpoint) {
                                                                        {"items", trash_list()}}),
                                                     {.strict = true}),
                                        !deleted));
+            },
+    });
+    endpoint.add_tool({
+        .name = "terrain_covers",
+        .title = "The ground's covers",
+        .description = "What the paint brush and terrain_fill lay (docs/editor.md 3.3): the project's covers' folder (Content/Ground: a picture "
+                       "put there is a cover at once, its material written beside it), TERRTEX's materials and those the ground has; all true: "
+                       "every shared material. add: pictures from the disk copied into the folder, each a cover (a set by its names, "
+                       "moss_color.png with moss_normal.png, is one), one step of the undo. choose: the brush paints with it. Replies with "
+                       "folder, covers (material, name, picture, tiling, own, grid, error), added, brush.",
+        .input_schema = object_schema({{"add", typed_schema("array", "Files' paths.")},
+                                       {"choose", typed_schema("string", "A cover's material: the brush's.")},
+                                       {"all", typed_schema("boolean", "Every shared material of the project.")}}),
+        .changes = true,
+        .call =
+            [this](const json5::Value& args, const mcp::Reply& reply) {
+                if (!frame_.project) return reply(mcp::text_result("no project is open", true));
+                if (const auto* all = args.find("all"); all && all->is_boolean()) covers_.set_all(all->boolean);
+                std::string added;
+                if (const auto* add = args.find("add"); add && add->is_array()) {
+                    std::vector<fs::path> files;
+                    for (const auto& file : add->items)
+                        if (file.is_string()) files.push_back(core::utf8_path(file.string));
+                    std::string error;
+                    added = covers_.bring(files, true, error);
+                    if (added.empty()) return reply(mcp::text_result(error, true));
+                    choose_cover(added);
+                } else {
+                    covers_.read_now();
+                }
+                if (const auto wanted = string_of(args.find("choose")); !wanted.empty()) {
+                    const auto* cover = covers_.find(wanted);
+                    if (!cover) return reply(mcp::text_result("no such cover: " + wanted, true));
+                    choose_cover(cover->source);
+                }
+                std::vector<json5::Value> list;
+                for (const auto& cover : covers_.items()) {
+                    auto value = mcp::object_value({{"material", mcp::string_value(cover.source)},
+                                                    {"name", mcp::string_value(cover.name)},
+                                                    {"picture", mcp::string_value(core::path_text(cover.picture))},
+                                                    {"tiling", mcp::number_value(tiling_of(cover.source))},
+                                                    {"own", mcp::boolean_value(cover.own)},
+                                                    {"grid", mcp::boolean_value(cover.grid)}});
+                    if (!cover.error.empty()) mcp::set_member(value, "error", mcp::string_value(cover.error));
+                    list.push_back(std::move(value));
+                }
+                reply(mcp::text_result(json5::write(mcp::object_value({{"folder", mcp::string_value(core::path_text(frame_.project->ground()))},
+                                                                       {"covers", mcp::array_value(std::move(list))},
+                                                                       {"added", mcp::string_value(added)},
+                                                                       {"brush", mcp::object_value({{"material", mcp::string_value(brush_.layer.material)},
+                                                                                                    {"tiling", mcp::number_value(brush_.layer.tiling)}})}}),
+                                                    {.strict = true})));
+            },
+    });
+    endpoint.add_tool({
+        .name = "terrain_fill",
+        .title = "Fill a tile with a cover",
+        .description = "Covers a whole tile with one material (docs/editor.md 3.3), over what was painted there; its heights, water and holes stay. "
+                       "tile_x, tile_z (default: the tile in the view), material (default: the brush's), tiling (metres a repeat; default: as "
+                       "that cover has it). One step of the undo.",
+        .input_schema = object_schema({{"tile_x", typed_schema("integer", "The tile's X.")},
+                                       {"tile_z", typed_schema("integer", "The tile's Z.")},
+                                       {"material", typed_schema("string", "A .material.json5 of the route.")},
+                                       {"tiling", typed_schema("number", "Metres a repeat.")}}),
+        .changes = true,
+        .call =
+            [this](const json5::Value& args, const mcp::Reply& reply) {
+                const auto *x = args.find("tile_x"), *z = args.find("tile_z");
+                const auto target = x && z && x->is_number() && z->is_number()
+                                        ? std::optional(TerrainKey{static_cast<std::int32_t>(x->number), static_cast<std::int32_t>(z->number)})
+                                        : tile_in_view();
+                if (!target) return reply(mcp::text_result("no ground in the view: give tile_x and tile_z", true));
+                assets::TerrainLayer layer{.material = string_of(args.find("material"), brush_.layer.material)};
+                layer.tiling = static_cast<float>(std::clamp(number_of(args.find("tiling"), tiling_of(layer.material)), 0.05, 1000.0));
+                const auto result = fill_tile(target->first, target->second, layer);
+                if (!result.error.empty()) return reply(mcp::text_result(result.error, true));
+                reply(mcp::text_result(json5::write(mcp::object_value({{"changed", mcp::boolean_value(result.changed)},
+                                                                       {"tile_x", mcp::number_value(target->first)},
+                                                                       {"tile_z", mcp::number_value(target->second)},
+                                                                       {"material", mcp::string_value(layer.material)},
+                                                                       {"tiling", mcp::number_value(layer.tiling)}}),
+                                                    {.strict = true})));
             },
     });
     endpoint.add_tool({

@@ -1,4 +1,8 @@
-﻿#pragma once
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
 
 #ifdef OPENRTS_HAS_WGPU
 #include <array>
@@ -37,6 +41,7 @@
 #include <openrts/simulation/cargo.hpp>
 #include <openrts/simulation/electronic_map.hpp>
 #include <openrts/simulation/milepost.hpp>
+#include <openrts/simulation/signal_reading.hpp>
 #include <openrts/simulation/stock_rules.hpp>
 #include <openrts/simulation/track_profile.hpp>
 #include <openrts/formats/activity.hpp>
@@ -51,6 +56,7 @@
 #include <openrts/renderer/model_renderer.hpp>
 #include <openrts/renderer/screen_quads.hpp>
 #include <openrts/renderer/glow_sprites.hpp>
+#include <openrts/renderer/side_mirrors.hpp>
 #include <openrts/renderer/route_streamer.hpp>
 #include <openrts/renderer/light_shafts.hpp>
 #include <openrts/renderer/scene_effects.hpp>
@@ -99,6 +105,9 @@ class Desks;
 
 class CargoCatalog; // cargo_view.hpp
 class TrainDisplays; // train_displays.hpp
+struct ActivityAssignment; // activity_view.hpp
+struct ActivityCutOrder;
+enum class ActivityFailure : std::uint8_t;
 
 // A consist from the content on the route: simulated (simulation::Train on a
 // fixed step), driven with the keyboard, drawn with posed bogies and wheels,
@@ -189,11 +198,21 @@ public:
         glm::vec3 eye{};
         float draw_distance = 0.0f;  // <= 0: no limit
         float shadow_range = 0.0f;
+        // A side mirror's view, drawn before the frame's own: the cars'
+        // outsides alone, the one with this mirror (side_mirrors()) without
+        // its mirrors; nothing of the frame's is stepped or kept.
+        std::optional<std::uint64_t> mirror;
     };
     void submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary& library) {
         submit(renderer, library, SubmitView{});
     }
     void submit(renderer::ModelRenderer& renderer, renderer::ModelLibrary& library, const SubmitView& view);
+    // The side mirrors drawn as mirrors (the setting): from inside the cab,
+    // where the car's outside is not drawn, their parts are then.
+    void show_side_mirrors(bool on) noexcept { side_mirrors_on_ = on; }
+    // The mirrors of the cars drawn last frame within `distance` of `eye`,
+    // where they are now; those of the driver's own cab turned for the seat.
+    [[nodiscard]] std::vector<renderer::MirrorGlass> side_mirrors(renderer::ModelLibrary& library, const glm::vec3& eye, float distance);
     // The engineer into the driving cab's seat (--capture-cab); with
     // OPENRTS_CAB_LOOK_ADD=<yaw>,<pitch> (radians) his head turned so much.
     void enter_cab();
@@ -419,6 +438,22 @@ public:
     };
     [[nodiscard]] std::optional<CarPlace> camera_in_car() const;
     [[nodiscard]] std::optional<formats::RoutePosition> place_in_car(std::uint32_t key, const glm::vec3& at) const;
+    // The player's own figure as the network's other players see it
+    // (v2::PlayerBody): the engineer seated, standing or walking, wherever
+    // the camera looks from (F3's views of the train keep him at the desk).
+    // None in the free camera: there is no engineer then.
+    struct BodyPlace {
+        bool seated = false;
+        std::uint32_t key{};          // the car he is in or on; 0 on the ground
+        glm::vec3 at{0.0f};           // in that car's shape space: the seat, or what is under the feet
+        formats::RoutePosition ground; // on the ground: what is under the feet
+        float heading{};              // where he faces there, 0 +z
+    };
+    [[nodiscard]] std::optional<BodyPlace> engineer_body() const;
+    // Car `key` (any train's) as this frame draws it, its shape's space to
+    // the scene: swaying on its springs, but the car whose inside the
+    // camera is in (its cab is drawn at rest, RTS 0x424488).
+    [[nodiscard]] std::optional<glm::mat4> drawn_car(std::uint32_t key) const;
 
     // The trains' displays drawn by RmlUi (docs/train-displays.md): the
     // scene's, null without them; the game's time of day they show.
@@ -513,8 +548,9 @@ public:
     // earlier one's, the player's); a train given another id (AssignService).
     using ActivityId = std::pair<std::uint32_t, std::uint32_t>;
     [[nodiscard]] bool activity_in_cab(ActivityId train) const;
-    // `reach`: WAGON_ANY (any car; also ""), WAGON_ALL, WAGON_FRONT,
-    // WAGON_BACK, WAGON_PLAYER and PLAYER (the player's car).
+    // `reach`: WAGON_ANY (any car; also ""), WAGON_ALL (the first and the
+    // last one), WAGON_FRONT, WAGON_BACK, WAGON_NUM n (from 0, negative from
+    // the tail), WAGON_PLAYER and PLAYER (the player's car).
     [[nodiscard]] bool activity_near(ActivityId train, const formats::RoutePosition& at, double radius, std::string_view reach) const;
     // A car by its place in the train (negative from the tail) or by its
     // scenario ID (`by_id`: the train it started in and its consist UiD):
@@ -536,8 +572,27 @@ public:
     [[nodiscard]] std::vector<std::pair<ActivityId, ActivityId>> take_activity_couplings() {
         return std::exchange(activity_couplings_, {});
     }
-    // A train given another id (AssignService): a new service's path with it.
-    void retag_activity(ActivityId from, ActivityId to);
+    // A train given over to a service (AssignService): its id, its kind (the
+    // driven one keeps the player), its path where `how` says so.
+    void retag_activity(ActivityId from, ActivityId to, const ActivityAssignment& how);
+    // The scenario's train the player drives; its Train's id (none on the track: nullopt).
+    [[nodiscard]] std::optional<ActivityId> activity_player_train() const;
+    [[nodiscard]] std::optional<std::uint64_t> activity_train_id(ActivityId train) const;
+    // ReachEndPoint: m from its head to its path's end (0: it stands there).
+    [[nodiscard]] std::optional<double> activity_to_path_end(ActivityId train) const;
+    // StopAtStation, DepartFromStation: the boarding at stop `station` (from
+    // 0, -1 any) of the driven train's timetable begun, or over (`left`).
+    [[nodiscard]] bool activity_station(ActivityId train, std::int32_t station, bool left) const;
+    // RemoveTrain: gone as at its remove time (update_traffic).
+    void activity_remove_train(ActivityId train);
+    // UncoupleCars; false: no such cars.
+    bool activity_uncouple(const ActivityCutOrder& order);
+    // ApplyEmergencyBrake: the emergency valve of car `car` of a player's
+    // train open for `time` s; not positive: every one shut.
+    void activity_emergency_brake(ActivityId train, std::int32_t car, double time);
+    // What the driven train did since the last call that FailActivityOn...
+    // may forbid (the signals passed come from the SignalView).
+    [[nodiscard]] std::vector<ActivityFailure> take_activity_failures();
     // Traffic (docs/traffic.md): the scenario's traffic trains that started
     // since the last call; its block points released or enabled (service 0
     // the global ones, point -1 all of them); ModifyVelocity (not positive:
@@ -558,6 +613,7 @@ public:
         ActivityId train{};
         std::size_t head{}, tail{};
         std::vector<std::pair<ActivityId, std::uint32_t>> cut;
+        std::optional<ActivityId> cut_id; // the id the cut has now
     };
     [[nodiscard]] std::vector<ActivityCut> take_activity_cuts() { return std::exchange(activity_cuts_, {}); }
     // SetDefaultUncouple: a cut from `train` becomes `new_id` (standing:
@@ -571,7 +627,7 @@ public:
     void activity_default_uncouple(ActivityId train, UncoupleRule rule) { uncouple_rules_[train] = std::move(rule); }
     // ChangeServiceStartupType: the service's trains not started yet wait
     // (NONE, `starts` false) or start at their times.
-    // SpawnTrain: that traffic train starts now (one waiting for it).
+    // SpawnTrain: that train, not on the track yet, is put there now.
     void activity_spawn_train(std::uint32_t service, std::uint32_t train);
     void activity_service_startup(std::uint32_t service, bool starts);
     // SetSpeedLimit: the train's limit, m/s (not positive: none); the
@@ -950,6 +1006,21 @@ public:
     void cassette_key();
     [[nodiscard]] bool cassette_recording() const noexcept;
     [[nodiscard]] const std::filesystem::path& cassette_path() const noexcept { return cassette_path_; }
+    // A tape kept by itself (a network game: docs/tape.md, "Handed in for
+    // decoding"), each frame: with `on` one starts when he drives an engine
+    // and ends when its train has not been his for 10 s; not on an engine
+    // whose tape he or its DLL has stopped. One whose train never moved is
+    // removed.
+    void keep_tape(bool on, double elapsed);
+    // The tape rolling ended as if by itself: another may begin at once.
+    void finish_tape() { stop_tape(); }
+    [[nodiscard]] double tape_way() const noexcept { return tape_way_; } // m, of the one rolling
+    struct TapeDone {
+        std::filesystem::path file;
+        double way{}; // m
+        bool by_hand = false; // he stopped it himself
+    };
+    [[nodiscard]] std::vector<TapeDone> take_tapes_done() { return std::exchange(tapes_done_, {}); }
     // A train's exterior sound for the network (0x4639, 0x463D): per car the
     // discrete triggers it played since the last call (the group's
     // NonDistributableTriggers left out) and its Var1..Var8 and distance
@@ -1182,6 +1253,15 @@ public:
     // key: single player's chosen here once the route's pickups are found
     // (SignalView's walk), a network game's as the server tells them.
     void find_car_works(std::shared_ptr<const formats::RouteDatabase> database, std::vector<assets::RoutePickup> pickups);
+    // The cars of this game's own trains that carry something or may, for
+    // the open stores (stores_view.hpp): their ids in the simulation, m east
+    // and north of the middle of the tile 0,0.
+    struct WorkedCar {
+        std::uint64_t id{};
+        const simulation::CarCargo* cargo{};
+        double x{}, z{};
+    };
+    [[nodiscard]] std::vector<WorkedCar> worked_cars() const;
     [[nodiscard]] CarWorks& car_works() noexcept { return car_works_; }
     [[nodiscard]] HandSwitches& hand_switches() noexcept { return hand_switches_; }
     [[nodiscard]] const CarWorks& car_works() const noexcept { return car_works_; }
@@ -1197,13 +1277,16 @@ public:
     [[nodiscard]] std::optional<glm::mat4> car_body(std::size_t unit, std::size_t car) const;
     // A car's load changed here: its mass follows (the physics reads it),
     // and the network hears of it (take_cargo_changes).
-    void cargo_changed(std::size_t unit, std::size_t car);
+    // `pickup`: the one that changed it (its tile's x and z, its UiD).
+    using CargoPickup = std::tuple<std::int32_t, std::int32_t, std::uint32_t>;
+    void cargo_changed(std::size_t unit, std::size_t car, std::optional<CargoPickup> pickup = {});
     // The cars whose loads changed here since the last call, at most twice
     // a second: train id, car, its loads (net_session.cpp, 0x461C).
     struct CargoChange {
         std::uint64_t train{};
         std::size_t car{};
         std::vector<simulation::CarLoad> loads;
+        std::optional<CargoPickup> pickup;
     };
     [[nodiscard]] std::vector<CargoChange> take_cargo_changes(double now);
     // Another computer's car loaded (0x461C): its loads, its mass with them.
@@ -1379,6 +1462,16 @@ public:
     void toggle_drive_panel();
     // The names of signal objects (the route database's), for the F4 panel.
     void set_signal_names(std::function<std::string(std::uint32_t object)> names) { signal_names_ = std::move(names); }
+    // A signal that shows a wrong light, reported from the F4 card; empty: no server takes such reports.
+    void set_signal_report(std::function<void()> report) { signal_report_ = std::move(report); }
+    // The codes in the rails under the trains' ends, as the server tells them now: all of them (a train not among
+    // them reads the signals). `time`: another one, another word of the server's.
+    struct RailsTold {
+        std::uint64_t train{};
+        simulation::RailCodes codes;
+        std::uint32_t time = 0;
+    };
+    void set_rail_codes(const std::vector<RailsTold>& told);
     // Called with every train before they step (after this frame's put
     // down ones are on the track): the signals take the new ones in, so a
     // train's first step has its signal ahead (SignalView::take_new_trains).
@@ -1411,8 +1504,10 @@ private:
     void route_supply_step();
     // Uncouples unit `unit` behind car `index - 1`; the driver stays with
     // the part he drives from (the cab's car, else the master engine).
-    // `announce` false: a cut the server made, not told to it again.
-    void split(std::size_t unit, std::size_t index, bool close_cocks, bool keep_open, bool announce = true);
+    // `announce` false: a cut the server made, not told to it again. `order`:
+    // a scenario's UncoupleCars, which says itself which part goes and as what.
+    void split(std::size_t unit, std::size_t index, bool close_cocks, bool keep_open, bool announce = true,
+               const ActivityCutOrder* order = nullptr);
     // The cars the cab and the engineer are in (Car::key), taken before the
     // driven train's cars change.
     struct DrivenKeys {
@@ -1488,7 +1583,8 @@ private:
     // negative first: the first car; a last out of the train: the last),
     // chocks and the end bits at the first car's front and the last car's
     // rear, the handbrake and Cold on every car between.
-    static void apply_wagon_group(Unit& unit, const formats::ActivityWagonGroup& group);
+    void apply_wagon_group(Unit& unit, const formats::ActivityWagonGroup& group);
+    static void raise_scenario_pantos(Unit& unit, const formats::ActivityTrain& train);
     // A consist from the scenario's own folder (nullopt: none there).
     [[nodiscard]] std::optional<formats::ConsistDefinition> activity_consist(std::string_view name) const;
     // A path from the scenario's own folder, else the route's.
@@ -1540,6 +1636,12 @@ private:
     std::map<ActivityId, UncoupleRule> uncouple_rules_;                  // SetDefaultUncouple
     std::set<std::uint32_t> services_held_;                              // ChangeServiceStartupType NONE
     std::map<ActivityId, float> activity_speed_limits_;                  // SetSpeedLimit, m/s
+    std::vector<ActivityFailure> activity_failures_;                     // take_activity_failures
+    double activity_valves_left_ = 0.0;                                  // ApplyEmergencyBrake's s left
+    double activity_clock_ = -1.0;                                       // the day's s at the last update_traffic
+    void shut_activity_valves();
+    // A scenario's PLAYER train: the driven one, or one waiting for the player.
+    [[nodiscard]] bool activity_players(const Unit& unit) const;
     core::VirtualPath pending_activity_folder_;
     std::optional<core::VirtualPath> activity_folder_;
     std::vector<formats::TrainPath> activity_paths_;
@@ -1693,14 +1795,15 @@ private:
     void attach_role(Unit& unit);
     [[nodiscard]] Unit* find_unit(std::uint64_t id);
     [[nodiscard]] const Unit* find_unit(std::uint64_t id) const;
-    // A scenario's traffic train not yet started (start_activity).
+    // A scenario's train not on the track yet (start_activity): traffic, and
+    // the standing and the player's other trains whose time comes later.
     struct TrafficPlan {
         ActivityId id{};
         std::int32_t start{};               // s into the day
         std::optional<std::int32_t> remove; // TrainRemoveTime
         bool started = false;               // started, or given up
         bool waiting = false;               // CHECK_IF_BUSY: its place was taken
-        bool on_spawn = false;              // no TrainStartTime and a SpawnTrain names it: it waits for that
+        bool on_spawn = false;              // no TrainStartTime: only a SpawnTrain brings it
     };
     // A scenario's block point (service 0: a global one).
     struct ActivityBlock {
@@ -1710,7 +1813,11 @@ private:
     };
     // The service's path to the unit's train in the dispatcher, with the
     // block points that hold it; empty, or why not.
-    std::string give_activity_path(Unit& unit, const formats::ActivityService& service);
+    // `file`: another path than the service's own (NewPathLoad).
+    std::string give_activity_path(Unit& unit, const formats::ActivityService& service, const std::string& file = {});
+    [[nodiscard]] float drive_by_path(const Unit& unit, float most) const; // OPENRTS_DRIVE=path:<m/s>
+    // The train over to `to` (AssignService, UncoupleCars's NewID).
+    void give_service(Unit& unit, ActivityId to, const ActivityAssignment& how);
     [[nodiscard]] std::vector<simulation::RouteBlock> activity_blocks(const formats::ActivityService& service, ActivityId train,
                                                                       const simulation::TrainRoute& route) const;
     void start_traffic(TrafficPlan& plan);
@@ -1855,6 +1962,7 @@ private:
     float hud_top_ = 0.0f; // px the panels keep below (the profile strip's)
     void draw_profile_strip(const Unit& unit);
     std::function<std::string(std::uint32_t)> signal_names_;
+    std::function<void()> signal_report_; // the F4 card's button; empty: none
     std::function<void(std::span<const simulation::Train* const>)> signal_intake_;
     bool service_marks_ = false;       // F6 shows the "%n ..." marks too (remembered as f6_service_marks)
     bool service_marks_loaded_ = false;
@@ -1918,10 +2026,13 @@ private:
     void feed_world(const Unit& unit);
     // The next signal's aspect (the cab's locomotive signal lights without a DLL).
     [[nodiscard]] std::uint32_t signal_aspect(const Unit& unit) const;
+    // The code in the rails under a train's ends (set_rail_codes), the metres to a border less what it has run since.
+    [[nodiscard]] simulation::RailCodes rail_codes(const Unit& unit) const;
     void update_engineer(const SceneInput& input, ViewerCamera& camera, float elapsed, renderer::ModelLibrary& library);
     // The engineer outside: what is around him this frame.
     void gather_walk_world(const glm::vec3& around, renderer::ModelLibrary& library);
     [[nodiscard]] std::optional<float> walk_floor(const glm::vec3& at) const;
+    [[nodiscard]] std::optional<float> walk_over(const glm::vec3& at) const; // the platform he was put inside
     [[nodiscard]] bool walk_blocked(const glm::vec3& from, const glm::vec3& to) const;
     // A car by its key: (unit, car).
     [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> find_car(std::uint32_t key) const;
@@ -2091,6 +2202,22 @@ private:
     std::uint32_t savpe_display_car_ = 0;
     std::optional<std::uint32_t> savpe_display_;
     std::vector<renderer::MovingCar> drawn_cars_; // this frame's cars as drawn (drawn_cars())
+    // The cars' side mirrors, by the shape and what the car's companion says
+    // of them (its marks are found in the shape read again, on a worker).
+    struct CarMirrors {
+        std::vector<assets::MirrorFace> faces;
+        std::vector<std::int32_t> others; // the nodes drawn that are no mirror's own part
+        std::future<std::vector<assets::MirrorFace>> marked;
+    };
+    [[nodiscard]] const CarMirrors* mirrors_of(const formats::WagonDefinition* definition, const core::VirtualPath& shape,
+                                               const renderer::RenderModel& model);
+    std::unordered_map<std::string, CarMirrors> car_mirrors_;
+    bool side_mirrors_on_ = false;
+    struct MirrorCar {
+        std::size_t unit{}, car{};
+        std::uint32_t key{};
+    };
+    std::vector<MirrorCar> mirror_cars_; // the cars with mirrors in the last submitted frame
     // The cab shape's placement in the last submitted frame: the mouse ray and
     // the captions use it with that frame's camera, so they keep still on the move.
     std::optional<glm::mat4> cab_to_scene_;
@@ -2134,7 +2261,7 @@ private:
     std::map<std::string, std::shared_ptr<const renderer::GpuTexture>> cab_textures_;
     std::size_t cab_texture_changes_ = 0; // drawn in the cab this frame (the capture's report)
     std::vector<float> lamp_level_; // the engineer's cab or salon, by lamp (LightFade)
-    void update_lights(float elapsed, const glm::vec3& eye);
+    void update_lights(float elapsed, const glm::vec3& eye, renderer::ModelLibrary& library);
     bool night_ = false;
     bool keyboard_ = true; // the game has the keyboard (SceneInput::keyboard)
     std::vector<std::uint8_t> pad_keys_; // the gamepad's keys held (SceneInput::pad_keys)
@@ -2163,6 +2290,12 @@ private:
     void stop_cassette();
     void update_cassette();
     void fill_cassette_snapshot(simulation::CassetteSnapshot& snapshot, std::size_t u, std::size_t i);
+    double tape_way_{};              // m gone since it started
+    bool tape_kept_ = false;         // started by keep_tape
+    double tape_left_{};             // s its train has not been his
+    std::uint32_t tape_declined_{};  // the engine whose tape was stopped: none by itself
+    std::vector<TapeDone> tapes_done_;
+    void tape_ended(bool by_hand);
     // The unit and car the tape rolls on, if they are still in the game.
     [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> tape_car() const;
     // The car he drives in the driven unit (SIZE_MAX: none).
@@ -2676,7 +2809,7 @@ private:
     const CargoCatalog* cargo_catalog_ = nullptr;
     // Cars whose consist's cargo no pickup works, told in the log already.
     mutable std::set<std::string> consist_cargo_told_;
-    std::set<std::pair<std::uint64_t, std::size_t>> cargo_dirty_; // cars whose loads changed here, by train id
+    std::map<std::pair<std::uint64_t, std::size_t>, std::optional<CargoPickup>> cargo_dirty_; // cars whose loads changed here, by train id: by which pickup
     double cargo_sent_at_ = -1.0;
     // Cargo models the cars' loads need (submit asks, update loads them).
     mutable std::vector<core::VirtualPath> cargo_wanted_;

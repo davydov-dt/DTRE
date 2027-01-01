@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "net_session.hpp"
 #include <openrts/core/file_time.hpp>
 
@@ -42,6 +46,9 @@
 namespace openrts::viewer {
 
 namespace {
+
+// A player's eye over the figure's soles (packs/people: the driver's).
+constexpr double figure_eye = 1.66;
 
 std::optional<std::string> environment(const char* name) {
 #ifdef _WIN32
@@ -175,7 +182,11 @@ void NetSession::restart(std::shared_ptr<net::RtsConnection> connection, net::Sn
     auto log = std::move(console_log_);
     const bool console = console_;
     const bool host = host_;
+    const auto zone = std::move(radio_zone_), station = std::move(station_zone_);
     *this = NetSession(std::move(connection), std::move(snapshot), std::move(early), console, host);
+    // A console's radio zones: the server forgot them with the connection.
+    if (!zone.empty()) send_radio_zone(zone);
+    if (!station.empty()) send_radio_zone(station, net::RadioChannel::station);
     start_ = start;
     server_key_ = std::move(key);
     console_log_ = std::move(log);
@@ -343,10 +354,23 @@ void NetSession::send_retarder(const std::uint32_t retarder, const std::uint32_t
                       net::encode_track_object_value({.object = retarder, .index = point, .value = setting}));
 }
 
-void NetSession::send_radio_zone(const net::RadioZone& zone) {
-    radio_zone_ = zone;
-    net::trim_radio_zone(radio_zone_);
-    if (connection_ && console_) connection_->send(net::id(net::Package::openrts_radio_zone), net::encode_radio_zone(radio_zone_));
+void NetSession::send_radio_zone(const net::RadioZone& zone, const net::RadioChannel channel) {
+    auto& own = channel == net::RadioChannel::station ? station_zone_ : radio_zone_;
+    own = zone;
+    net::trim_radio_zone(own);
+    if (connection_ && console_)
+        connection_->send(net::id(net::Package::openrts_radio_zone), net::encode_radio_zone(radio_zone_, station_channel() ? station_zone_ : net::RadioZone{}));
+}
+
+void NetSession::hear_radio(const std::uint32_t channels) {
+    if (!station_channel() || channels == radio_heard_told_) return;
+    if (!connection_->send_message(net::v2::MessageType::radio_channels, net::v2::encode(net::v2::RadioChannels{.heard = channels}), 1)) return;
+    radio_heard_told_ = channels;
+    const bool train = (channels & net::radio_channel_bit(net::RadioChannel::train)) != 0;
+    const bool station = (channels & net::radio_channel_bit(net::RadioChannel::station)) != 0;
+    std::cout << (train && station ? tr("net: the radio: both channels heard") : station ? tr("net: the radio: the station channel heard")
+                  : train ? tr("net: the radio: the train channel heard") : tr("net: the radio: no channel heard"))
+              << std::endl;
 }
 
 void NetSession::send_chat(const net::ChatMessage& message) {
@@ -354,13 +378,19 @@ void NetSession::send_chat(const net::ChatMessage& message) {
 }
 
 void NetSession::send_voice(const net::VoiceFrame& frame) {
-    if (connection_ && voice_server()) connection_->send_voice(frame);
+    if (!connection_ || !voice_server()) return;
+    // An older server knows no channel's bit: it is the train radio's there.
+    auto sent = frame;
+    if (!station_channel()) sent.channel = net::RadioChannel::train;
+    connection_->send_voice(std::move(sent));
 }
 
-void NetSession::send_radio_call() {
+void NetSession::send_radio_call(const net::RadioChannel channel) {
     if (!radio_calls()) return;
-    connection_->send_message(net::v2::MessageType::radio_call, net::v2::encode(net::v2::RadioCall{}));
-    std::cout << tr("net: radio call sent") << std::endl;
+    const bool station = channel == net::RadioChannel::station && station_channel();
+    connection_->send_message(net::v2::MessageType::radio_call,
+                              net::v2::encode(net::v2::RadioCall{.channel = station ? net::RadioChannel::station : net::RadioChannel::train}));
+    std::cout << tr("net: radio call sent") << (station ? tr(", the station channel") : "") << std::endl;
 }
 
 std::vector<net::v2::RadioCall> NetSession::take_radio_calls() {
@@ -380,6 +410,22 @@ std::vector<std::pair<std::uint32_t, net::Bytes>> NetSession::take_mods_messages
 bool NetSession::send_mods_message(const std::uint32_t type, const net::Bytes& body) {
     if (!connection_ || connection_->protocol() != 2 || connection_->revision() < net::v2::mods_revision) return false;
     return connection_->send_message(static_cast<net::v2::MessageType>(type), body);
+}
+
+bool NetSession::takes_tapes() const noexcept {
+    return connection_ && !console_ && !down_ && connection_->protocol() == 2 && connection_->revision() >= net::v2::tapes_revision;
+}
+
+bool NetSession::takes_signal_reports() const noexcept {
+    return signal_reports_ && connection_ && !console_ && !down_ && connection_->protocol() == 2 && connection_->revision() >= net::v2::signal_reports_revision;
+}
+
+bool NetSession::send_signal_report(const net::v2::SignalReport& report) {
+    return takes_signal_reports() && connection_->send_message(net::v2::MessageType::signal_report, net::v2::encode(report));
+}
+
+bool NetSession::send_tape_part(const net::v2::TapePart& part) {
+    return takes_tapes() && connection_->send_message(net::v2::MessageType::tape_part, net::v2::encode(part));
 }
 
 std::vector<std::pair<std::uint32_t, std::string>> NetSession::take_signalling() {
@@ -487,6 +533,15 @@ std::uint64_t NetSession::view_train(const std::uint32_t server_train) const {
     return 0;
 }
 
+// The link gone, a cab reads the signals here again.
+void NetSession::show_rail_codes(TrainView& trains) const {
+    std::vector<TrainView::RailsTold> told;
+    if (!down_)
+        for (const auto& [id, rails] : rail_codes_)
+            if (const auto train = view_train(id)) told.push_back({.train = train, .codes = rails.codes, .time = rails.time});
+    trains.set_rail_codes(told);
+}
+
 std::vector<std::pair<std::uint64_t, float>> NetSession::power_loads() const {
     std::map<std::uint64_t, float> sums;
     const double t = now();
@@ -563,6 +618,7 @@ void NetSession::update(simulation::TrackNetwork& network, simulation::SignalSys
             }
         }
     }
+    if (connection_ && !paused_) send_body(trains, t);
     // A remote train the camera comes back to (within 3 km after being
     // beyond): its owner is asked for its whole look again, as rts1.exe
     // asks when it loads the train again (0x4D0228). Meanwhile the server
@@ -757,6 +813,7 @@ void NetSession::update(simulation::TrackNetwork& network, simulation::SignalSys
         asked_junctions_[w.node] = {w.branch, t};
     }
     // Switches thrown by hand on foot: the server decides.
+    show_rail_codes(trains);
     for (const auto& [node, branch] : trains.take_junction_throws()) ask_junction(node, branch);
     // Another's train boarded at a door: the server lets us in (stage 2).
     trains.set_guest_boarding(owners_server_ && !console_);
@@ -1024,6 +1081,15 @@ void NetSession::v2_messages(const double t) {
                 }
             }
             break;
+        case MessageType::tape_answer:
+            if (auto answer = net::v2::decode_tape_answer(message.body); answer && tape_answers_.size() < 64) tape_answers_.push_back(std::move(*answer));
+            break;
+        case MessageType::signal_answer:
+            if (auto answer = net::v2::decode_signal_answer(message.body)) {
+                if (answer->state == net::v2::SignalAnswer::State::open) signal_reports_ = true;
+                else if (signal_answers_.size() < 16) signal_answers_.push_back(std::move(*answer));
+            }
+            break;
         case MessageType::player_place:
             // Another player's place in the car he rides in (revision 4).
             if (const auto place = net::v2::decode_player_place(message.body); place && place->user != 0) {
@@ -1032,12 +1098,20 @@ void NetSession::v2_messages(const double t) {
                                             .heading = place->heading, .heard = t};
             }
             break;
+        case MessageType::player_body:
+            // How another player's figure stands and where; none: the free camera.
+            if (const auto body = net::v2::decode_player_body(message.body); body && body->user != 0) {
+                if (body->stance == net::v2::PlayerBody::Stance::none) figures_.erase(body->user);
+                else figures_[body->user].told(*body, t);
+            }
+            break;
         case MessageType::radio_call:
             // Another's call (the chat window rings and shows it), or ours
             // back with how many it reached.
             if (auto call = net::v2::decode_radio_call(message.body)) {
-                if (call->echo) std::cout << trf("net: our radio call reached %u", static_cast<unsigned>(call->heard)) << std::endl;
-                else std::cout << trf("net: radio call from %s", call->nick.c_str()) << std::endl;
+                const char* const on = call->channel == net::RadioChannel::station ? tr(", the station channel") : "";
+                if (call->echo) std::cout << trf("net: our radio call reached %u", static_cast<unsigned>(call->heard)) << on << std::endl;
+                else std::cout << trf("net: radio call from %s", call->nick.c_str()) << on << std::endl;
                 radio_calls_.emplace_back(t, std::move(*call));
                 if (radio_calls_.size() > 20) radio_calls_.erase(radio_calls_.begin());
             }
@@ -1068,6 +1142,32 @@ void NetSession::v2_messages(const double t) {
                     if (const auto it = crossing_items_.find(crossing.id); it != crossing_items_.end())
                         for (const auto item : it->second) level_crossings_[item] = static_cast<simulation::CrossingState>(crossing.state);
                 }
+            }
+            break;
+        case MessageType::rail_codes:
+            if (const auto told = net::v2::decode_rail_codes(message.body)) {
+                if (told->whole) rail_codes_.clear();
+                ++rail_codes_time_;
+                const auto end = [](const net::v2::RailCodeAt& at) {
+                    return simulation::RailCode{.given = at.given, .code = static_cast<simulation::TrackCode>(at.code), .border = static_cast<float>(at.border)};
+                };
+                for (const auto& train : told->trains) {
+                    if (!train.front.given && !train.rear.given) rail_codes_.erase(number(train.train));
+                    else rail_codes_[number(train.train)] = {.codes = {.front = end(train.front), .rear = end(train.rear)}, .time = rail_codes_time_};
+                }
+            }
+            break;
+        case MessageType::stores:
+            if (auto told = net::v2::decode_stores(message.body)) {
+                if (told->whole) stores_.clear();
+                for (const auto& store : told->stores) stores_[{store.tile_x, store.tile_z, store.uid}] = static_cast<float>(store.share) / 1000.0f;
+                stores_changed_ = true;
+            }
+            break;
+        case MessageType::works:
+            if (auto told = net::v2::decode_works(message.body)) {
+                if (told->whole) works_.clear();
+                works_.push_back(std::move(*told));
             }
             break;
         case MessageType::mod_event:
@@ -2136,12 +2236,73 @@ std::uint32_t NetSession::car_key_of(const std::uint32_t train, const std::uint3
     return record && car < record->cars.size() ? record->cars[car].key : 0;
 }
 
+// Ours to the others (revision 8): at once when it comes, goes, sits down or
+// gets up, up to four times a second while it moves or turns, every 5 s at rest.
+void NetSession::send_body(const TrainView& trains, const double now) {
+    if (connection_->revision() < net::v2::player_body_revision) return;
+    using Stance = net::v2::PlayerBody::Stance;
+    net::v2::PlayerBody body;
+    if (const auto place = trains.engineer_body()) {
+        const auto car = place->key != 0 ? server_car_of(place->key) : std::nullopt;
+        if (place->key == 0) {
+            body.stance = Stance::standing;
+            body.tile_x = place->ground.tile_x;
+            body.tile_z = place->ground.tile_z;
+            body.x = static_cast<float>(place->ground.x);
+            body.y = static_cast<float>(place->ground.y);
+            body.z = static_cast<float>(place->ground.z);
+        } else if (car) {
+            body.stance = place->seated ? Stance::seated : Stance::standing;
+            body.train = car->first;
+            body.car = car->second;
+            body.x = place->at.x;
+            body.y = place->at.y;
+            body.z = place->at.z;
+        }
+        body.heading = place->heading;
+    }
+    const auto had = body_sent_ ? body_sent_->stance : Stance::none;
+    if (body.stance == Stance::none && had == Stance::none) return;
+    bool due = body.stance != had;
+    if (!due && now >= body_at_ + net::FigureTrail::every) {
+        const auto way = net::way_between(*body_sent_, body);
+        due = !way || *way > 0.04 || std::abs(std::remainder(body.heading - body_sent_->heading, 2.0f * 3.14159265f)) > 0.12f || now >= body_at_ + 5.0;
+    }
+    if (!due) return;
+    connection_->send_message(net::v2::MessageType::player_body, net::v2::encode(body));
+    body_sent_ = body;
+    body_at_ = now;
+}
+
+std::vector<NetSession::PlayerFigure> NetSession::figures() const {
+    std::vector<PlayerFigure> out;
+    const double t = now();
+    for (const auto& [user, trail] : figures_) {
+        const auto player = players_.find(user);
+        if (player == players_.end() || t - player->second.heard > 20.0) continue; // left the game
+        if (auto shown = trail.at(t)) {
+            const auto key = shown->body.train != 0 ? car_key_of(shown->body.train, shown->body.car) : 0u;
+            if (shown->body.train != 0 && key == 0) continue;
+            out.push_back({.user = user, .key = key, .shown = std::move(*shown)});
+        }
+    }
+    return out;
+}
+
 std::vector<NetSession::Player> NetSession::players(const TrainView* trains) const {
     std::vector<Player> out;
     const double t = now();
     for (const auto& [_, p] : players_) {
         if (t - p.heard > 20.0) continue;
         out.push_back(p);
+        // On foot with a figure: the name over it, as smoothly as it walks.
+        if (const auto trail = figures_.find(p.user); trail != figures_.end()) {
+            if (const auto shown = trail->second.at(t); shown && shown->body.train == 0) {
+                const auto& b = shown->body;
+                out.back().at = {.tile_x = b.tile_x, .tile_z = b.tile_z, .x = b.x, .y = b.y + figure_eye, .z = b.z};
+                continue;
+            }
+        }
         // Riding in a train drawn here (his PlayerPlace, sent with each
         // player_pos, at least every 5 s): on his car as it is drawn this
         // frame, smoothly with it.
@@ -3133,7 +3294,9 @@ void NetSession::send_states(TrainView& trains, const double t) {
     for (const auto& change : trains.take_cargo_changes(t)) {
         const auto sid = server_train(change.train);
         if (!sid) continue;
-        const auto cargo = net::car_cargo_of(sid, static_cast<std::uint32_t>(change.car), change.loads);
+        auto cargo = net::car_cargo_of(sid, static_cast<std::uint32_t>(change.car), change.loads);
+        if (change.pickup)
+            cargo.pickup = {.tile_x = std::get<0>(*change.pickup), .tile_z = std::get<1>(*change.pickup), .uid = std::get<2>(*change.pickup)};
         connection_->send(net::id(net::Package::car_cargo), net::encode_openrts_car_cargo(cargo), 0, stamp(sid));
     }
     // Car menu items done here, on any train (0x45FE).

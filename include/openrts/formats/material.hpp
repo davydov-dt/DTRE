@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // openRTS's own materials (PBR stage 4, docs/pbr-materials.md): what a
@@ -122,7 +126,7 @@ struct MaterialPatch {
     std::optional<ShadowMode> shadow_mode;
     std::optional<std::array<float, 3>> shadow_transmission; // transmission's light let by, 0..1 each
     std::optional<bool> double_sided;     // read, not applied yet
-    std::optional<bool> wet;              // read, not applied yet (rain, PBR's wetness)
+    std::optional<bool> wet;              // false: never wet; true: wet as any surface, though it reflects nothing (foliage)
 
     [[nodiscard]] bool empty() const noexcept;
     // `over`'s fields over these. A new map without its partner resets it to
@@ -161,7 +165,7 @@ struct Material {
     std::optional<MaterialMap> snow;
     std::optional<MaterialMap> mask;
     std::vector<MaskLayer> layers; // drawn only with a mask
-    bool wet = false;
+    std::optional<bool> wet; // none: by its surface
     std::optional<AlphaMode> alpha_mode;
     std::optional<float> alpha_cutoff;
     ShadowMode shadow_mode = ShadowMode::automatic;

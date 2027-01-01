@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // openRTS's own model (docs/editor.md, stage 2.2): one form in memory for a
@@ -12,11 +16,14 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <openrts/anim/clip.hpp>
+#include <openrts/anim/skeleton.hpp>
 #include <openrts/formats/shape_binary.hpp>
 #include <openrts/formats/material.hpp>
 #include <openrts/formats/shape_description.hpp>
@@ -70,6 +77,14 @@ struct Material {
     std::int32_t light_material = -5;
     std::uint32_t light_config{};
     std::uint32_t vertex_flags{};
+};
+
+// The bones a vertex is tied to and its share of each (255 is all of it;
+// they make 255 together). All shares 0: it is tied to none.
+struct Influence {
+    std::array<std::uint8_t, 4> bones{}; // of the rig's
+    std::array<std::uint8_t, 4> shares{};
+    [[nodiscard]] bool tied() const noexcept { return shares[0] != 0; } // the greatest first
 };
 
 struct Draw {
@@ -127,6 +142,12 @@ struct Model {
     // texture's and the shape's material files. A map's `from` empty: the
     // model's own file names it (its folder resolves the path).
     std::vector<formats::MaterialPatch> material_patches;
+    // A model with bones (docs/animation.md): its skeleton, bones and clips,
+    // and each vertex's bones (as `vertices`). The tied vertices are where
+    // the bones took hold of them: a rig's bones, posed, place them in the
+    // model's space; the draws of them have no node. Null, empty: it has none.
+    std::shared_ptr<const anim::Rig> rig;
+    std::vector<Influence> influences;
     ModelOrigin origin;
     std::string error;
 
@@ -137,6 +158,17 @@ struct Model {
 // The image file name material `index` draws (lower case, no folder), empty
 // without one (formats::primitive_image).
 [[nodiscard]] std::string material_image(const Model& model, std::uint32_t index);
+
+// Whether a draw's vertices are held by bones.
+[[nodiscard]] bool held_by_bones(const Model& model, const Draw& draw) noexcept;
+// The model as it stands at rest, its bones and clips gone: for a picture
+// of it, or whoever knows no bones. One without bones comes back as it is.
+[[nodiscard]] Model without_bones(Model model);
+// Where it may reach: its bounds, widened by its clips' poses.
+struct Reach {
+    std::array<float, 3> low{}, high{};
+};
+[[nodiscard]] Reach reach_of(const Model& model);
 
 // Applies an `.openrts` override's light materials (formats::ShapeOverride):
 // a material whose image still matches takes the new light material.

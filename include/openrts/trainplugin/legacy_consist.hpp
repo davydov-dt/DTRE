@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A consist whose locomotives run legacy RTS DLLs (docs/train-dll.md): owns
@@ -338,8 +342,15 @@ struct LegacyWorld {
     // The distances of the shunting signals among alsn_ahead and alsn_behind
     // (SignalPosition::shunting): openRTS's КЛУБ's too.
     std::vector<float> shunting_ahead, shunting_behind;
+    // The codes in the rails under the train's ends (openRTS's signalling):
+    // openRTS's КЛУБ's and recorder's too; the DLLs go by their arrays.
+    simulation::RailCodes rails;
     float next_limit = -1.0f;
     float next_limit_distance = -1.0f;
+    // The limit ahead along the train's own way to be braked to first
+    // (SpeedLimit::strictest; none lower: the next one): openRTS's САУТ's
+    // while the КЛУБ goes by the entered track's way.
+    float strictest_limit = -1.0f, strictest_distance = -1.0f;
     // The route database the SignalInputs' units index (RTSSignalData), the
     // TDB the track item list names, and the route's SpeedLimit, m/s (a
     // resuming speed post's Value, RTS 0x482680).
@@ -596,6 +607,9 @@ public:
     }
     // Its state on a car (nullptr: not there).
     [[nodiscard]] const simulation::KlubState* klub_state(std::size_t car) const;
+    // The kilometre its ЭК shows while it keeps to a line the train is not
+    // on (EkState::beside), at the driven end; none: the train's own.
+    [[nodiscard]] std::optional<float> klub_milepost(std::size_t car) const;
 
 private:
     struct KlubCar;

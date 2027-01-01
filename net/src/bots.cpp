@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/net/bots.hpp>
 
 #include <algorithm>
@@ -580,6 +584,21 @@ void BotSwarm::advance(Bot& b, const double now, const std::size_t index) {
                             }
                             if (place.train != 0 || b.riding_sent) {
                                 b.connection.send_message(v2::MessageType::player_place, v2::encode(place), 1);
+                                // And its figure at the desk, on the ground without a train (revision 8).
+                                if (b.connection.revision() >= v2::player_body_revision) {
+                                    v2::PlayerBody figure{.stance = v2::PlayerBody::Stance::standing, .train = place.train};
+                                    if (place.train == 0) {
+                                        figure.tile_x = at->tile_x;
+                                        figure.tile_z = at->tile_z;
+                                        figure.x = p.x;
+                                        figure.y = p.y;
+                                        figure.z = p.z;
+                                    } else {
+                                        figure.stance = v2::PlayerBody::Stance::seated;
+                                        figure.y = 1.7f;
+                                    }
+                                    b.connection.send_message(v2::MessageType::player_body, v2::encode(figure), 1);
+                                }
                                 b.riding_sent = place.train != 0;
                             }
                         }

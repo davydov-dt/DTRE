@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "structure_shape.hpp"
 
 #include "structure_surfaces.hpp"
@@ -31,7 +35,10 @@ StructureObject find_structure(const core::Vfs& vfs, const core::VirtualPath& pa
         return result;
     }
     result.world_file = *world_file;
-    const auto tile = assets::RouteContent::for_world_file(vfs, *world_file)->world_tile(*world_file);
+    const auto content = assets::RouteContent::for_world_file(vfs, *world_file);
+    // One the editor is putting or changing now.
+    if (result.shape = content->live_structure(*world_file, uid); result.shape) return result;
+    const auto tile = content->world_tile(*world_file);
     if (!tile->ok()) {
         result.error = tile->error;
         return result;
@@ -43,6 +50,10 @@ StructureObject find_structure(const core::Vfs& vfs, const core::VirtualPath& pa
     }
     result.error = "structure " + std::to_string(uid) + " not in " + world_file->str();
     return result;
+}
+
+std::optional<core::VirtualPath> structure_path(const core::VirtualPath& world_file, const std::uint32_t uid) {
+    return structure_shape_path(world_file, uid);
 }
 
 std::shared_ptr<const formats::StructureShape> structure_of(const core::Vfs& vfs, const core::VirtualPath& path) {

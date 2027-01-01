@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/track/placements.hpp>
 
 #include <cmath>
@@ -28,7 +32,9 @@ Tile tile_of(const glm::dvec3& at) {
 
 std::filesystem::path path_of(const std::string& text) { return std::filesystem::path(std::u8string(text.begin(), text.end())); }
 
-// A contact line's pieces: the spans [first, last) of each, by its number.
+// A contact line's pieces: the spans [first, last) of each, by its number
+// (a mast alone: one of no spans).
+std::size_t catenary_pieces(const std::size_t posts) { return posts < 2 ? posts : (posts - 2) / catenary_piece_spans + 1; }
 std::pair<std::size_t, std::size_t> catenary_piece(const std::size_t index, const std::size_t posts) {
     const auto first = index * catenary_piece_spans;
     return {first, (std::min)(first + catenary_piece_spans, posts - 1)};
@@ -42,7 +48,8 @@ glm::dvec3 catenary_origin(const CatenaryPosts& line, const std::size_t index) {
 bool same_posts(const std::span<const CatenaryPost> a, const std::span<const CatenaryPost> b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const CatenaryPost& x, const CatenaryPost& y) {
         return x.pose.position == y.pose.position && x.pose.heading == y.pose.heading && x.pose.grade == y.pose.grade && x.pose.cant == y.pose.cant
-            && x.pose.curvature == y.pose.curvature && x.side == y.side && x.away == y.away && x.stagger == y.stagger && x.anchor == y.anchor;
+            && x.pose.curvature == y.pose.curvature && x.side == y.side && x.away == y.away && x.stagger == y.stagger && x.anchor == y.anchor && x.look == y.look
+            && x.messenger_at == y.messenger_at && x.contact_at == y.contact_at;
     });
 }
 
@@ -129,13 +136,14 @@ TrackParts track_parts(const scene::Scene& scene, const PieceSource& pieces) {
         if (const auto* line = object->get<TrackCatenary>()) {
             if (object->parent() || !object->active_in_hierarchy()) continue;
             const auto posts = catenary_posts(*object, pieces);
-            if (posts.posts.size() < 2) continue;
-            for (std::size_t i = 0; i * catenary_piece_spans + 1 < posts.posts.size(); ++i)
-                add(*object, {.kind = TrackPart::Kind::catenary, .index = i, .position = catenary_origin(posts, i)}, std::nullopt);
-            if (line->mast.path.empty()) continue;
+            if (posts.posts.empty()) continue;
             const auto form = catenary_form(*line);
+            if (const auto& only = posts.posts.front(); posts.posts.size() > 1 || draws_mast(only, form) || draws_bracket(only, form))
+                for (std::size_t i = 0; i < catenary_pieces(posts.posts.size()); ++i)
+                    add(*object, {.kind = TrackPart::Kind::catenary, .index = i, .position = catenary_origin(posts, i)}, std::nullopt);
             for (std::size_t i = 0; i < posts.posts.size(); ++i)
-                add(*object, {.kind = TrackPart::Kind::mast, .index = i, .position = mast_place(posts.posts[i], form) - glm::dvec3(0.0, catenary_rail_top, 0.0)},
+                if (!catenary_mast(*line, line->supports[posts.of[i]]).model.empty())
+                    add(*object, {.kind = TrackPart::Kind::mast, .index = i, .position = mast_place(posts.posts[i], form) - glm::dvec3(0.0, catenary_rail_top, 0.0)},
                     std::nullopt);
             continue;
         }
@@ -393,7 +401,7 @@ TrackPlacer::Result TrackPlacer::place(const scene::Scene& scene, const PieceSou
         case TrackPart::Kind::catenary: {
             const auto* line = object->get<TrackCatenary>();
             const auto& posts = posts_of(*object).posts;
-            if (!line || part.index * catenary_piece_spans + 1 >= posts.size()) break;
+            if (!line || part.index >= catenary_pieces(posts.size())) break;
             const auto [first, last] = catenary_piece(part.index, posts.size());
             const auto of = std::span(posts).subspan(first, last - first + 1);
             const auto form = catenary_form(*line);
@@ -418,14 +426,16 @@ TrackPlacer::Result TrackPlacer::place(const scene::Scene& scene, const PieceSou
         }
         case TrackPart::Kind::mast: {
             const auto* line = object->get<TrackCatenary>();
-            const auto& posts = posts_of(*object).posts;
-            if (!line || line->mast.path.empty() || part.index >= posts.size()) break;
-            const auto& post = posts[part.index];
-            const double yaw = post.pose.heading + (post.side < 0 ? std::numbers::pi : 0.0) + line->mast_turn * std::numbers::pi / 180.0;
+            const auto& now = posts_of(*object);
+            if (!line || part.index >= now.posts.size()) break;
+            const auto& post = now.posts[part.index];
+            const auto mast = catenary_mast(*line, line->supports[now.of[part.index]]);
+            if (mast.model.empty()) break;
+            const double yaw = post.pose.heading + (post.side < 0 ? std::numbers::pi : 0.0) + mast.turn * std::numbers::pi / 180.0;
             const glm::quat q(glm::angleAxis(yaw, glm::dvec3(0.0, 1.0, 0.0)));
             formats::WorldObjectPlacement p;
             p.kind = formats::WorldObjectKind::static_object;
-            p.shape_file = path_of(line->mast.path);
+            p.shape_file = path_of(mast.model);
             p.rotation = {-q.x, -q.y, -q.z, q.w};
             emit(part, std::move(p));
             break;

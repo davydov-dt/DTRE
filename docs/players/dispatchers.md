@@ -55,6 +55,11 @@ What the dispatcher does at the console:
   dispatchers are not heard by default ("Hear the other dispatchers").
   An older server takes a rectangle as a few circles round it (the menu
   says so).
+- **The station channel:** shunting has a radio channel of its own. You
+  hear both; the "Channel: …" button beside "On the radio" (or Shift+Delete)
+  chooses the one you talk on. Each has a switch and a volume in "Voice
+  settings". Its zone is drawn apart: right click → "Station radio zone"
+  (blue on the map); not drawn, it is as the train radio's.
 
 ## The АРМ ДСП / ДНЦ and the trainer
 
@@ -76,6 +81,12 @@ themselves on the signals).
   way to the same end: press one between the start and the end.
 - Blue strokes along a track: no overhead wire there, an electric engine
   cannot go.
+- On a stretch with a semi-automatic block (ПАБ) a train leaves by the
+  neighbouring station's consent: «Запрос согласия» asks for it, the
+  neighbour presses «Дача согласия». When the train is in, the receiving
+  station presses «Дача прибытия»: no other train goes before that. The exit
+  signal closed again and no train gone: «Искусственное прибытие» at the
+  receiving station.
 - Responsible commands (such as releasing a route by hand) have their own
   window, with a reason and a counter, as on a real console.
 - The "Тренажёр" (trainer) window: pause, speed from ×1 to ×10, faults
@@ -93,6 +104,21 @@ started with a training line for that (the option `--signalling-line`);
 players' trains do not run on it yet. A dispatcher who joined such a
 server from the game opens the same workstation with the "АРМ ДСП / ДНЦ:
 открыть окно" button in the "Централизация (АРМ ДСП / ДНЦ)" window.
+
+**Why is it red?** Choose the signal: its card has "Почему так?" with the
+answer in a phrase ("Закрыт: секция 9СП занята (поезд 2001)"). Click the
+phrase and all the conditions unfold: the route, the switches, the sections,
+the stretch, the level crossings, the next signal and the rule the lights were
+chosen by. Green ones are met, red ones are what it is closed by. Click a
+condition and its section, switch or route is marked on the diagram. The ДНЦ
+chooses a stretch's track: its block signals are listed in the card, each with
+its answer.
+
+**A signal shows a wrong light.** Choose it and press "Сообщить об ошибке
+СЦБ…". The server keeps a case: that signal and the last five minutes of the
+line. "Файл" → "Ошибки СЦБ: случаи…" lists them and opens one: every event,
+back and forward by a tenth of a second. The file can be sent to Discord: it
+has no names in it.
 
 The АРМ speaks Russian only, like the real ones.
 

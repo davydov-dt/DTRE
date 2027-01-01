@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A console's end of its session with the interlocking
@@ -10,6 +14,7 @@
 // server over protocol v2 from stage 4a.
 
 #include <openrts/diagram/layout.hpp>
+#include <openrts/signalling/coding.hpp>
 #include <openrts/signalling/train_papers.hpp>
 #include <openrts/signalling/schedule.hpp>
 #include <openrts/signalling/session.hpp>
@@ -18,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -87,6 +93,11 @@ struct Client {
     std::vector<TrainFacts> facts;                 // by the workplace, once a frame (tell)
     std::map<signalling::TrainId, std::int64_t> train_places; // by the workplace: where each is along the line; none: not known
     diagram::CrossingStates crossings;             // by the workplace: the level crossings closing and closed
+    // By the workplace: the part of the line whose codes in the rails are openRTS's (signalling/coding.hpp).
+    void set_coding(signalling::CodedLine coding);
+    // Works the codes of those sections out, by the console's own state; null: the line has none.
+    [[nodiscard]] const signalling::Coding* coding() const { return coding_.get(); }
+    [[nodiscard]] bool coded(const signalling::SectionId section) const { return coding_ && ix(section) < coded_.size() && coded_[ix(section)] != 0; }
     std::vector<TimetableTrain> timetable;         // by the workplace: the session's timetable; empty: the line has none here
     std::vector<TimetableAlarm> timetable_alarms;
     signalling::VoiceState voice;
@@ -128,6 +139,10 @@ private:
         double asked = -1.0e9;
     };
     std::map<std::pair<std::uint64_t, signalling::TrainPapers::Part>, Told> told_papers_;
+    signalling::CodedLine coded_line_;
+    std::unique_ptr<signalling::Coding> coding_;
+    std::shared_ptr<const signalling::Infrastructure> coding_of_; // the line it was made for
+    std::vector<char> coded_; // by section
 };
 
 // A train's card, the same wherever a console shows one (beside the pointer

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-updater: the start menu's update without the menu or the game
 // (update.hpp), for a dedicated server's computer and for anyone who would
 // rather not open the game (the organiser, 2026-11-21): the latest release

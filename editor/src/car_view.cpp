@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "car_view.hpp"
 
 #include <openrts/assets/car_model.hpp>
@@ -52,6 +56,7 @@ constexpr float nearest = 0.35f, farthest = 160.0f; // the eye from what it look
     case CarPartKind::pantograph: return Icon::plug;
     case CarPartKind::door: return Icon::crossing;
     case CarPartKind::lamp: return Icon::light;
+    case CarPartKind::mirror: return Icon::image;
     case CarPartKind::point: return Icon::pin;
     case CarPartKind::coupler: return Icon::magnet;
     case CarPartKind::fitting: return Icon::track;
@@ -87,6 +92,15 @@ void plate_text(ImDrawList* draw, const ImVec2 at, const char* text) {
 [[nodiscard]] std::uint64_t mixed(std::uint64_t seed, const std::uint64_t value) {
     seed ^= value + 0x9E3779B97F4A7C15ull + (seed << 6) + (seed >> 2);
     return seed;
+}
+
+// A node of the body by its other key: once marked a mirror it is one of
+// the mirrors, no more it is a node again ("" neither).
+[[nodiscard]] std::string as_mirror_or_not(const std::string_view key) {
+    constexpr std::string_view node = "node:0:", mirror = "mirror:";
+    if (key.starts_with(node)) return std::string(mirror) + std::string(key.substr(node.size()));
+    if (key.starts_with(mirror)) return std::string(node) + std::string(key.substr(mirror.size(), key.find('#') - mirror.size()));
+    return {};
 }
 
 // Who has the place of a part the car's own data say nothing of; null: it
@@ -215,8 +229,9 @@ void CarView::took_tree(CarTree tree) {
     std::sort(gear_.begin(), gear_.end());
     gear_.erase(std::unique(gear_.begin(), gear_.end()), gear_.end());
     if (shown_ == Shown::cab && !has_cab()) shown_ = Shown::outside;
+    const auto was = chosen_;
     if (!wanted_.empty() && tree_->find(wanted_) >= 0) (void)choose(std::exchange(wanted_, {}));
-    else if (!choose(chosen_)) (void)choose("");
+    else if (!choose(was) && !choose(as_mirror_or_not(was))) (void)choose("");
 }
 
 void CarView::open(const StockItem& item) {
@@ -722,6 +737,20 @@ std::int32_t CarView::part_at(const float x, const float y) const {
     return hit ? tree_->part_of(hit->model, hit->node) : -1;
 }
 
+void CarView::click(const float x, const float y) {
+    if (!tree_) return;
+    const auto& from = eye();
+    const auto seen = car_eye(from.target, from.yaw, from.pitch, from.distance);
+    const auto hit = hit_at(seen, x, y);
+    const auto under = hit ? tree_->part_of(hit->model, hit->node) : -1;
+    (void)choose(under > 0 ? tree_->parts[static_cast<std::size_t>(under)].key : std::string());
+    clicked_.reset();
+    if (hit && under > 0 && tree_->models[static_cast<std::size_t>(hit->model)].role == CarModel::Role::body) {
+        const auto at = seen.from + seen.ray(x * width_, y * height_, width_, height_) * hit->distance;
+        clicked_.emplace(hit->node, std::array<float, 3>{at.x, at.y, at.z});
+    }
+}
+
 glm::vec3 CarView::place_at(const float x, const float y) const {
     if (!tree_) return {};
     const auto& from = eye();
@@ -739,7 +768,7 @@ glm::vec3 CarView::place_at(const float x, const float y) const {
 // The choice
 
 bool CarView::choose(const std::string_view key) {
-    if (key != chosen_) moved_.reset(), typing_ = false;
+    if (key != chosen_) moved_.reset(), clicked_.reset(), typing_ = false;
     chosen_part_ = -1;
     chosen_ = std::string(key);
     if (!key.empty()) {
@@ -1111,7 +1140,10 @@ void CarView::picture() {
     }
     draw->PopClipRect();
     const auto under = lamp >= 0 ? lamp : tree_ && pointing && !gizmo_over_ ? part_at((io.MousePos.x - a.x) / width_, (io.MousePos.y - a.y) / height_) : -1;
-    if ((clicked && !on_plane) || (twice && under > 0)) (void)choose(under > 0 ? tree_->parts[static_cast<std::size_t>(under)].key : std::string());
+    if ((clicked && !on_plane) || (twice && under > 0)) {
+        if (lamp < 0 && under > 0) click((io.MousePos.x - a.x) / width_, (io.MousePos.y - a.y) / height_);
+        else (void)choose(under > 0 ? tree_->parts[static_cast<std::size_t>(under)].key : std::string());
+    }
     if (twice && under > 0) look_at_chosen();
     if (!tree_ || shown.loading > 0 || reading_.valid()) {
         const std::string text = shown.loading > 0 ? trf("Models loading: %d", shown.loading) : std::string(tr("The car is being read..."));
@@ -1296,6 +1328,65 @@ void CarView::point_rows() {
     ImGui::EndDisabled();
 }
 
+std::int32_t CarView::mirror_node() const {
+    if (!tree_ || chosen_part_ <= 0) return -1;
+    const auto& part = tree_->parts[static_cast<std::size_t>(chosen_part_)];
+    if (part.model < 0 || tree_->models[static_cast<std::size_t>(part.model)].role != CarModel::Role::body) return -1;
+    // A click chooses the whole body, or a node over the one it met.
+    if (clicked_) return clicked_->first;
+    return (part.kind == CarPartKind::mirror || part.kind == CarPartKind::node) && !part.nodes.empty() ? part.nodes.front() : -1;
+}
+
+std::string CarView::mark_mirror(const bool mirror) {
+    const auto node = mirror_node();
+    if (node < 0) return tr("Click the glass in the picture or choose its node");
+    const auto& part = tree_->parts[static_cast<std::size_t>(chosen_part_)];
+    formats::CarMirror mark{.node = tree_->models[static_cast<std::size_t>(part.model)].nodes[static_cast<std::size_t>(node)].name, .mirror = mirror};
+    if (mark.node.empty()) return tr("The node has no name");
+    // One face: of the mirror chosen, or the one clicked; else all the node.
+    if (part.glass) {
+        mark.at = part.glass;
+    } else if (clicked_) {
+        mark.at = face_centre(tree_->models[static_cast<std::size_t>(part.model)], node, clicked_->second);
+        if (!mark.at) return tr("There is no flat face there");
+    }
+    const auto error = frame_.data->mark_mirror(*item_, mark);
+    if (error.empty() && mirror && part.kind != CarPartKind::mirror) wanted_ = mirror_key(node);
+    return error;
+}
+
+std::string CarView::unmark_mirror() {
+    const auto node = mirror_node();
+    if (node < 0) return tr("Click the glass in the picture or choose its node");
+    const auto model = tree_->parts[static_cast<std::size_t>(chosen_part_)].model;
+    return frame_.data->unmark_mirrors(*item_, tree_->models[static_cast<std::size_t>(model)].nodes[static_cast<std::size_t>(node)].name);
+}
+
+void CarView::mirror_rows() {
+    const auto node = mirror_node();
+    if (node < 0 || !frame_.data->locked(*item_).empty()) return;
+    const auto& part = tree_->parts[static_cast<std::size_t>(chosen_part_)];
+    const auto& name = tree_->models[static_cast<std::size_t>(part.model)].nodes[static_cast<std::size_t>(node)].name;
+    const auto& marks = frame_.data->car(*item_).mirrors;
+    const bool marked = std::any_of(marks.begin(), marks.end(), [&](const formats::CarMirror& one) { return core::fold_case(one.node) == core::fold_case(name); });
+    const auto said = [](const std::string& error) {
+        if (!error.empty()) look::toast(look::Icon::error, error, look::Tone::bad);
+    };
+    const bool mirror = part.kind == CarPartKind::mirror;
+    if (!mirror) {
+        look::begin_form("##mirror", 0.40f);
+        look::form_row(tr("Mirror"), marked);
+        ImGui::TextUnformatted(clicked_ ? tr("no: the face clicked") : tr("no: the whole node"));
+        look::end_form();
+    }
+    const char* label = mirror ? tr("Not a mirror") : tr("This is a mirror");
+    const auto icon = mirror ? look::Icon::close : look::Icon::image;
+    if (look::button(icon, label)) said(mark_mirror(!mirror));
+    if (!marked) return;
+    ui::same_line_if_fits(look::button_width(look::Icon::undo, tr("As found"), {.quiet = true}));
+    if (look::button(look::Icon::undo, tr("As found"), {.quiet = true})) said(unmark_mirror());
+}
+
 bool CarView::draw_part() {
     if (!tree_ || chosen_part_ <= 0 || !frame_.panel) return false;
     const auto& part = tree_->parts[static_cast<std::size_t>(chosen_part_)];
@@ -1329,6 +1420,7 @@ bool CarView::draw_part() {
         if (!part.fields.empty()) frame_.panel->draw_part(std::span(&*item_, 1), part.fields, path);
         if (standing()) place_rows();
         else if (const auto* by = placed_by(*tree_, part)) look::hint(by);
+        mirror_rows();
         if (part.key == points_group && frame_.data->locked(*item_).empty()) {
             if (part.children.empty()) look::hint(tr("Drag a model from \"Assets\" onto the car"));
             if (look::button(look::Icon::plus, tr("New point"))) new_point();
@@ -1546,8 +1638,7 @@ void CarView::add_tools(mcp::Endpoint& endpoint, std::function<void(const StockI
                 if (const auto* at = args.find("pick")) {
                     const auto *x = at->find("x"), *y = at->find("y");
                     if (!x || !y || !x->is_number() || !y->is_number()) return reply(mcp::text_result("pick: {x, y}, 0..1", true));
-                    const auto part = part_at(static_cast<float>(x->number), static_cast<float>(y->number));
-                    (void)choose(part > 0 ? tree_->parts[static_cast<std::size_t>(part)].key : std::string());
+                    click(static_cast<float>(x->number), static_cast<float>(y->number));
                 }
                 if (const auto* go = args.find("focus"); go && go->is_boolean() && go->boolean) look_at_chosen();
                 auto& seen = eye();
@@ -1633,6 +1724,45 @@ void CarView::add_tools(mcp::Endpoint& endpoint, std::function<void(const StockI
                     all.items.push_back(std::move(point));
                 }
                 reply(mcp::text_result(json5::write(all, {.strict = true})));
+            },
+    });
+    endpoint.add_tool({
+        .name = "car_mirror",
+        .title = "The open car's side mirrors",
+        .description = "The side mirrors of the open car: its model's, found by their names and form, and what is said of them by hand "
+                       "(docs/car-editor.md). mirror true: the chosen node of the body (car_view: choose, pick) is a mirror, after a pick the face "
+                       "picked alone; false: the chosen mirror or node is none; found true: what was said of the node by hand is taken back. Into the "
+                       "open project, one step of the undo; the game's files are not written. The answer: every mirror the car has.",
+        .input_schema = object_schema({{"mirror", typed_schema("boolean", "The chosen part is a mirror, or is not.")},
+                                       {"found", typed_schema("boolean", "Take back what was said of it by hand.")}}),
+        .changes = true,
+        .call =
+            [this](const json5::Value& args, const mcp::Reply& reply) {
+                if (!item_) return reply(mcp::text_result("no car is open: car_open", true));
+                if (!tree_) return reply(mcp::text_result("its files are still being read", true));
+                std::string error;
+                if (const auto* found = args.find("found"); found && found->is_boolean() && found->boolean) error = unmark_mirror();
+                else if (const auto* mirror = args.find("mirror"); mirror && mirror->is_boolean()) error = mark_mirror(mirror->boolean);
+                if (!error.empty()) return reply(mcp::text_result(error, true));
+                auto out = mcp::object_value();
+                auto all = mcp::array_value();
+                for (const auto& part : tree_->parts) {
+                    if (part.kind != CarPartKind::mirror || !part.glass) continue;
+                    auto one = mcp::object_value();
+                    mcp::set_member(one, "part", mcp::string_value(part.key));
+                    mcp::set_member(one, "node", mcp::string_value(part.note));
+                    auto at = mcp::array_value();
+                    for (const auto value : *part.glass) at.items.push_back(mcp::number_value(std::round(static_cast<double>(value) * 1e3) / 1e3));
+                    mcp::set_member(one, "at", std::move(at));
+                    all.items.push_back(std::move(one));
+                }
+                mcp::set_member(out, "mirrors", std::move(all));
+                auto marks = mcp::array_value();
+                for (const auto& mark : frame_.data->car(*item_).mirrors) marks.items.push_back(mcp::string_value(formats::write_mirror(mark)));
+                mcp::set_member(out, "marks", std::move(marks));
+                // (The mirrors are those of the files as read: again after a mark.)
+                mcp::set_member(out, "reading", mcp::boolean_value(reading_.valid()));
+                reply(mcp::text_result(json5::write(out, {.strict = true})));
             },
     });
     endpoint.add_tool({

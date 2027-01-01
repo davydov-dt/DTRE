@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A console's end of its session: the messages sorted out (client.hpp).
 
 #include <openrts/dispatch/client.hpp>
@@ -32,6 +36,20 @@ Client::Client(sg::Session& s) : session(s) {
     // state and crashed). mirror.valid stays false till then.
     if (mirror.infra) mirror.state = sg::initial_state(*mirror.infra);
     link = s.connected();
+}
+
+void Client::set_coding(sg::CodedLine coding) {
+    if (coding == coded_line_ && coding_of_ == mirror.infra) return;
+    coded_line_ = std::move(coding);
+    coding_of_ = mirror.infra;
+    coding_.reset();
+    coded_.clear();
+    if (coded_line_.sections.empty() || !coding_of_) return;
+    coded_.resize(coding_of_->sections.size(), 0);
+    for (const auto s : coded_line_.sections)
+        if (ix(s) < coded_.size()) coded_[ix(s)] = 1;
+    coding_ = std::make_unique<sg::Coding>(*coding_of_, *sg::AspectTable::built_in());
+    coding_->settings = coded_line_.settings;
 }
 
 void Client::pump() {
@@ -129,6 +147,11 @@ bool Client::commands(const sg::StationId station) const {
     // A seat answers for its own stations: a ДНЦ for those of his dispatch sections.
     if (!you.answers_for(station)) return false;
     if (you.role == sg::Role::dnc) return s.control == sg::Control::dc;
+    if (you.role == sg::Role::hump) {
+        const auto* hump = infra().hump_of(station);
+        const auto h = hump ? static_cast<std::size_t>(hump - infra().humps.data()) : 0;
+        return hump && h < mirror.state.humps.size() && mirror.state.humps[h].user == you.user;
+    }
     if (you.role == sg::Role::dsp) return s.control == sg::Control::dsp && s.user == you.user;
     return you.role == sg::Role::admin;
 }

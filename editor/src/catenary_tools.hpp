@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's contact line (docs/editor.md, "Contact line"): the Track
@@ -8,12 +12,20 @@
 // and masts are dragged along the track. A stretch is one object of the
 // track scene (track/catenary.hpp), its steps on its undo; the build writes
 // its masts, its wires and its current into the route.
+//
+// By hand (catenary_masts.cpp): "A mast" places one by the track, or into a
+// stretch whose wires pass there; "Hang" runs the wires from mast to mast
+// as they are clicked. A mast's own model has the points its wires are
+// fixed at: set in the window or dragged in the picture, kept beside the
+// model (its import settings).
 
 #include <openrts/core/json5.hpp>
 #include <openrts/editor/world.hpp>
 #include <openrts/mcp/endpoint.hpp>
 #include <openrts/track/catenary.hpp>
 #include <openrts/track/catenary_lay.hpp>
+
+#include "track_object_common.hpp"
 
 #include <imgui.h>
 
@@ -25,8 +37,10 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 namespace openrts::editor {
@@ -49,6 +63,16 @@ struct CatenarySettings {
     bool operator==(const CatenarySettings&) const = default;
 };
 [[nodiscard]] CatenarySettings catenary_settings(const track::TrackCatenary& line);
+void put_catenary_settings(track::TrackCatenary& line, const CatenarySettings& settings);
+// All its masts put by hand: none is moved nor added by the settings.
+[[nodiscard]] bool catenary_by_hand(const track::TrackCatenary& line);
+
+// What a click on the track does.
+enum class CatenaryMode : std::uint8_t {
+    stretch, // a stretch from place to place, its masts placing themselves
+    mast,    // one mast
+    hang,    // the wires from mast to mast
+};
 
 class CatenaryTools {
 public:
@@ -101,6 +125,38 @@ public:
     // What is wrong with a stretch now.
     [[nodiscard]] std::vector<track::CatenaryFault> faults(const ObjectKey& key);
 
+    // ---- By hand (catenary_masts.cpp) ----
+
+    CatenaryMode mode = CatenaryMode::stretch;
+    // A mast alone by the track (`side` of its path's own way), farther off
+    // where it must be: behind a platform, clear of a track beside.
+    std::optional<ObjectKey> place_mast(const track::TrackSpot& at, track::TrackSide side, double away, const CatenarySettings& settings, std::string& error);
+    // The finished stretch whose wires pass over a place: its mast before it.
+    [[nodiscard]] std::optional<std::pair<ObjectKey, std::size_t>> stretch_over(const track::TrackSpot& at);
+    std::string insert_mast(const ObjectKey& key, std::size_t after, const track::TrackSpot& at, track::TrackSide side, double away);
+    // Out of its stretch, whose wires close up: deleted, or `keep`: it
+    // stands on alone (`alone`: that object).
+    std::string take_mast(const ObjectKey& key, std::size_t mast, bool keep, std::optional<ObjectKey>* alone = nullptr);
+    // The wires from a mast to another, each alone or a stretch's end: the
+    // one stretch they are in after.
+    std::optional<ObjectKey> hang(const ObjectKey& a, std::size_t mast_a, const ObjectKey& b, std::size_t mast_b, std::string& error);
+    // At a stretch's end: its wires stay on the bracket, or come down to the mast.
+    std::string set_on_bracket(const ObjectKey& key, std::size_t mast, bool on_bracket);
+    // A mast's own model (no model given: the line's).
+    std::string set_mast_look(const ObjectKey& key, std::size_t mast, const track::CatenaryMast& mast_look);
+    // Where the wires are fixed on a model: m from the mast's axis towards
+    // the track, over the rail heads.
+    struct Points {
+        glm::dvec2 messenger{0.0}, contact{0.0};
+        bool operator==(const Points&) const = default;
+    };
+    [[nodiscard]] std::optional<Points> points_of(const std::string& model) const;
+    std::string set_points(const std::string& model, std::optional<Points> points);
+    // Their fields in a window (the model's import card too). True: changed.
+    bool points_ui(const std::string& model);
+    // The Delete key: the chosen stretch's mast chosen goes, not all of it.
+    bool delete_mast();
+
 private:
     // What the cursor would make, worked out again when its place changes.
     struct Preview {
@@ -119,6 +175,21 @@ private:
         std::size_t mast = 0;
         ImVec2 from{};
         bool dragging = false;
+    };
+    // A point of the chosen mast's model held by the mouse.
+    struct PointGrab {
+        std::string model;
+        Points now;
+        bool contact = false;
+    };
+    // What MCP's tools share.
+    struct MastToolParts {
+        std::function<std::optional<mcp::ToolResult>()> off;
+        std::function<std::optional<glm::dvec3>(const core::json5::Value*, std::string&)> point;
+        std::function<std::optional<track::TrackSpot>(const core::json5::Value*, double, std::string&)> spot;
+        std::function<CatenarySettings(const core::json5::Value&)> read;
+        core::json5::Value place, reach;
+        std::vector<std::pair<std::string, core::json5::Value>> settings;
     };
     // A stretch as the picture shows it.
     struct Shown {
@@ -144,6 +215,12 @@ private:
     std::unique_ptr<track::CatenaryGround> ground_;
     std::uint64_t ground_revision_ = ~0ull;
     scene::ObjectId ground_but_ = 0;
+    std::vector<track::TrackSpot> chain_; // "Hang": the masts clicked, the last the wires go on from
+    std::optional<PointGrab> point_grab_;
+    // points_of's last answer.
+    mutable std::string points_model_;
+    mutable std::optional<Points> points_known_;
+    mutable std::chrono::steady_clock::time_point points_read_{};
     bool has_mouse_ = false;
     std::string line_, result_;
 
@@ -153,14 +230,42 @@ private:
     const Preview& preview(const track::TrackSpot& from, const track::TrackSpot& to, const CatenarySettings& settings,
                            std::span<const track::CatenarySupport> held, scene::ObjectId but);
     [[nodiscard]] track::TrackCatenary* line_of(const ObjectKey& key, scene::Object** object = nullptr);
-    // A mast between the ends put on the rails nearest a point (none: no rails there).
-    [[nodiscard]] std::optional<track::CatenarySupport> moved(const ObjectKey& key, std::size_t mast, const glm::dvec3& point);
+    // A mast put on the rails nearest a point: one between the ends, one
+    // alone, an end put by hand.
+    [[nodiscard]] std::optional<track::CatenarySupport> moved(const ObjectKey& key, std::size_t mast, const glm::dvec3& point, std::string& error);
+    [[nodiscard]] std::optional<track::CatenarySupport> moved_alone(const ObjectKey& key, const glm::dvec3& point, std::string& error);
+    [[nodiscard]] std::optional<track::CatenarySupport> moved_end(const ObjectKey& key, bool last, const track::TrackPlaceFound& to, std::string& error);
     std::string edit(const ObjectKey& key, const std::function<void(scene::Object&, track::TrackCatenary&)>& change, const std::string& step);
     // A step on contact lines alone: the built track and the ways stay good.
     void rails_stay(std::uint64_t before);
-    bool settings_ui(CatenarySettings& settings);
+    // `by_hand`: without what only masts placing themselves have.
+    bool settings_ui(CatenarySettings& settings, bool by_hand);
     void mast_ui(const ObjectKey& key, const track::TrackCatenary& line);
     [[nodiscard]] core::json5::Value describe(const ObjectKey& key, bool details);
+
+    [[nodiscard]] std::string free_name(bool mast) const;
+    [[nodiscard]] std::optional<track::TrackPlaceFound> at_spot(const track::TrackSpot& at) const;
+    // A mast by the track there, farther off where it must be; `why` not
+    // free: no room for it.
+    [[nodiscard]] track::CatenarySupport stand(const track::TrackPlaceFound& at, int side, double away, scene::ObjectId but,
+                                               track::CatenaryGround::Why* why = nullptr);
+    [[nodiscard]] std::optional<std::pair<ObjectKey, std::size_t>> mast_at(const track::TrackSpot& at);
+    [[nodiscard]] std::optional<std::vector<track::CatenarySupport>> with_mast(const ObjectKey& key, std::size_t after, const track::CatenarySupport& support,
+                                                                               std::string& error);
+    // The first line's masts and the second's, one stretch's.
+    [[nodiscard]] std::optional<std::vector<track::CatenarySupport>> hung(const ObjectKey& a, std::size_t mast_a, const ObjectKey& b, std::size_t mast_b,
+                                                                          std::string& error);
+    // The model's file in the project's Content ("": not there).
+    [[nodiscard]] std::string model_source(const std::string& model) const;
+    void take_points(track::TrackCatenary& line) const;
+    void mast_in_picture(bool click, const glm::dvec3& cursor, const track::TrackPlaceFound& place, const std::function<void(const std::string&)>& say,
+                         const objects_common::Picture& picture);
+    void hang_in_picture(bool click, const std::optional<std::pair<ObjectKey, std::size_t>>& under, const std::function<void(const std::string&)>& say,
+                         const objects_common::Picture& picture);
+    // The chosen mast's points: true, the mouse is theirs.
+    bool points_in_picture(bool hovered, const std::optional<ObjectKey>& key, const std::function<void(const std::string&)>& say,
+                           const objects_common::Picture& picture);
+    void add_mast_tools(mcp::Endpoint& endpoint, const MastToolParts& parts);
 };
 
 // Why a stretch was not laid, and what is not as it should be in a laid

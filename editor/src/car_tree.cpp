@@ -1,6 +1,11 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/editor/car_tree.hpp>
 
 #include <openrts/assets/car_model.hpp>
+#include <openrts/assets/mirror_faces.hpp>
 #include <openrts/assets/model.hpp>
 #include <openrts/assets/model_loader.hpp>
 #include <openrts/core/core.hpp>
@@ -219,6 +224,7 @@ private:
     void body(std::int32_t root);
     void running_gear(std::int32_t root, std::int32_t of_model);
     void pantographs(std::int32_t root, std::int32_t of_model);
+    void mirrors(std::int32_t root, std::int32_t of_model);
     template <typename Door> void doors(std::int32_t under, std::int32_t of_model, const char* key, const std::vector<Door>& doors);
     void ends(std::int32_t root, std::int32_t of_model, const formats::ExteriorDetails& details);
     void lamps(std::int32_t root);
@@ -237,6 +243,7 @@ private:
     const std::atomic<bool>* cancel_ = nullptr;
     const core::VirtualPath& route_;
     core::VirtualPath folder_;
+    std::vector<assets::MirrorFace> mirrors_; // of the body
     std::map<std::string, std::int32_t> groups_;
     std::map<std::string, int> keys_; // how often each was given
     std::map<std::pair<std::int32_t, std::int32_t>, std::int32_t> tops_; // a node a part stands for
@@ -272,6 +279,7 @@ std::int32_t CarTreeMaker::add_model(const CarModel::Role role, const std::optio
         tree_.models.push_back(std::move(out));
         return index;
     }
+    if (role == CarModel::Role::body) mirrors_ = assets::mirror_faces(source, car_.mirrors);
     const auto count = source.nodes.size();
     const auto parent_of = [&](const std::size_t n) {
         const auto parent = n < source.parents.size() ? source.parents[n] : -1;
@@ -395,6 +403,28 @@ void CarTreeMaker::running_gear(const std::int32_t root, const std::int32_t of_m
                                 .fields = {"wheel_radius"}});
         take(index, of_model, wheels[i].node);
         part(index).facts.emplace_back(tr("From the middle"), trf("%.2f m", static_cast<double>(wheels[i].z)));
+    }
+}
+
+// The side mirrors, found by the model or marked by hand (formats::CarMirror).
+void CarTreeMaker::mirrors(const std::int32_t root, const std::int32_t of_model) {
+    for (const auto& face : mirrors_) {
+        if (face.node < 0 || static_cast<std::size_t>(face.node) >= model(of_model).nodes.size()) continue;
+        const auto index = add(group(root, "mirrors", tr("Side mirrors")), {.kind = CarPartKind::mirror,
+                                                                            .key = mirror_key(face.node),
+                                                                            .name = face.centre[0] < 0.0f ? tr("Left mirror") : tr("Right mirror"),
+                                                                            .note = face.name});
+        // One in a node with half of the body: a click on the body is still the body's.
+        if (face.own_node) take(index, of_model, face.node);
+        else part(index).nodes = {face.node};
+        auto& one = part(index);
+        one.model = of_model;
+        one.glass = face.centre;
+        one.low = {1.0f, 1.0f, 1.0f}, one.high = {-1.0f, -1.0f, -1.0f}; // its glass alone, not its arm
+        place(one, face.centre, 0.5f * std::sqrt(face.area), false);
+        const bool by_hand = std::any_of(car_.mirrors.begin(), car_.mirrors.end(), [&](const formats::CarMirror& mark) { return mark.mirror && core::fold_case(mark.node) == core::fold_case(face.name); });
+        one.facts.emplace_back(tr("Mirror"), by_hand ? tr("marked by hand") : tr("by its name and form"));
+        one.facts.emplace_back(tr("Glass"), trf("%.3f m²", static_cast<double>(face.area)));
     }
 }
 
@@ -760,6 +790,7 @@ void CarTreeMaker::body(const std::int32_t root) {
         if (const auto bytes = vfs_.read(formats::shape_description(vfs_, model(of_model).path))) details = formats::parse_exterior_details(*bytes);
     running_gear(root, of_model);
     pantographs(root, of_model);
+    mirrors(root, of_model);
     doors(root, of_model, "door:", details.door_details);
     if (stopped()) return;
     ends(root, of_model, details);
@@ -803,6 +834,29 @@ void CarTree::box_groups() {
 
 std::string attach_key(const std::string_view name) {
     return std::string(point_key) + core::fold_case(name);
+}
+
+std::string mirror_key(const std::int32_t node) {
+    return "mirror:" + std::to_string(node);
+}
+
+std::optional<Vec> face_centre(const CarModel& model, const std::int32_t node, const Vec& at) {
+    if (node < 0 || static_cast<std::size_t>(node) >= model.nodes.size() || !model.nodes[static_cast<std::size_t>(node)].drawn()) return std::nullopt;
+    // The node's triangles, which stand in the car already, as a model of one node.
+    const auto& of = model.nodes[static_cast<std::size_t>(node)];
+    assets::Model one;
+    one.nodes.push_back({.values = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, .name = of.name});
+    one.parents.push_back(-1);
+    for (auto i = of.first; i < of.first + of.count; ++i)
+        for (std::size_t k = 0; k < 9; k += 3) {
+            assets::Vertex vertex{};
+            for (std::size_t axis = 0; axis < 3; ++axis) vertex.position[axis] = model.triangles[i][k + axis];
+            one.indices.push_back(static_cast<std::uint32_t>(one.vertices.size()));
+            one.vertices.push_back(vertex);
+        }
+    one.draws.push_back({.index_count = static_cast<std::uint32_t>(one.indices.size()), .node = 0});
+    const auto face = assets::flat_face(one, 0, at);
+    return face.points.empty() ? std::nullopt : std::optional(face.centre);
 }
 
 const formats::CarAttach* attach_of(const formats::WagonDefinition& car, const std::string_view key) {

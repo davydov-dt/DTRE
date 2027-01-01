@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The edits (builder.hpp): constraints on the builder by what they name,
 // never coordinates — a track so many rows up or down from where the
 // builder puts it, a switch so many columns along, a signal not drawn, a

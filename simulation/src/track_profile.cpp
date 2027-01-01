@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/track_profile.hpp>
 
 #include <algorithm>
@@ -62,6 +66,44 @@ TrackProfile track_profile(const TrackNetwork& network, const TrackTraveller& le
     for (const auto& point : front)
         if (point.distance > profile.points.back().distance + 0.05) profile.points.push_back(point);
     return profile;
+}
+
+std::vector<double> crossings_along(const TrackNetwork& network, const TrackTraveller& lead, const double ahead, const double behind) {
+    std::vector<double> found;
+    const auto& items = network.database().items;
+    // Node by node from the leading end, as Electrification::neutral_inserts.
+    const auto walk_items = [&](TrackTraveller walker, const double limit, const double sign) {
+        double done = 0.0;
+        while (done < limit) {
+            const auto* node = network.node(walker.node());
+            if (!node || node->kind != formats::TrackNodeKind::vector) break;
+            const double at = walker.offset();
+            const bool forward = walker.forward();
+            // To the node's end; at the end a centimetre on, into the next one.
+            const double step = (std::min)((std::max)(forward ? node->length - at : at, 0.01), limit - done);
+            for (const auto& placed : node->items) {
+                const double d = forward ? placed.offset - at : at - placed.offset;
+                if (d < 0.0 || d > step || placed.item >= items.size()) continue;
+                if (items[placed.item].kind == formats::TrackItemKind::level_crossing) found.push_back(sign * (done + d));
+            }
+            const auto moved = walker.move(step);
+            done += moved.moved;
+            if (moved.moved <= 1e-9 || !moved.ok()) break;
+        }
+    };
+    TrackTraveller turned = lead;
+    turned.reverse();
+    walk_items(turned, behind, -1.0);
+    walk_items(lead, ahead, 1.0);
+    std::sort(found.begin(), found.end());
+    std::vector<double> crossings;
+    for (std::size_t i = 0; i < found.size();) {
+        std::size_t last = i;
+        while (last + 1 < found.size() && found[last + 1] - found[last] <= 12.0) ++last;
+        crossings.push_back((found[i] + found[last]) * 0.5);
+        i = last + 1;
+    }
+    return crossings;
 }
 
 double TrackProfile::height_at(const double distance) const {

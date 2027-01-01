@@ -1,4 +1,10 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
+
+#include <openrts/signalling/route_line.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -59,7 +65,11 @@ struct RouteDatabase;
 struct WorldObjectPlacement;
 }
 namespace openrts::signalling {
+struct Explanation;
+struct GameExplanation;
+class History;
 struct RouteCorrections;
+struct SignallingFile;
 class World;
 struct RouteLine;
 namespace sim {
@@ -71,6 +81,11 @@ namespace openrts::server {
 
 class GameServer;
 class SignallingCompare;
+class SignallingLights;
+
+// Why a signal lit by the route's own script shows that (signalling/explain.hpp), with the interlocking or without it:
+// what is known of it, by its item of the track database. Nothing: no signal of it runs here.
+[[nodiscard]] std::optional<signalling::GameExplanation> script_why(const simulation::SignalSystem& signals, std::uint32_t item);
 
 class SignallingRouteHost {
 public:
@@ -80,17 +95,27 @@ public:
     // wire; null: they say nothing of it. `world`: the world's LevelCr
     // objects, for the crossings on their diagrams; null: none there.
     // `route_limit`: the route's own speed limit, m/s: the trains close the
-    // crossings from as far as in the game.
+    // crossings from as far as in the game. `extras`: the map's author's edits (signalling_file.hpp).
     [[nodiscard]] static std::unique_ptr<SignallingRouteHost> start(GameServer& game, simulation::TrackNetwork& network,
                                                                    simulation::SignalSystem* signals, const formats::RouteDatabase& database,
                                                                    const std::string& route, const std::filesystem::path& data,
                                                                    std::string& error, std::vector<std::string>& lines,
                                                                    const simulation::Electrification* wire = nullptr,
                                                                    const std::vector<formats::WorldObjectPlacement>* world = nullptr, float route_limit = 0.0f,
-                                                                   const signalling::RouteCorrections* corrections = nullptr);
+                                                                   const signalling::RouteCorrections* corrections = nullptr,
+                                                                   const signalling::LineExtras& extras = {});
     ~SignallingRouteHost();
     SignallingRouteHost(const SignallingRouteHost&) = delete;
     SignallingRouteHost& operator=(const SignallingRouteHost&) = delete;
+
+    // The map's signalling file (signalling/signalling_file.hpp): its zones' signals are lit by the interlocking and
+    // not by the map's scripts (server/src/signalling_lights.hpp). `ours`: from now on, else the map lights them until
+    // light_zones. What is said of it goes to `lines`. Without a call everything is as it was.
+    void set_zones(const signalling::SignallingFile& file, bool ours, std::vector<std::string>& lines);
+    // Who lights them, of one zone (its number from 1) or of all: openRTS or the map. A zone with a train on it or a
+    // route set stays as it is, and the answer says why.
+    [[nodiscard]] std::string light_zones(bool ours, std::optional<std::size_t> zone);
+    [[nodiscard]] const SignallingLights* lights() const noexcept; // null: no zones
 
     // After the game's tick.
     void step(double real_seconds);
@@ -129,6 +154,8 @@ public:
         std::vector<MapRoute> routes;
     };
     [[nodiscard]] std::optional<MapSignal> map_signal(std::uint32_t item) const;
+    // Why the interlocking has the signal so, the automatic block's too.
+    [[nodiscard]] std::optional<signalling::Explanation> map_why(std::uint32_t item) const;
     [[nodiscard]] std::string map_route(std::uint32_t route);
     [[nodiscard]] std::string map_cancel(std::uint32_t item);
     struct MapSwitch {
@@ -150,6 +177,10 @@ public:
     // The answer is for the console.
     std::string compare(bool on);
     [[nodiscard]] const SignallingCompare* comparison() const noexcept; // null: off
+    // The last minutes of the line, kept always (signalling/history.hpp).
+    [[nodiscard]] const signalling::History& history() const noexcept;
+    // Off: to measure what it takes (a test's); a server keeps it always.
+    void keep_history(bool on);
     // A step's time: the mean and the longest, ms.
     [[nodiscard]] std::pair<double, double> step_ms() const noexcept;
 

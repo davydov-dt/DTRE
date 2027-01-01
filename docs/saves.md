@@ -46,6 +46,9 @@ and starts it again from there, as RTS's save and Load did (RTS saves on F2,
   - whether the engineer was in the cab, and where (2026-11-30): the cab's
     car, seated in a chair or standing (his feet in the cab), the head's
     turn; put back so (`[engineer] spot=`).
+- **The open stores** (`cargo.md`, "Open stores"): how full each is, those
+  not at the usual 70 %.
+- **The works** (`cargo.md`, "Works"): what each has in stock.
 - **The scenario** (`ActivityView::save`): its clock, every event's state
   (enabled, level, timers, the wagon states last seen), the scripts
   waiting, the services in play, the menus' items changed

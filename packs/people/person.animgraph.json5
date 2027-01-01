@@ -1,0 +1,18 @@
+{
+  // Somebody who waits on a platform (viewer/src/platform_people.cpp).
+  version: 1,
+  kind: "animation",
+  label: "Waits on a platform",
+  nodes: [
+    {
+      id: "body", kind: "random", at: [0, 0], time: 0.7,
+      nodes: [
+        { id: "wait", kind: "clip", at: [0, 0], clip: "stand", scatter: true, spread: 0.15, chance: 4, turns: 0.5 },
+        { id: "still", kind: "clip", at: [0, 120], clip: "stand", scatter: true, spread: 0.15, chance: 4 },
+        { id: "shift", kind: "clip", at: [260, 0], clip: "shift", loop: false, spread: 0.15, chance: 3 },
+        { id: "left", kind: "clip", at: [260, 120], clip: "look_left", loop: false, spread: 0.15, chance: 1.5 },
+        { id: "right", kind: "clip", at: [260, 240], clip: "look_right", loop: false, spread: 0.15, chance: 1.5 },
+      ],
+    },
+  ],
+}

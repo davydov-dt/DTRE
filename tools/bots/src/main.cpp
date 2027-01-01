@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-bots: headless players against a server (docs/net.md, "Bots"):
 // they log in (protocol 2 by default, RTS's when the server speaks only
 // that), come in without a train, take the world and keep reading,

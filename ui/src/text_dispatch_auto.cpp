@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The dispatchers' consoles' texts: auto working, diagnostics and the server's profile (sheets 30-37, 48).
 
 #include "text_dispatch_parts.hpp"

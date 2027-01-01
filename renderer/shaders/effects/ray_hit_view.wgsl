@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The surfaces the rays meet, shown (material views 11-13,
 // SceneEffects::show_hits; docs/ray-tracing.md, "The surface a ray
 // meets"): a ray from the eye through each pixel, what it meets as the
@@ -28,7 +32,7 @@ fn fs_hits(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = at.xy / size;
     let eye = effects.eye.xyz;
     let towards = normalize(hit_view_point(uv, 0.5) - eye);
-    let meets = ray_meets(eye, towards, 4000.0, false, 0u, true);
+    let meets = ray_meets(eye, towards, 4000.0, false, 0u, true, ray_mask_all);
     if (meets.at < 0.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let surface = ray_surface(meets, towards);
     let unknown = vec4<f32>(0.5, 0.0, 0.5, 1.0);

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The Track tool's aids (docs/editor.md, "Track tools": the players'
@@ -11,8 +15,11 @@
 //   way from a place on it to another: an alignment of its own, its curves
 //   about the laid one's centres;
 // - a curve between two laid straights: transitions and an arc of the
-//   radius and lengths given between their free ends, each straight
-//   lengthened to it or (an alignment's) shortened.
+//   radius, the lengths and the cant given between their free ends, each
+//   straight lengthened to it or (an alignment's) shortened; between two
+//   lines of several tracks a line as they are; the tracks beside both
+//   straights joined by a second curve at once; laid whole or in parts
+//   (track_parts.hpp).
 // What each would make is shown in the Edit picture before it is made; a
 // track made is one step of the undo. The Track tool's own files are not
 // touched but for the window's hook (TrackTools::more_ui).
@@ -92,6 +99,8 @@ struct NewAlignment {
     std::vector<track::AlignmentPoint> points;
     std::vector<track::ProfilePoint> profile;
     track::TrackUse use = track::TrackUse::main;
+    // It is the axis of a line of several tracks.
+    std::optional<track::BundleFields> tracks;
 };
 
 // A track beside
@@ -125,14 +134,23 @@ struct BesidePlan {
 
 // A curve between two straights
 
+enum class SecondTrack : std::uint8_t { none, left, right };
+
 struct CurveSettings {
     double radius = 600.0;    // m
     double transition = 80.0; // m, into the arc
     // Out of it; none: as into it.
     std::optional<double> transition_out;
     double vertical_radius = 5000.0; // m, where the grade changes
+    double cant = 0.0;               // mm: the arc's outer rail, run out along the transitions
+    bool in_parts = false;           // laid as a track for each part
+    // The tracks beside both straights joined too, on this side of the way
+    // from the first to the second, `second_gap` m apart in the curve (0:
+    // as they are beside the first straight).
+    SecondTrack second = SecondTrack::none;
+    double second_gap = 0.0;
 };
-inline constexpr double curve_least_radius = 10.0, curve_most_radius = 100000.0, curve_most_transition = 1000.0;
+inline constexpr double curve_least_radius = 10.0, curve_most_radius = 100000.0, curve_most_transition = 1000.0, curve_most_cant = 300.0;
 
 // A straight's end toward the corner.
 struct StraightEnd {
@@ -141,6 +159,9 @@ struct StraightEnd {
     track::Connector end;   // heading out of the object, toward the corner
     bool alignment = false; // an alignment's end: it can be shortened
     bool at_start = false;  // its start (its first point)
+    // A line's of several tracks: the end is its axis's; the gaps between
+    // its tracks from the left, looking toward the corner.
+    std::vector<double> gaps;
     double room = 0.0;      // m it can be shortened by
     track::TrackUse use = track::TrackUse::main;
 };
@@ -153,14 +174,23 @@ struct CurvePlan {
     double change_first = 0.0, change_second = 0.0; // m: each straight lengthened (+) or shortened (-)
     StraightEnd first, second;
     NewAlignment made;
+    double run_out = 0.0; // mm per metre: the cant's steepest
     std::vector<glm::dvec3> line; // for the picture: the new track
+    std::vector<std::vector<glm::dvec3>> more_lines; // a line's other tracks, the second track
+    // How far the tracks beside both straights are, by side (none: there is
+    // no such track); the second track's curve when it is asked for.
+    std::optional<double> beside_left, beside_right;
+    std::vector<CurvePlan> beside; // none or one
+    bool in_parts = false;
     std::string error;            // in the interface's language
     [[nodiscard]] bool ok() const noexcept { return error.empty() && made.points.size() >= 2; }
 };
 // Between the straights the two places are on (each straight to its free
-// end on the corner's side).
+// end on the corner's side). `index`: the scene's paths, to find the tracks
+// beside them (none: not looked for).
 [[nodiscard]] CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& pieces, const track::TrackPlaceFound& first,
-                                   const track::TrackPlaceFound& second, const CurveSettings& settings);
+                                   const track::TrackPlaceFound& second, const CurveSettings& settings,
+                                   const track::TrackPathIndex* index = nullptr);
 
 enum class TrackAid : std::uint8_t { none, ruler, beside, curve };
 
@@ -204,7 +234,13 @@ public:
     // preview): seen in the Edit picture, Enter there makes it. Nothing
     // unless the Track tool is chosen on the Edit tab.
     void show(TrackAid aid, const glm::dvec3& first, const glm::dvec3& second, double reach = 2.0);
+    // "Track beside" taken up over a laid curve, whole: the next time the
+    // Track tool has the picture.
+    // One: with the curve it is a part of; several: from the first to the last.
+    void beside_of(std::vector<ObjectKey> tracks) { wanted_beside_ = std::move(tracks); }
     [[nodiscard]] TrackAid aid() const noexcept { return aid_; }
+    // For the tool's line: what the aid waits for ("" none is on).
+    [[nodiscard]] std::string status() const;
     // A point as the ruler takes it (`reach` 0: the place itself), and two measured.
     [[nodiscard]] RulerPoint ruler_at(const glm::dvec3& place, double reach);
     [[nodiscard]] RulerMeasure measured(const RulerPoint& a, const RulerPoint& b);
@@ -240,8 +276,10 @@ private:
     std::optional<double> beside_end_;
     BesidePlan beside_shown_;
     std::string beside_key_;
-    // A curve: its two straights.
+    std::vector<ObjectKey> wanted_beside_;
+    // A curve: its two straights; the one laid last.
     std::optional<track::TrackPlaceFound> curve_first_, curve_second_;
+    std::vector<ObjectKey> curve_laid_;
     CurvePlan curve_shown_;
     std::string curve_key_;
 
@@ -254,6 +292,8 @@ private:
     [[nodiscard]] const scene::Scene* track_scene() const;
     [[nodiscard]] CurveSettings curve_now() const;
     TrackLaid lay(const NewAlignment& made, const std::string& name, bool commit);
+    void curve_ui();
+    void take_beside_of(const std::vector<ObjectKey>& tracks);
     const BesidePlan& beside_plan(double to);
     const CurvePlan& curve_plan(const track::TrackPlaceFound& second);
     void ruler_in_picture(ImVec2 pos, ImVec2 size, bool clicked, double metres_per_pixel);

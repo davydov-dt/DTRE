@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The overhead contact line in the track scene (docs/editor.md, "Contact
@@ -9,8 +13,14 @@
 //
 // - CatenarySupport: one mast by its place on a track object's path, the
 //   side of the way it stands on and how far. The first and the last are
-//   anchor masts: the wires end there.
-// - TrackCatenary: the stretch's settings and its masts in order.
+//   anchor masts (but `on_bracket`): the wires end there.
+// - TrackCatenary: the stretch's settings and its masts in order. With one
+//   mast alone: it stands by the track with its bracket and carries no
+//   wires; masts put so are hung with wires afterwards, each as it stands.
+//
+// A mast's model may say where its wires are fixed on it (its import
+// settings', project/build.hpp: the line keeps a copy for the game); on
+// openRTS's own mast it is known.
 //
 // Each contact wire runs straight from mast to mast (its sag is a few
 // centimetres), pulled aside at each (the stagger): in turn left and right
@@ -22,8 +32,10 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 #include <openrts/formats/route_world.hpp>
@@ -65,6 +77,15 @@ struct CatenarySupport {
     TrackSide side = TrackSide::right; // of the way from the first mast to the last
     double away = catenary_away;       // m from the track's axis to the mast's near face
     bool held = false;                 // put there by hand: planned around, not moved
+    // Its own look, not the line's (`own`): as TrackCatenary's.
+    bool own = false;
+    reflect::AssetPath mast;
+    double mast_turn = 0.0;
+    bool brackets = false;
+    glm::dvec2 messenger_at{0.0}, contact_at{0.0};
+    // At the line's end too its wires stay on its bracket (one put by hand
+    // alone, and the wires hung from it); else they come down to the mast.
+    bool on_bracket = false;
     bool operator==(const CatenarySupport&) const = default;
 };
 
@@ -78,6 +99,9 @@ struct TrackCatenary final : scene::ComponentOf<TrackCatenary> {
     reflect::AssetPath mast;  // the masts' model; none: openRTS's own
     double mast_turn = 0.0;   // degrees, the model's +Z from the way (a right-hand mast's; a left-hand one's turned round)
     bool brackets = false;    // openRTS's own brackets on the model's masts
+    // Where the wires are fixed on the model, m: from its axis towards the
+    // track, over the rail heads (0: not told, where openRTS's bracket has them).
+    glm::dvec2 messenger_at{0.0}, contact_at{0.0};
     CatenarySide side = CatenarySide::automatic;
     double span = 0.0;        // m, the longest; 0: by the curves' radius
     double height = catenary_height;
@@ -89,6 +113,20 @@ struct TrackCatenary final : scene::ComponentOf<TrackCatenary> {
 };
 
 [[nodiscard]] bool is_catenary_object(const scene::Object& object) noexcept;
+
+// What a mast looks like: its own, else its line's.
+struct CatenaryMast {
+    std::string model; // none: openRTS's own
+    double turn = 0.0;
+    bool brackets = false;
+    glm::dvec2 messenger_at{0.0}, contact_at{0.0};
+    [[nodiscard]] bool points() const noexcept { return messenger_at.y > 0.0 && contact_at.y > 0.0; }
+    bool operator==(const CatenaryMast&) const = default;
+};
+[[nodiscard]] CatenaryMast catenary_mast(const TrackCatenary& line);
+[[nodiscard]] CatenaryMast catenary_mast(const TrackCatenary& line, const CatenarySupport& support);
+// Its own where it is not the line's.
+void set_catenary_mast(const TrackCatenary& line, CatenarySupport& support, const CatenaryMast& mast);
 
 // ---- The geometry, from the masts' places alone ----
 
@@ -114,13 +152,30 @@ struct CatenaryPost {
     double away = catenary_away;
     double stagger = 0.0;
     bool anchor = false; // the wires end on it
+    enum class Look : std::uint8_t {
+        line,      // as CatenaryForm has it
+        openrts,   // openRTS's mast and bracket
+        model,     // a model with all of its own
+        bracketed, // a model, openRTS's bracket on it
+    } look = Look::line;
+    // Where the wires are fixed on it (TrackCatenary::messenger_at), none: 0.
+    glm::dvec2 messenger_at{0.0}, contact_at{0.0};
 };
+[[nodiscard]] bool draws_mast(const CatenaryPost& post, const CatenaryForm& form) noexcept;
+[[nodiscard]] bool draws_bracket(const CatenaryPost& post, const CatenaryForm& form) noexcept;
 
 // A point over the track: `aside` m from its axis (+ right), `height` over
 // the rail heads, both in the plane tilted with its cant.
 [[nodiscard]] glm::dvec3 over_track(const TrackPose& pose, double aside, double height);
 // Where a mast's middle is at the rail heads' height.
 [[nodiscard]] glm::dvec3 mast_place(const CatenaryPost& post, const CatenaryForm& form);
+// Where the wires are at a mast, in the route's metres.
+[[nodiscard]] glm::dvec3 contact_place(const CatenaryPost& post, const CatenaryForm& form);
+[[nodiscard]] glm::dvec3 messenger_place(const CatenaryPost& post, const CatenaryForm& form);
+// A place in the mast's plane across the track as it is kept on the model
+// (from the mast's axis towards the track, over the rail heads), and back.
+[[nodiscard]] glm::dvec2 on_mast(const CatenaryPost& post, const CatenaryForm& form, const glm::dvec3& place);
+[[nodiscard]] glm::dvec3 from_mast(const CatenaryPost& post, const CatenaryForm& form, const glm::dvec2& point);
 
 // The pull aside at each mast, by the curvature there (+ right).
 [[nodiscard]] std::vector<double> catenary_staggers(std::span<const double> curvatures);
@@ -185,14 +240,19 @@ inline constexpr double catenary_least_length = 60.0;
 // ---- On the scene's track ----
 
 // The masts on the rails as they are now, in order; one whose rails are
-// gone is left out (its index not in `of`).
+// gone is left out (its index not in `of`). One mast alone: its way the
+// path's own.
 struct CatenaryPosts {
     std::vector<CatenaryPost> posts;
     std::vector<std::size_t> of; // each one's index in TrackCatenary::supports
 };
 [[nodiscard]] CatenaryPosts catenary_posts(const scene::Object& object, const PieceSource& pieces);
-// The same of masts no object has yet.
-[[nodiscard]] CatenaryPosts catenary_posts(const scene::Scene& scene, std::span<const CatenarySupport> supports, const PieceSource& pieces);
+// The same of masts no object has yet (`line`: whose they would be, its look).
+[[nodiscard]] CatenaryPosts catenary_posts(const scene::Scene& scene, std::span<const CatenarySupport> supports, const PieceSource& pieces,
+                                           const TrackCatenary* line = nullptr);
+// Each mast on the side it stands on now by `from` (its right-hand vector
+// times its side), whatever way the line now goes. False: rails gone.
+bool keep_sides(const scene::Scene& scene, std::span<CatenarySupport> supports, std::span<const glm::dvec3> from, const PieceSource& pieces);
 
 // A mast at a place of the track found, its `place` kept to the millimetre.
 [[nodiscard]] CatenarySupport catenary_support(const TrackPlaceFound& at, const CatenaryStand& stand);

@@ -208,6 +208,47 @@ yet appears on the car right after it.
   at every distance the car itself is drawn at. It weighs nothing and
   nothing meets it.
 
+**Side mirrors** (2026-12-31). The game finds a car's side mirrors itself
+([experimental-effects.md](experimental-effects.md), "Side mirrors"), by one
+rule for every train (`assets/mirror_faces.hpp`): a node called a mirror
+("mirror", "zerkalo" and the like, in any letters' case), or one under it;
+in it a flat face of 0.015 to 0.3 m² that looks back along the car, at a
+cab window's height, off the car's side, by its end, the rest of the node
+there no bigger than a mirror with its arm. A half of a body called a mirror
+for being mirrored, a headlight's reflector and a window are none. The tree
+has them under "Side mirrors". Over the whole installation:
+`openrts-shape mirrors <a .s file or the game's folder>`.
+
+From the cab the car's outside is not drawn, its mirrors are, with their
+housing and arm. A node may hold more than them (the 2ЭС6's has the outer
+wipers too): what does not touch a mirror or its arm is parted from the node
+when the model is loaded (`assets::part_mirrors`) and is drawn with the
+outside alone. A mirror marked by hand in a node where none was found by
+itself brings its whole node into the cab.
+
+- One not found: click its glass in the Studio and press "This is a mirror";
+  the flat face under the click is one from then on. A node chosen in the
+  tree, with no click: every such face of it that looks back along the car.
+- One found wrongly: choose it, "Not a mirror". "As found" takes back what
+  was said of the node by hand. Each is a step of the undo.
+- It is openRTS's word in the car's companion, any number of them; the model
+  is never written, RTS and an older openRTS skip the word:
+
+  ```text
+  Wagon (
+      ORTSMirror ( "Box07" 1.7 3.15 7 )
+      ORTSMirror ( "MIRROR_R" not )
+  )
+  ```
+
+  The node of the car's own model, then a point: the flat face of the node
+  there (x to the right, y up, z to the car's front, metres, the model at
+  rest); without the point, the whole node. `not` at the end: that is no
+  mirror. Of the words about one node and point the first counts; at most 64
+  of a car.
+- The face moves with its node. A glass that is curved is taken by its flat
+  part under the point.
+
 **The coupling planes.** "Coupled" shows the same car at both ends of the
 open one and the two planes they meet in. A plane is half the car's length
 from the model's middle, so both planes are one number, the car's length:
@@ -229,7 +270,8 @@ the car is closed, or after 8 s of not being shown.
 their boxes), `car_view` (what is shown, the chosen part, a click at a
 point, the eye, `coupled`), `car_place` (where a lamp, the second model or
 a point stands: read, moved, put back), `car_attach` (a point and its model:
-made, changed, deleted); `editor_state` has `work`: map, consist or car.
+made, changed, deleted), `car_mirror` (its side mirrors: listed, marked by
+hand); `editor_state` has `work`: map, consist or car.
 
 **Files:** `editor/src/car_tree.cpp` (the tree, a ray's hit),
 `editor/src/car_view.cpp` (the windows), `include/openrts/editor/car_eye.hpp`

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-menu-mockups: the menus' mockups drawn with the game's own ImGui
 // look and fonts, for players to choose from before the real menus are
 // written. They come in generations: three variants, the players pick one,

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/net/voice.hpp>
 
 #include <openrts/net/datagram.hpp>
@@ -53,7 +57,8 @@ Bytes encode_voice(const VoiceFrame& frame, const std::size_t largest) {
     w.u32(frame.speaker);
     w.u16(frame.sequence);
     w.u8(static_cast<std::uint8_t>((frame.last ? 1 : 0) | (frame.dispatcher ? 2 : 0) | (frame.aloud ? 4 : 0) | (frame.place ? 8 : 0) |
-                                      (frame.selector ? 16 : 0)));
+                                      (frame.selector ? 16 : 0) |
+                                      (frame.channel == RadioChannel::station && !frame.aloud && !frame.selector ? 32 : 0)));
     w.text_u16(cut(frame.nick, 64));
     w.u8(level_byte(frame.gain));
     w.u8(level_byte(frame.signal));
@@ -117,6 +122,7 @@ std::optional<VoiceFrame> decode_voice(const ByteView body) {
     f.dispatcher = (flags & 2) != 0;
     f.aloud = (flags & 4) != 0;
     f.selector = (flags & 16) != 0;
+    if ((flags & 32) != 0 && !f.aloud && !f.selector) f.channel = RadioChannel::station;
     if (r.at_end()) return f; // an older openRTS's
     f.talk = r.u8();
     const auto count = r.u8();
@@ -258,9 +264,9 @@ std::vector<VoiceFrame> VoiceCollector::take(VoiceFrame frame, const double now)
     return out;
 }
 
-std::optional<VoiceLevel> voice_level(const double distance) {
-    if (distance < 0.0 || distance > voice_reach) return std::nullopt;
-    const auto closeness = static_cast<float>(1.0 - distance / voice_reach);
+std::optional<VoiceLevel> voice_level(const double distance, const double reach) {
+    if (distance < 0.0 || distance > reach) return std::nullopt;
+    const auto closeness = static_cast<float>(1.0 - distance / reach);
     return VoiceLevel{.gain = voice_far_gain + (1.0f - voice_far_gain) * closeness, .signal = closeness};
 }
 
@@ -278,6 +284,7 @@ namespace {
 
 constexpr double degrees = 3.14159265358979323846 / 180.0;
 constexpr std::uint8_t radio_shapes_version = 1;
+constexpr std::uint8_t radio_station_version = 1; // of the station radio's part
 
 float zone_size(const float metres) {
     return std::clamp(metres, radio_zone_smallest, radio_zone_largest);
@@ -363,6 +370,20 @@ RadioZone trimmed(RadioZone zone) {
     return zone;
 }
 
+// The station radio's zone (trimmed) in its part, and out of it.
+void write_station(WireWriter& w, const RadioZone& zone) {
+    write_circles(w, zone.circles);
+    write_shapes(w, zone);
+}
+
+std::optional<RadioZone> read_station(WireReader& r) {
+    auto circles = read_circles(r);
+    if (!circles) return std::nullopt;
+    RadioZone zone{.circles = std::move(*circles)};
+    if (!read_shapes(r, zone)) return std::nullopt;
+    return zone;
+}
+
 } // namespace
 
 float radio_angle(const float degrees_in) {
@@ -425,16 +446,21 @@ std::vector<RadioCircle> radio_rectangle_circles(const RadioZone& zone) {
     return out;
 }
 
-Bytes encode_radio_zone(const RadioZone& zone_in) {
+Bytes encode_radio_zone(const RadioZone& zone_in, const RadioZone& station) {
     const auto zone = trimmed(zone_in);
     WireWriter w;
     write_circles(w, radio_rectangle_circles(zone));
     w.u8(radio_shapes_version);
     write_shapes(w, zone);
+    if (!station.empty()) {
+        w.u8(radio_station_version);
+        write_station(w, trimmed(station));
+    }
     return w.take();
 }
 
-std::optional<RadioZone> decode_radio_zone(const ByteView body) {
+std::optional<RadioZone> decode_radio_zone(const ByteView body, RadioZone* const station) {
+    if (station) *station = {};
     WireReader r(body);
     auto circles = read_circles(r);
     if (!circles) return std::nullopt;
@@ -444,6 +470,10 @@ std::optional<RadioZone> decode_radio_zone(const ByteView body) {
     if (r.at_end()) return zone;
     if (r.u8() != radio_shapes_version) return zone;
     if (!read_shapes(r, zone)) return std::nullopt;
+    if (r.at_end() || r.u8() != radio_station_version) return zone;
+    auto own = read_station(r);
+    if (!own) return std::nullopt;
+    if (station) *station = std::move(*own);
     return zone;
 }
 
@@ -460,6 +490,10 @@ Bytes encode_radio_zones(const std::vector<DispatcherZone>& zones) {
     }
     w.u8(radio_shapes_version);
     for (const auto& zone : each) write_shapes(w, zone);
+    if (std::any_of(zones.begin(), zones.begin() + static_cast<std::ptrdiff_t>(count), [](const DispatcherZone& d) { return !d.station.empty(); })) {
+        w.u8(radio_station_version);
+        for (std::size_t i = 0; i < count; ++i) write_station(w, trimmed(zones[i].station));
+    }
     return w.take();
 }
 
@@ -481,6 +515,12 @@ std::optional<std::vector<DispatcherZone>> decode_radio_zones(const ByteView bod
     for (auto& d : zones)
         if (!read_shapes(r, d.zone)) return std::nullopt;
     if (rectangles) *rectangles = true;
+    if (r.at_end() || r.u8() != radio_station_version) return zones;
+    for (auto& d : zones) {
+        auto station = read_station(r);
+        if (!station) return std::nullopt;
+        d.station = std::move(*station);
+    }
     return zones;
 }
 
@@ -506,6 +546,60 @@ bool in_radio_zone(const RadioZone& zone, const std::int32_t tile_x, const std::
         if (in_radio_circle(c, tile_x, tile_z, x, z)) return true;
     for (const auto& b : zone.rectangles)
         if (in_radio_rectangle(b, tile_x, tile_z, x, z)) return true;
+    return false;
+}
+
+namespace {
+
+// A shape against the route: its centre (m from the route's origin), its
+// length's half and way, its width's half; a circle has a radius alone.
+struct Placed {
+    double x{}, z{};
+    double half_length{}, half_width{};
+    double along_x = 1.0, along_z = 0.0;
+    double radius{};
+};
+
+std::vector<Placed> placed(const RadioZone& zone) {
+    std::vector<Placed> out;
+    for (const auto& c : zone.circles) out.push_back({.x = c.tile_x * 2048.0 + c.x, .z = c.tile_z * 2048.0 + c.z, .radius = c.radius});
+    for (const auto& b : zone.rectangles)
+        out.push_back({.x = b.tile_x * 2048.0 + b.x,
+                       .z = b.tile_z * 2048.0 + b.z,
+                       .half_length = b.length * 0.5,
+                       .half_width = b.width * 0.5,
+                       .along_x = std::cos(b.angle * degrees),
+                       .along_z = std::sin(b.angle * degrees)});
+    return out;
+}
+
+// A circle against a circle or a rectangle by the rectangle's point nearest
+// its centre; two rectangles apart along one of their four edges' ways.
+bool shapes_touch(const Placed& a, const Placed& b) {
+    if (a.radius <= 0.0 && b.radius > 0.0) return shapes_touch(b, a);
+    const double dx = a.x - b.x, dz = a.z - b.z;
+    if (a.radius > 0.0) {
+        const double along = std::abs(dx * b.along_x + dz * b.along_z), across = std::abs(-dx * b.along_z + dz * b.along_x);
+        return std::hypot((std::max)(along - b.half_length, 0.0), (std::max)(across - b.half_width, 0.0)) <= a.radius + b.radius;
+    }
+    const auto reach = [](const Placed& p, const double x, const double z) {
+        return p.half_length * std::abs(p.along_x * x + p.along_z * z) + p.half_width * std::abs(-p.along_z * x + p.along_x * z);
+    };
+    for (const auto* p : {&a, &b}) {
+        for (const auto& [x, z] : {std::pair{p->along_x, p->along_z}, std::pair{-p->along_z, p->along_x}})
+            if (std::abs(dx * x + dz * z) > reach(a, x, z) + reach(b, x, z)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool radio_zones_touch(const RadioZone& a, const RadioZone& b) {
+    if (a.empty() || b.empty()) return true;
+    const auto theirs = placed(b);
+    for (const auto& one : placed(a))
+        for (const auto& other : theirs)
+            if (shapes_touch(one, other)) return true;
     return false;
 }
 

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-path-check <installation root> <route> <consist> [path...] [--seconds N] [--together] [--following M] [--mount <folder|zip>]
 // openrts-path-check <installation root> <route> x --replan      (plan every path from its ends, compare)
 // openrts-path-check <installation root> <route> x --junction N  (a junction, its tracks and their signals)
@@ -136,10 +140,10 @@ int main(int argc, char** argv) {
             ++i;
         } else if (arg == "--between" && i + 2 < argc) {
             i += 2;
-        } else if (arg == "--replan" || arg == "--savpe") {
+        } else if (arg == "--replan" || arg == "--savpe" || arg == "--ek-lines" || arg == "--ek-sweep") {
         } else if (arg == "--ek" && i + 2 < argc) {
             i += 2;
-        } else if ((arg == "--ek-drive" || arg == "--ek-node" || arg == "--ek-file" || arg == "--ek-k1" || arg == "--ek-order") && i + 1 < argc) {
+        } else if ((arg == "--ek-drive" || arg == "--ek-node" || arg == "--ek-file" || arg == "--ek-k1" || arg == "--ek-beyond" || arg == "--ek-order") && i + 1 < argc) {
             ++i;
         } else if (arg == "--ek-route" && i + 1 < argc) {
             ++i;
@@ -566,6 +570,25 @@ int main(int argc, char** argv) {
         std::printf("%zu entered after another, %zu with another answer\n", asked, other);
         return 0;
     }
+    // --ek-lines: every line node of the ЭК: its track number (0: numbered
+    // twice), single or not, its train signals' names.
+    for (int a = 4; a < argc; ++a) {
+        if (std::string(argv[a]) != "--ek-lines") continue;
+        const auto database = formats::load_route_database(vfs, route);
+        const auto item_unit = simulation::signal_units_by_item(*network, database);
+        const auto listed = simulation::map_signals(signals, item_unit, database);
+        const simulation::ElectronicMap map(*network, database, listed);
+        for (std::uint32_t k = 0; k < network->node_count(); ++k) {
+            const auto* n = network->node(k);
+            if (!n || n->kind != formats::TrackNodeKind::vector) continue;
+            std::string names;
+            for (const auto& s : listed)
+                if (s.node == k) names += " " + (s.name.empty() ? std::string("?") : s.name) + (s.forward ? "+" : "-");
+            std::printf("%u: line %u%s, %.0f m:%s\n", k, map.line_number(k),
+                        map.one_track_line(k) ? " single, one track" : map.single_line(k) ? " single" : "", n->length, names.c_str());
+        }
+        return 0;
+    }
     // --ek-node <node>: the ЭК's line data of a vector node: its line
     // track number, single or not, its train signals (name, offset, way)
     // and, every 250 m, the nearest other track's point (its line number,
@@ -659,7 +682,9 @@ int main(int argc, char** argv) {
     // instead of the paths ("n,m": one after the other; again for more:
     // each on its own; "*": every one out of a station track, that track's
     // number entered);
-    // --ek-enter <m> <track>: another number entered there on the way.
+    // --ek-enter <m> <track>: another number entered there on the way;
+    // --ek-beyond <m>: that far on past the last route's end, as the
+    // switches lie (their MainRoute), to the next station.
     for (int a = 4; a + 1 < argc; ++a) {
         if (std::string(argv[a]) != "--ek-drive") continue;
         const auto number = static_cast<std::uint32_t>(std::atoi(argv[a + 1]));
@@ -714,6 +739,48 @@ int main(int argc, char** argv) {
             const auto& name = database.signal_units[static_cast<std::size_t>(u)].name;
             return name.empty() ? "(no name)" : name;
         };
+        // --ek-sweep: every route of the stations with each number of its
+        // station in turn, entered afresh every 100 m ("E") and at its start
+        // and driven along ("D", the changes): to compare two builds by.
+        if (std::any_of(argv + 4, argv + argc, [](const char* flag) { return std::string(flag) == "--ek-sweep"; })) {
+            std::map<std::string, std::set<std::uint32_t>> numbers;
+            for (const auto& t : map.tracks())
+                if (const auto n = simulation::ElectronicMap::track_number(t.name); n != 0) numbers[t.station].insert(n);
+            const auto say = [&](const char kind, const simulation::MapRoute& r, const std::uint32_t n, const double d, const simulation::EkTarget& target) {
+                std::printf("%c|%s|%zu|%s|%u|%.0f|%s|%s|%.1f\n", kind, r.station.c_str(), r.route, r.name.c_str(), n, d, target.matched ? "ЭК" : "без ЭК",
+                            target.has_target ? name_of(target.object).c_str() : "-", target.has_target ? target.distance : 0.0);
+            };
+            for (const auto& r : map.routes()) {
+                if (r.alternative != 0 || r.shunting) continue;
+                auto list = numbers[r.station];
+                list.insert({1u, 2u});
+                for (const auto n : list) {
+                    for (double d = 0.0; d < r.length; d += 100.0) {
+                        simulation::EkState state;
+                        simulation::EkTarget target;
+                        for (const double at_m : {d, d + 1.0})
+                            if (const auto at = r.leg.at((std::min)(at_m, r.length))) target = map.update(state, *network, at->node, at->offset, at->forward, n, {});
+                        say('E', r, n, d, target);
+                    }
+                    simulation::EkState state;
+                    std::string last;
+                    double before = 0.0;
+                    for (double d = 0.0; d < r.length; d += 10.0) {
+                        const auto at = r.leg.at(d);
+                        if (!at) break;
+                        std::vector<std::uint32_t> passed;
+                        for (const auto& s : r.signals)
+                            if (s.distance > before && s.distance <= d) passed.push_back(s.object);
+                        before = d;
+                        const auto target = map.update(state, *network, at->node, at->offset, at->forward, n, passed);
+                        const auto key = std::string(target.matched ? "ЭК " : "без ЭК ") + (target.has_target ? name_of(target.object) : std::string("-"));
+                        if (key != last) say('D', r, n, d, target);
+                        last = key;
+                    }
+                }
+            }
+            return 0;
+        }
         std::map<std::uint32_t, std::uint32_t> forced, moved;
         std::vector<double> k1_at;
         for (int b = 4; b + 1 < argc; ++b)
@@ -757,6 +824,23 @@ int main(int argc, char** argv) {
             }
             if (!drive.legs.empty()) drives.push_back(std::move(drive));
         }
+        for (int b = 4; b + 1 < argc; ++b) {
+            if (std::string(argv[b]) != "--ek-beyond") continue;
+            for (auto& drive : drives) {
+                auto& leg = drive.legs.back();
+                const auto end = leg.at(leg.length());
+                if (!end) continue;
+                simulation::TrackTraveller t(*network, end->node, end->offset, end->forward);
+                for (double left = std::atof(argv[b + 1]); left > 0.0;) {
+                    const auto* n = network->node(t.node());
+                    const double rest = (std::max)(t.forward() ? n->length - t.offset() : t.offset(), 0.01);
+                    const double from = t.offset(), step = (std::min)(rest, left);
+                    leg.spans.push_back({.node = t.node(), .forward = t.forward(), .from = from, .to = t.forward() ? from + step : from - step, .start = leg.length()});
+                    left -= step;
+                    if (!t.move(step + 0.01).ok()) break;
+                }
+            }
+        }
         const bool by_routes = !drives.empty();
         for (const auto& path : paths) {
             if (by_routes) break;
@@ -793,6 +877,12 @@ int main(int argc, char** argv) {
                     if (!at) break;
                     // The train signals passed since the last step (on this node, the way it runs).
                     std::vector<std::uint32_t> passed;
+                    if (before && before->node != at->node) // the rest of the node before, and on from this one's start
+                        for (const auto& [place, from_start] : {std::pair{*before, false}, std::pair{*at, true}})
+                            for (const auto* s : on_node[place.node])
+                                if (s->forward == place.forward && (s->offset > place.offset) != (place.forward == from_start)
+                                    && std::abs(s->offset - place.offset) <= 5.0)
+                                    passed.push_back(s->object);
                     if (before && before->node == at->node) {
                         const double low = (std::min)(before->offset, at->offset), high = (std::max)(before->offset, at->offset);
                         for (const auto* s : on_node[at->node])

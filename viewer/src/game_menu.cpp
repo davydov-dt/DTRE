@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "game_menu.hpp"
 #include <openrts/core/file_time.hpp>
 
@@ -24,6 +28,7 @@
 #include "key_layout.hpp"
 #include "menu_style.hpp"
 #include "sound_mixer.hpp"
+#include "tape_handin.hpp"
 #include "ui_fonts.hpp"
 #include "ui_text.hpp"
 #include "viewer_scene.hpp"
@@ -1145,6 +1150,10 @@ std::vector<Row> game_rows() {
                           {tr("The world runs on with the menu open."),
                            tr("In single player the world stands while the menu is open. A network game never stops.")},
                           [](const Row& r) { set_menu_pauses(r.level == 1); }));
+    rows.push_back(on_off(tr("A tape in a network game"), network_tape(),
+                          {trf("The speed recorder's tape is started by the key: %s.", tape_key_name()),
+                           tr("The speed recorder's tape is kept by itself while you drive; at the trip's end you may send it for decoding.")},
+                          [](const Row& r) { set_network_tape(r.level == 1); }));
     rows.push_back(on_off(tr("The game in the Discord profile"), discord_presence_enabled(),
                           {tr("Discord knows nothing of the game."),
                            tr("Others see \"Playing openRTS\": which locomotive, which route and for how long.")},
@@ -1642,6 +1651,13 @@ void draw_exit(GameMenuState& state, const ViewerScene& scene, const GameMenuFra
     ImGui::Spacing();
     ImGui::Spacing();
     const float w = ImGui::GetContentRegionAvail().x;
+    if (const auto tape = scene.tape_row()) {
+        if (menu_item(tape->label.c_str(), tape->note.c_str(), w)) {
+            result.tape = true;
+            if (tape->window) state.open = false;
+        }
+        ImGui::Spacing();
+    }
     if (can_save && menu_item(tr("Save and exit to the main menu"), "", w, Item::primary)) result.exit = GameMenuResult::Exit::save_and_menu;
     if (menu_item(tr("Exit to the main menu"), can_save ? tr("without saving") : "", w)) result.exit = GameMenuResult::Exit::to_menu;
     if (menu_item(tr("Quit the game"), tr("to the desktop"), w, Item::danger)) result.exit = GameMenuResult::Exit::quit;

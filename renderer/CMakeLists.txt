@@ -8,6 +8,8 @@ add_library(openrts_renderer STATIC
     src/weather_particles.cpp
     src/snow_air.cpp
     src/screen_quads.cpp
+    src/side_mirrors.cpp
+    src/side_mirror_view.cpp
     src/tone_map.cpp
     src/hdr_output.cpp
     src/fsr_upscaler.cpp
@@ -18,6 +20,10 @@ add_library(openrts_renderer STATIC
     src/bc7.cpp
     src/bloom.cpp
     src/light_shafts.cpp
+    src/lamp_air.cpp
+    src/mist.cpp
+    src/ground_mist.cpp
+    src/wet_places.cpp
     src/lightning.cpp
     src/depth_export.cpp
     src/frustum.cpp
@@ -33,6 +39,7 @@ add_library(openrts_renderer STATIC
     src/structure_shape.cpp
     src/structure_surfaces.cpp
     src/forest_shape.cpp
+    src/person_shape.cpp
     src/forest_clearance.cpp
     src/grass_blockers.cpp
     src/scene_effects.cpp
@@ -55,6 +62,7 @@ add_library(openrts_renderer STATIC
     src/terrain_renderer.cpp
     src/terrain_grass.cpp
     src/thin_wires.cpp
+    src/lamp_panes.cpp
     src/shader_code.cpp
     src/shader_loops.cpp)
 openrts_configure_target(openrts_renderer)

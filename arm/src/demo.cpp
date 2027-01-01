@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-arm --demo: scenes from arm-demo/*.json5 and their windows' layouts
 // (arm/src/demo.hpp).
 

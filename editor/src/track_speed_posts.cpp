@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The Track objects tool's speed posts and kilometre post generators
 // (docs/editor.md stage 5, part 3): placed by a click on the track, the
 // chosen one's values and items, the generator's settings and its posts

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's shell (docs/editor.md, stage 1): docked windows round
@@ -38,11 +42,18 @@ namespace openrts::assets {
 class RouteContent;
 struct TerrainTile;
 }
+namespace openrts::simulation {
+class SignalSystem;
+}
+namespace openrts::anim {
+struct Rig;
+struct Matrix34;
+}
 
 namespace openrts::editor {
 
 enum class Tab : std::uint8_t { edit, play };
-enum class Tool : std::uint8_t { select, move, rotate, scale, terrain, track, track_objects, fill };
+enum class Tool : std::uint8_t { select, move, rotate, scale, terrain, track, track_objects, fill, block };
 enum class Space : std::uint8_t { local, world };
 enum class PivotMode : std::uint8_t { pivot, centre };
 enum class SurfaceSnap : std::uint8_t { none, ground, ground_normal, track };
@@ -126,6 +137,7 @@ struct ObjectMark {
     bool whole = false;
     bool within = false;
     bool open = false; // the copy the open prefab is edited at
+    bool framed = false; // the editor draws its frame itself (a block's edges)
 };
 
 // The ground the editor changed (docs/editor.md 3.3), for the game: a tile
@@ -344,12 +356,42 @@ struct ConsistViewShown {
     std::uint64_t redraws = 0;
 };
 
+// The graph window's preview (docs/graph-editor.md): a figure of the
+// game's people, or any model with bones, by what the bridge calls it.
+struct BonesModel {
+    std::string id;            // for bones_rig and bones_view
+    std::string name;
+    std::string graph;         // the graph that plays it: a file's name without the folder and the extension
+    std::uint32_t colours = 1; // the sets of colours it has
+};
+// Its picture as its bones stand now, on a floor: the model's own space, m.
+struct BonesViewAsk {
+    std::string model;          // BonesModel::id, or a model's path in the game's files
+    std::filesystem::path file; // or a model on the disk; then `model` is not looked at
+    std::uint64_t version = 0;  // the file's: another one, it is read again
+    std::uint32_t colours = 0;
+    std::span<const anim::Matrix34> bones, before; // as its rig's; a frame ago
+    std::uint64_t stamp = 0;                       // another one for another pose
+    int width = 0, height = 0;                     // px
+    glm::vec3 eye{0.0f}, target{0.0f};
+    float fov = 0.6f;         // radians, from its top to its bottom
+    float floor_shift = 0.0f; // how far the floor went back under it, m
+    float background[3] = {0.09f, 0.10f, 0.12f};
+};
+struct BonesViewShown {
+    ImTextureID texture{}; // null: no picture yet, or none here
+    bool loading = false;
+    std::string error;     // why there will be none
+    float draw_ms = 0.0f;  // the last one's, on the processor
+};
+
 // Several models as they stand together, for one picture (a prefab's:
 // Bridge::scene_thumbnail): their files as the route's scenes name them,
 // MSTS axes, metres.
 struct ThumbnailScene {
     struct Model {
         std::string file;
+        std::shared_ptr<const formats::StructureShape> figure; // instead of a file: a figure's
         glm::mat4 place{1.0f};
     };
     struct Lamp {
@@ -359,6 +401,14 @@ struct ThumbnailScene {
     std::string route; // its folder's name
     std::vector<Model> models;
     std::vector<Lamp> lamps;
+};
+
+// Signals lit by the editor in place of the game's own (a station tried out:
+// «Check» of the signalling window): the lamps drawn on the masts of these.
+struct SignalsShown {
+    std::shared_ptr<const simulation::SignalSystem> system;
+    std::shared_ptr<const void> track; // what the system refers to, kept with it
+    std::map<PickedObject, std::uint32_t> objects; // the game's object -> the system's
 };
 
 struct Bridge {
@@ -385,6 +435,9 @@ struct Bridge {
     std::function<std::optional<SurfaceHit>(const formats::RoutePosition& place, double metres)> track_near;
     // A world object's model box in its own axes (min, max), if it is drawn.
     std::function<std::optional<std::pair<glm::vec3, glm::vec3>>(const PickedObject& object)> model_box;
+    // The lamps of these signals drawn in the Edit picture till others, or
+    // none (null), are given.
+    std::function<void(std::shared_ptr<const SignalsShown>)> show_signals;
     // The picture of a VFS file (a model or an image), made in the
     // background: asked for each frame it is shown.
     std::function<Thumbnail(const std::string& path)> thumbnail;
@@ -465,6 +518,13 @@ struct Bridge {
     // (GameMods::command, docs/mods-api.md §1.14); `may_change` false:
     // status and breakpoints only.
     std::function<std::string(const std::string& request, bool may_change)> mods;
+    // The people the game's files have, and the bones and the clips of one
+    // (both on any thread; null with why not); a model's picture, asked for
+    // in each frame it is shown; the picture and its model let go.
+    std::function<std::vector<BonesModel>(const core::Vfs& vfs)> bones_models;
+    std::function<std::shared_ptr<const anim::Rig>(const core::Vfs& vfs, const std::string& id, std::string& error)> bones_rig;
+    std::function<BonesViewShown(const BonesViewAsk& ask)> bones_view;
+    std::function<void()> bones_view_close;
     // The system's folder picker, starting in `start`, titled `title`
     // (UTF-8); blocks until it closes. Nothing when cancelled; not set
     // where the system has none.
@@ -489,6 +549,8 @@ struct Options {
     // Play once the route is loaded (--editor-play): "path <id>" (a train
     // path of the track scene), "place ..." (play_start.hpp) or "as_is".
     std::string play;
+    // The consist editor's window in front from the start (--editor-consist).
+    bool consist = false;
     // How long a change not saved waits for its copy at most
     // (docs/editor.md, "Autosave"); no setting: the tests' only.
     double autosave_seconds = 120.0;

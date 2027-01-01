@@ -1,4 +1,8 @@
-﻿// openrts-train-check <installation root> [--run]
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// openrts-train-check <installation root> [--run]
 //
 // Reads every consist of TRAINS/CONSISTS_RTS and TRAINS/CONSISTS (as RTS
 // does), resolves and parses every engine and wagon they use, and reports

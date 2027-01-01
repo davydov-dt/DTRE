@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "journal.hpp"
 
 #include <algorithm>
@@ -140,6 +144,11 @@ void card(const std::filesystem::path& journal, const Case& c, const sg::Infrast
     std::printf("\n%s (%s)\n", place(v).c_str(), word(kinds(), text(&v, "kind")).c_str());
     std::printf("Расхождение     %s\nПричина         %s\n", word(differences(), text(&v, "difference")).c_str(), word(causes(), text(&v, "cause")).c_str());
     std::printf("Огни карты      %s\nОгни openRTS    %s\n", lamps(text(game, "lights")).c_str(), lamps(text(native, "lights")).c_str());
+    // By which rule of the aspect table (signalling/data/cis/aspects.json5); a journal before 2026-12-31 has none.
+    if (const auto rule = text(native, "rule"); !rule.empty()) {
+        const auto mast = text(native, "mast_rule");
+        std::printf("Правило openRTS %s%s\n", rule.c_str(), mast.empty() ? "" : (", линзы: " + mast).c_str());
+    }
     if (const auto* next = native ? native->find("next") : nullptr; next && next->is_object())
         std::printf("Следующий, openRTS   %s: %s\n", text(next, "signal").c_str(), text(next, "aspect").c_str());
     else std::printf("Следующий, openRTS   не известен\n");

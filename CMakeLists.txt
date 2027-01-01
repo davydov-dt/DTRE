@@ -430,13 +430,15 @@ add_subdirectory(mcp)
 # ImGui: the server's messages and log use it too, with or without its window.
 add_library(openrts_text STATIC ui/src/text.cpp ui/src/text_editor.cpp ui/src/text_consist.cpp ui/src/text_fill.cpp ui/src/text_server.cpp ui/src/text_console.cpp ui/src/text_log_train.cpp
     ui/src/text_log_net.cpp ui/src/text_log_window.cpp ui/src/text_log_scene.cpp ui/src/text_fields.cpp ui/src/text_air.cpp
-    ui/src/text_dispatch.cpp ui/src/text_dispatch_dsp.cpp ui/src/text_dispatch_queue.cpp ui/src/text_dispatch_auto.cpp
+    ui/src/text_dispatch.cpp ui/src/text_dispatch_dsp.cpp ui/src/text_dispatch_queue.cpp ui/src/text_dispatch_auto.cpp ui/src/text_hump.cpp
     ui/src/text_dispatch_author.cpp ui/src/text_dispatch_line.cpp ui/src/text_dispatch_graph.cpp ui/src/text_benchmark.cpp
     ui/src/text_menu.cpp ui/src/text_mods.cpp ui/src/text_signalling.cpp ui/src/text_diagram.cpp ui/src/text_tape.cpp ui/src/text_desk.cpp ui/src/text_timetables.cpp
-    ui/src/text_sky.cpp ui/src/text_look.cpp ui/src/text_import.cpp ui/src/text_cargo.cpp ui/src/text_spawn.cpp ui/src/cargo_text.cpp ui/src/text_train_paths.cpp ui/src/text_catenary.cpp ui/src/text_roads.cpp ui/src/text_platforms.cpp ui/src/text_fences.cpp ui/src/text_signal_values.cpp)
+    ui/src/text_sky.cpp ui/src/text_look.cpp ui/src/text_import.cpp ui/src/text_cargo.cpp ui/src/text_spawn.cpp ui/src/cargo_text.cpp ui/src/text_train_paths.cpp ui/src/text_catenary.cpp ui/src/text_roads.cpp ui/src/text_platforms.cpp ui/src/text_fences.cpp ui/src/text_signal_values.cpp ui/src/text_signal_cases.cpp ui/src/text_signalling_file.cpp ui/src/text_signalling_editor.cpp ui/src/text_anim.cpp ui/src/text_graph.cpp)
 openrts_configure_target(openrts_text)
 target_link_libraries(openrts_text PUBLIC openrts_core)
 add_subdirectory(script)
+add_subdirectory(graph)
+add_subdirectory(anim)
 # Script mods and their Luau API (docs/mods-api.md).
 add_subdirectory(mods)
 add_subdirectory(formats)
@@ -594,8 +596,18 @@ if(OPENRTS_BUILD_VIEWER)
         # server/src/signalling_route_host.cpp).
         target_sources(openrts_server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_route_host.cpp"
                                               "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_compare.cpp"
+                                              "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_history.cpp"
+                                              "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_cases.cpp"
                                               "${CMAKE_CURRENT_SOURCE_DIR}/server/src/train_sheets.cpp")
-        target_link_libraries(openrts_server PRIVATE openrts_signalling_route openrts_etsng)
+        # What a signal shows as the lamps of the map's own masts: the server's zones, and the map editor's signals
+        # tried out (editor/src/signalling_check.cpp).
+        add_library(openrts_signalling_lights STATIC "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_masts.cpp"
+                                                     "${CMAKE_CURRENT_SOURCE_DIR}/server/src/signalling_lights.cpp")
+        openrts_configure_target(openrts_signalling_lights)
+        target_include_directories(openrts_signalling_lights PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/server/src")
+        target_link_libraries(openrts_signalling_lights PUBLIC openrts_signalling_route openrts_signalling openrts_simulation openrts_formats openrts_core
+                                                        PRIVATE openrts_text)
+        target_link_libraries(openrts_server PRIVATE openrts_signalling_lights openrts_signalling_route openrts_etsng)
         target_compile_definitions(openrts_server PRIVATE OPENRTS_SERVER_SIGNALLING=1)
         add_subdirectory(dispatch)
         add_subdirectory(arm)
@@ -607,7 +619,7 @@ if(OPENRTS_BUILD_VIEWER)
         # without it).
         if(TARGET openrts_server_app)
             target_sources(openrts_server_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server/src/server_window.cpp")
-            target_link_libraries(openrts_server_app PRIVATE openrts_imgui_wgpu openrts_ui openrts_trackmap openrts_renderer openrts_mods_ui)
+            target_link_libraries(openrts_server_app PRIVATE openrts_imgui_wgpu openrts_ui openrts_trackmap openrts_renderer openrts_mods_ui openrts_tape_ui)
             target_compile_definitions(openrts_server_app PRIVATE OPENRTS_SERVER_WINDOW=1)
             if(MSVC)
                 target_link_options(openrts_server_app PRIVATE /DELAYLOAD:wgpu_native.dll)
@@ -635,7 +647,8 @@ endif()
 # packs/stock (the stock rules in Luau, docs/scripting.md), packs/snow (the
 # bodies' snow masks in MATERIALS, docs/pbr-materials.md), packs/rails (the
 # track's PBR materials in MATERIALS), packs/cargo (openRTS's own cargo
-# kinds and their textures, docs/cargo.md), packs/ek (routes' ЭК
+# kinds and their textures, docs/cargo.md), packs/people (openRTS's own
+# figures of people, docs/passengers.md), packs/ek (routes' ЭК
 # corrections in GLOBAL/OPENRTS/EK, docs/brakes-dll-replacement.md) and
 # packs/signalling (the interlocking's corrections of routes in
 # GLOBAL/OPENRTS/SIGNALLING, docs/native-signalling-implementation.md)
@@ -668,6 +681,9 @@ if(OPENRTS_BUILD_TOOLS AND TARGET openrts_pack)
                     --kind global
             COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/cargo"
                     -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-cargo.zip" --method deflate --name openrts-cargo
+                    --kind global
+            COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/people" --as GLOBAL/OPENRTS/PEOPLE
+                    -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-people.zip" --method deflate --name openrts-people
                     --kind global
             COMMAND $<TARGET_FILE:openrts_pack> pack "${CMAKE_SOURCE_DIR}/packs/ek" --as GLOBAL/OPENRTS/EK
                     -o "$<TARGET_FILE_DIR:${program}>/PACKS/openrts-ek.zip" --method deflate --name openrts-ek

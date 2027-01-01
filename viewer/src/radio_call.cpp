@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "radio_call.hpp"
 
 #include <cmath>
@@ -13,7 +17,8 @@ constexpr double pi = 3.14159265358979323846;
 
 } // namespace
 
-std::string radio_caller_text(const net::v2::RadioCall& c) {
+std::string radio_caller_text(const net::v2::RadioCall& c, const bool channel) {
+    if (channel) return radio_caller_text(c) + " " + (c.channel == net::RadioChannel::station ? tr("(station channel)") : tr("(train channel)"));
     if (c.dispatcher) return trf("Calling: dispatcher %s", c.nick.c_str());
     std::string train = c.number != 0 ? std::to_string(c.number) : c.train_name;
     if (c.number != 0 && !c.train_name.empty()) train += " (" + c.train_name + ")";

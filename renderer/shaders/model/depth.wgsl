@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Depth only (SceneEffects: the shadow cascades and the camera's pre-pass):
 // the instance's placement as the shading paths have it, the view-projection
 // of the pass by a dynamic offset; alpha-tested primitives cut out at 0.5,
@@ -146,6 +150,14 @@ fn widen_thin_wire(at: vec3<f32>, model: mat4x4<f32>, colour1: vec4<f32>, colour
     return centre + out * k;
 }
 
+// openRTS: a draw held by bones, as model/interface.wgsl's (posed_draw).
+const posed_draw: u32 = 0x100000u;
+fn bones_matrix(first: u32, bones: vec4<f32>, shares: vec4<f32>) -> mat4x4<f32> {
+    let bone = vec4<u32>(bones * 255.0 + 0.5) + first;
+    return locals[bone.x].matrix * shares.x + locals[bone.y].matrix * shares.y + locals[bone.z].matrix * shares.z
+           + locals[bone.w].matrix * shares.w;
+}
+
 @vertex
 fn vs_depth(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) colour1: vec4<f32>,
             @location(4) colour2: vec4<f32>, @builtin(instance_index) index: u32) -> DepthOut {
@@ -163,7 +175,15 @@ fn vs_surfaces(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
     let draw = draws[entry.y];
     var local_normal = draw.local_normal;
     if (instance.locals >= 0 && draw.matrix_index >= 0) {
-        local_normal = locals[u32(instance.locals + draw.matrix_index)].normal;
+        let first = u32(instance.locals + draw.matrix_index);
+        if ((draw.layer_data.w & posed_draw) != 0u) {
+            // By the cofactors (surface_of makes its length 1).
+            let by = bones_matrix(first, colour1, colour2);
+            local_normal = mat4x4<f32>(vec4<f32>(cross(by[1].xyz, by[2].xyz), 0.0), vec4<f32>(cross(by[2].xyz, by[0].xyz), 0.0),
+                                       vec4<f32>(cross(by[0].xyz, by[1].xyz), 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        } else {
+            local_normal = locals[first].normal;
+        }
     }
     out.normal = (instance.normal * local_normal * vec4<f32>(normal, 0.0)).xyz;
     // Circumference lights as if facing up (model/experimental.wgsl).
@@ -179,7 +199,12 @@ fn depth_out(position: vec3<f32>, uv: vec2<f32>, colour1: vec4<f32>, colour2: ve
     let draw = draws[entry.y];
     var local = draw.local;
     if (instance.locals >= 0 && draw.matrix_index >= 0) {
-        local = locals[u32(instance.locals + draw.matrix_index)].matrix;
+        let first = u32(instance.locals + draw.matrix_index);
+        if ((draw.layer_data.w & posed_draw) != 0u) {
+            local = bones_matrix(first, colour1, colour2);
+        } else {
+            local = locals[first].matrix;
+        }
     }
     var out: DepthOut;
     out.normal = vec3<f32>(0.0);
@@ -200,6 +225,65 @@ fn depth_out(position: vec3<f32>, uv: vec2<f32>, colour1: vec4<f32>, colour2: ve
     out.cut = draw.extent.w;
     out.pick = entry.x + 1u;
     return out;
+}
+
+// The motion of what bones hold (ModelRenderer::render_motion), over the
+// screen's (post/motion_vectors): each vertex where it is and where it was a
+// frame ago, by its bones' and its instance's matrices of then. The frame's
+// portals' places hold two more view-projections from `reference`, both
+// without the jitter: [0] this frame's, [1] the last one's.
+struct MotionOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) now: vec3<f32>, // x, y, w
+    @location(1) before: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) cut: f32,
+};
+
+@vertex
+fn vs_motion(@location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) colour1: vec4<f32>,
+             @location(4) colour2: vec4<f32>, @builtin(instance_index) index: u32) -> MotionOut {
+    let entry = instance_ids[index];
+    let instance = instances[entry.x];
+    let draw = draws[entry.y];
+    var transform = instance.transform;
+    transform[3] = vec4<f32>(transform[3].xyz - depth_frame.reference.xyz, transform[3].w);
+    let first = u32(max(instance.locals + draw.matrix_index, 0));
+    let bone = vec4<u32>(colour1 * 255.0 + 0.5) + first;
+    let local = bones_matrix(first, colour1, colour2);
+    let model = transform * local;
+    let then = transform * (locals[bone.x].normal * colour2.x + locals[bone.y].normal * colour2.y + locals[bone.z].normal * colour2.z
+                            + locals[bone.w].normal * colour2.w);
+    let place = model * vec4<f32>(position, 1.0);
+    var out: MotionOut;
+    out.clip = depth_frame.view_projection * place;
+    out.now = (depth_frame.portals[0] * place).xyw;
+    out.before = (depth_frame.portals[1] * (then * vec4<f32>(position, 1.0))).xyw;
+    out.uv = uv;
+    out.cut = draw.extent.w;
+    return out;
+}
+
+fn motion_of(input: MotionOut) -> vec4<f32> {
+    if (input.now.z <= 1e-6 || input.before.z <= 1e-6) {
+        return vec4<f32>(0.0);
+    }
+    let now = input.now.xy / input.now.z;
+    let before = input.before.xy / input.before.z;
+    return vec4<f32>(vec2<f32>(before.x - now.x, now.y - before.y) * 0.5, 0.0, 1.0);
+}
+
+@fragment
+fn fs_motion(input: MotionOut) -> @location(0) vec4<f32> {
+    return motion_of(input);
+}
+
+@fragment
+fn fs_motion_cutout(input: MotionOut) -> @location(0) vec4<f32> {
+    if (!(textureSample(source_texture, source_sampler, input.uv).a > input.cut)) {
+        discard;
+    }
+    return motion_of(input);
 }
 
 @fragment

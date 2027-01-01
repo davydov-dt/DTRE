@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // openRTS's own sky (RTS has a dome of textured layers): a physical
@@ -130,6 +134,10 @@ public:
     // that far plane (the moon, SkyRenderer::render_satellites, over black):
     // it keeps what the clouds let through.
     void render(WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view, std::uint32_t slot);
+    // Another view of the frame, a side mirror's, drawn before the frame in
+    // a submission of its own: in the frame's encoding, its clouds marched
+    // there and still, as a probe face's.
+    void render_second(WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view);
     // The clouds' base and top this frame (m above sea).
     [[nodiscard]] float cloud_base() const noexcept;
     [[nodiscard]] float cloud_top() const noexcept;

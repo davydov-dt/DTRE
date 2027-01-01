@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The ГИД, the train graph (include/openrts/dispatch/graph.hpp), and the
 // blocks of its sheets (25-29, 50, 51), registered by name for {kind: "…"}
 // in a scene.

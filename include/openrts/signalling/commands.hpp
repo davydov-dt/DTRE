@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The interlocking's commands and replies
@@ -42,6 +46,10 @@ struct SetRoute {
     // empty: the interlocking picks the best way with nothing against it.
     bool compound = false;
     std::vector<RouteId> chain;
+    // From a group signal (Infrastructure::groups): the track the train leaves. The switches between it and the signal
+    // are then set, checked and locked with the route (RouteInstance::from). None: as from any signal, those switches
+    // are nobody's; the automation and an older console ask so.
+    SectionId from = SectionId::none;
 };
 struct CancelRoute {
     RouteInstanceId instance = RouteInstanceId::none;
@@ -136,10 +144,44 @@ struct CloseCrossing {
     bool closed = true;
 };
 
+// The signals of a semi-automatic block (StretchTrack::semi_automatic, LineBlock), from the desk of one of the two
+// stations. As the dispatchers among the testers have it (2026-11-22, 2026-12-11): the exit signal opens only by the
+// neighbour's consent, once; from then on the stretch is closed for both until the receiving station gives the arrival,
+// which it can once the train is off the stretch. An exit signal closed again with no train gone leaves it closed too:
+// the artificial arrival, a responsible command, frees it. Where nobody sits the server answers for the station.
+enum class BlockSignal : std::uint8_t {
+    ask,                // «Запрос согласия»: by the station that wants to send (a talk by the telephone, on the real ones)
+    consent,            // «Дача согласия»: by the station that will receive, asked or not
+    withdraw,           // «Отмена согласия»: its own consent back, or the asked one refused, or its own asking dropped
+    arrival,            // «Дача прибытия»: by the station that has received the train
+    artificial_arrival, // «Искусственное прибытие», responsible: the same with no train arrived
+};
+struct SendBlockSignal {
+    StretchId stretch = StretchId::none;
+    std::uint8_t track = 0;
+    StationId station = StationId::none; // whose desk it is given from: one of the stretch's two
+    BlockSignal signal = BlockSignal::ask;
+};
+
+// A hump signal's lights, by the ДСПГ (Hump::Approach): its aspect while it is lit, nothing locked past it. Lit, it
+// throws the switches of its way to the head switch and shows its light once they lie; red closes it at once. White is
+// «Назад»: the signals along the approach track facing away from the hump show it too.
+struct LightHump {
+    SignalId signal = SignalId::none;
+    Aspect aspect = Aspect::red;
+};
+// The ДСПГ's buttons at an approach track: «Согласие надвига», without which no route is set onto it; «Подтягивание»,
+// without which none is set to the signal before the hump (Hump::Approach::pull_up).
+struct HumpButton {
+    SignalId signal = SignalId::none; // the approach track's hump signal
+    bool pull_up = false;             // «Подтягивание», else the consent
+    bool on = true;
+};
+
 // New kinds go to the end: a confirmation's hash holds a kind's place here.
 using CommandBody = std::variant<SetRoute, CancelRoute, ArtificialRelease, ThrowSwitch, Block, Invitation, ChangeDirection,
                                  GiveConsent, CloseTrack, SetAutoWorking, Handover, RequestControl, AcceptControl, Reopen,
-                                 ShuntBeyond, ConsentBeyond, CloseCrossing>;
+                                 ShuntBeyond, ConsentBeyond, CloseCrossing, SendBlockSignal, LightHump, HumpButton>;
 
 struct Command {
     std::uint64_t id = 0;
@@ -161,6 +203,13 @@ struct Reply {
     RouteInstanceId instance = RouteInstanceId::none;
 };
 
+// A hump signal's aspects: yellow (slow), yellow and green (normal), green (fast), white (back); Hump::Light, 0: it is none.
+[[nodiscard]] std::uint8_t hump_light(Aspect aspect) noexcept;
+// How fast it lets a train be pushed (Hump::push), tenths of km/h; 0: not said, or it lets none.
+[[nodiscard]] std::int32_t hump_push(const Hump& hump, Aspect aspect) noexcept;
+[[nodiscard]] const char* hump_aspect_text(Aspect aspect); // "medium speed": as the ДСПГ's button is called
+// The approach track of a hump by its signal, null: it is none of its.
+[[nodiscard]] const Hump::Approach* approach_of(const Hump& hump, SignalId signal) noexcept;
 // Is it a responsible command (two steps, a reason, the counter)?
 [[nodiscard]] bool responsible(const CommandBody& body);
 // How a move is let out past entry signal `entry`, by the stretch's track behind it.

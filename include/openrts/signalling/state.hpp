@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The interlocking's run-time state (docs/native-signalling-implementation.md,
@@ -67,19 +71,11 @@ enum class Aspect : std::uint8_t {
     two_yellow_flashing_white, // ... the same, two or more blocks free
     // Rules 18:
     three_yellow, // a reception onto a part of a track, up to the closed signal that divides it (Route::three_yellows)
+    // Rules 28:
+    yellow_green, // a four-aspect block (Infrastructure::four_aspect): two blocks are free
 };
+inline constexpr std::size_t aspect_count = static_cast<std::size_t>(Aspect::yellow_green) + 1;
 
-// The aspect with the lunar white beside it: a departure onto the wrong track (a red stays red).
-[[nodiscard]] constexpr Aspect with_white(const Aspect a) noexcept {
-    switch (a) {
-    case Aspect::yellow:
-    case Aspect::yellow_flashing: return Aspect::yellow_white;
-    case Aspect::green: return Aspect::green_white;
-    case Aspect::two_yellow: return Aspect::two_yellow_white;
-    case Aspect::two_yellow_flashing: return Aspect::two_yellow_flashing_white;
-    default: return a;
-    }
-}
 // Open for a train: any of the aspects a train route's signal shows (not the invitation, not a shunting white).
 [[nodiscard]] constexpr bool train_aspect(const Aspect a) noexcept {
     switch (a) {
@@ -92,19 +88,39 @@ enum class Aspect : std::uint8_t {
     case Aspect::green_white:
     case Aspect::two_yellow_white:
     case Aspect::two_yellow_flashing_white:
-    case Aspect::three_yellow: return true;
+    case Aspect::three_yellow:
+    case Aspect::yellow_green: return true;
     default: return false;
     }
 }
 
 enum class LampFault : std::uint8_t { none, permissive, red };
 
+// What a signal that others light shows a train that comes to it, read by its lamps: where the interlocking lights the
+// signals of a part of the line alone (signalling_file.hpp), the map's scripts light the next one past its border. The
+// interlocking has its own word of it all the same; of the two the stricter counts, and the first here is the strictest.
+enum class Seen : std::uint8_t { closed, reduced, open };
+
 struct SignalState {
     std::uint32_t rev = 0;
     Aspect shown = Aspect::red;
     bool blocked = false;
     LampFault fault = LampFault::none;
+    // A hump signal lit by the ДСПГ (LightHump): what it is to show; `shown` has it once its switches lie. Red: it is
+    // not, the signal is as any other.
+    Aspect hump = Aspect::red;
     friend bool operator==(const SignalState&, const SignalState&) = default;
+};
+
+// A semi-automatic block (StretchTrack::semi_automatic): one train between the stations. `dir`, the way the consent was
+// given for and the train goes; the lamps of the two desks go by it (sending: «Получение согласия», «Путевое
+// отправление»; receiving: «Дача согласия», «Путевое прибытие»).
+enum class LineBlock : std::uint8_t {
+    neutral, // nothing is given and nobody is on the way
+    consent, // the receiving station has given its consent: one departure
+    sent,    // the exit signal has opened by it: closed for everybody else until the arrival is given
+    running, // ... and the train is on the stretch
+    arrived, // the train has left it past the entry signal: the receiving station may give the arrival
 };
 
 // A stretch's track: the way it runs now, a change asked and running.
@@ -113,6 +129,11 @@ struct StretchTrackState {
     std::int8_t dir = +1;
     std::int8_t asked = 0;   // a change to this direction waits for the neighbour's consent
     Tick changing_until = 0; // the change runs (the lamps flash) until then
+    LineBlock block = LineBlock::neutral; // a semi-automatic block's
+    // May the station that sends `way` send a train by a semi-automatic block now.
+    [[nodiscard]] bool consent_for(const int way) const noexcept { return block == LineBlock::consent && dir == way; }
+    // Closed by a departure, until the arrival is given.
+    [[nodiscard]] bool taken() const noexcept { return block == LineBlock::sent || block == LineBlock::running || block == LineBlock::arrived; }
     friend bool operator==(const StretchTrackState&, const StretchTrackState&) = default;
 };
 
@@ -145,6 +166,15 @@ struct StationState {
     bool dnc = true;                  // a ДНЦ answers for the station (else the server gives the directives itself)
     bool compound = false;            // the station's setting: a route may be set to a far signal at once (SetRoute::compound)
     friend bool operator==(const StationState&, const StationState&) = default;
+};
+
+// A hump yard (Infrastructure::humps): who sits at its console, the buttons of its approach tracks.
+struct HumpState {
+    std::uint32_t rev = 0;
+    std::uint32_t user = 0;    // the ДСПГ; 0: nobody, the hump is then the station's as it was before there was a console
+    std::uint32_t consent = 0; // by approach track, a bit each: a train may be pushed onto it
+    std::uint32_t held = 0;    // ... «Подтягивание» released: none is let up to the signal before the hump
+    friend bool operator==(const HumpState&, const HumpState&) = default;
 };
 
 enum class Phase : std::uint8_t {
@@ -190,8 +220,21 @@ struct RouteInstance {
     std::uint8_t consent_missing = 0; // ... whose: 1 the ДНЦ's, 2 the neighbouring station's ДСП's
     Tick permitted_at = 0;       // ... and when it was permitted
     RouteInstanceId next = RouteInstanceId::none; // of a compound route: the route after it, while that one lives
+    // From a group signal (Infrastructure::groups) with the track picked its train leaves: that track, and of the way
+    // from there to the signal, by its sections, what `progress` is of the route. Such a way is set, checked, locked
+    // and let go with the route. None: a route from any other signal, or one asked with no track.
+    SectionId from = SectionId::none;
+    std::vector<std::uint8_t> lead;
     friend bool operator==(const RouteInstance&, const RouteInstance&) = default;
 };
+// The way from the picked track to its group signal (RouteInstance::from); null: it has none.
+[[nodiscard]] inline const GroupSignal::Way* lead_of(const Infrastructure& infra, const RouteInstance& instance) {
+    if (instance.from == SectionId::none) return nullptr; // nearly every route, and asked of each in every tick
+    const auto* const way = infra.lead_of(instance.route, instance.from);
+    return way && way->sections.size() == instance.lead.size() ? way : nullptr;
+}
+// Its route's name, with the track picked: "М38 → 40П с пути 30".
+[[nodiscard]] std::string title_of(const Infrastructure& infra, RouteId route, SectionId from);
 
 // A train as the consoles see it: its number on the sections it occupies.
 struct TrainMark {
@@ -205,7 +248,7 @@ struct TrainMark {
 };
 
 // The responsible commands done, per station and kind.
-enum class ResponsibleKind : std::uint8_t { release, auxiliary_throw, invitation, open_track, beyond_entry, count };
+enum class ResponsibleKind : std::uint8_t { release, auxiliary_throw, invitation, open_track, beyond_entry, artificial_arrival, count };
 
 struct State {
     std::uint64_t epoch = 0;   // this world's build and start
@@ -220,6 +263,10 @@ struct State {
     std::vector<TrainMark> trains;     // by train id
     std::map<std::pair<std::uint16_t, std::uint8_t>, std::uint32_t> responsible;
     std::vector<RoadCrossingState> road_crossings; // empty: the line has none, or whose state it is has no words for them
+    std::vector<HumpState> humps;                  // as Infrastructure::humps
+    // The field's at every tick (Field::seen), by signal: not written, not in the hash and not sent; what comes of it,
+    // the lights of the signals before those, is.
+    std::vector<std::pair<SignalId, Seen>> seen;
 
     [[nodiscard]] const RouteInstance* instance(RouteInstanceId id) const;
     [[nodiscard]] RouteInstance* instance(RouteInstanceId id);
@@ -247,6 +294,7 @@ struct ChangeLog {
     std::vector<StationId> stations;
     std::vector<RouteInstanceId> routes; // changed, new or ended
     std::vector<RoadId> road_crossings;
+    std::vector<std::uint16_t> humps; // by their place in Infrastructure::humps
     bool trains = false;
     bool counters = false;
     bool flags = false; // the rules

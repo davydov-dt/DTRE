@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openRTS's own terrain tiles in the depth passes (renderer/src/terrain_cdlod.hpp):
 // the colour pass's vertices (terrain/cdlod_heights, in group 1), holes
 // cut where a tile has them.

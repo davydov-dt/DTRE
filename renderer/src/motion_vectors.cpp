@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/renderer/motion_vectors.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
@@ -249,6 +253,28 @@ WGPUTextureView MotionVectors::compute(const WGPUCommandEncoder encoder, const W
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
     wgpuBindGroupRelease(group);
+    if (frame.over && impl.valid) {
+        const WGPURenderPassColorAttachment more{
+            .view = target ? target : impl.view,
+            .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = WGPULoadOp_Load,
+            .storeOp = WGPUStoreOp_Store,
+        };
+        const WGPURenderPassDepthStencilAttachment in_front{
+            .view = depth,
+            .depthLoadOp = WGPULoadOp_Undefined,
+            .depthStoreOp = WGPUStoreOp_Undefined,
+            .depthReadOnly = true,
+            .stencilLoadOp = WGPULoadOp_Undefined,
+            .stencilStoreOp = WGPUStoreOp_Undefined,
+            .stencilReadOnly = true,
+        };
+        const WGPURenderPassDescriptor over{.colorAttachmentCount = 1, .colorAttachments = &more, .depthStencilAttachment = &in_front};
+        const auto drawn = wgpuCommandEncoderBeginRenderPass(encoder, &over);
+        frame.over(drawn, frame.view_projection, frame.steady_view_projection, impl.previous_view_projection);
+        wgpuRenderPassEncoderEnd(drawn);
+        wgpuRenderPassEncoderRelease(drawn);
+    }
     impl.valid = true;
     impl.previous_view_projection = frame.steady_view_projection;
     impl.previous_eye = frame.eye;

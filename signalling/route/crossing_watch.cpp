@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The level crossings' states for the consoles (include/openrts/signalling/crossing_watch.hpp).
 
 #include <openrts/signalling/crossing_watch.hpp>

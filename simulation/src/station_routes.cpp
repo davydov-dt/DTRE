@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/station_routes.hpp>
 
 #include <algorithm>
@@ -75,7 +79,7 @@ void next_nodes(const simulation::TrackNetwork& network, const std::uint32_t fro
 
 } // namespace
 
-StationRoutes StationRoutes::build(const simulation::TrackNetwork& network, const formats::RouteDatabase& database) {
+StationRoutes StationRoutes::build(const simulation::TrackNetwork& network, const formats::RouteDatabase& database, const bool lay_paths) {
     StationRoutes out;
     // The route points on the track.
     std::size_t placed = 0;
@@ -143,6 +147,7 @@ StationRoutes StationRoutes::build(const simulation::TrackNetwork& network, cons
     }
     std::map<std::uint32_t, std::size_t> route_of;
     for (std::size_t i = 0; i < out.routes_.size(); ++i) route_of.emplace(out.routes_[i].data->id, i);
+    if (!lay_paths) return out;
 
     // The paths: their junctions, then the way through them each way.
     std::size_t laid = 0;

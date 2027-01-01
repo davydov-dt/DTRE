@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Ground-truth ambient occlusion (Jimenez et al. 2016, as XeGTAO lays it
 // out): two slices a pixel, six steps each way, horizons weighted down
 // beyond the radius; normals from the depth. The steps read the view depth

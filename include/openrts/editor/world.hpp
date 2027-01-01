@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The editor's live world (docs/editor.md, 3.1): the open project's scenes
@@ -34,6 +38,7 @@
 #include <openrts/formats/route_world.hpp>
 #include <openrts/project/project.hpp>
 #include <openrts/project/references.hpp>
+#include <openrts/scene/block.hpp>
 #include <openrts/scene/prefab.hpp>
 #include <openrts/scene/scene.hpp>
 
@@ -264,6 +269,10 @@ public:
     // Another part of the step (the ground a brush changed): done already,
     // its undo and redo run with the objects' (cancel() runs its undo).
     void add_to_step(std::function<void()> undo, std::function<void()> redo, std::size_t bytes);
+    // An object on the track given a new place on it in the open step
+    // together with its items (track/parts.hpp: carry_on_track): the end of
+    // the step does not move them again after it.
+    void carried(const ObjectKey& key);
     // The step ends: on the undo stack when anything changed (false: not).
     // One that puts a prefab inside itself, or past the limits of
     // scene/prefab.hpp, is undone instead: take_refusal().
@@ -299,7 +308,7 @@ public:
     std::vector<ObjectKey> paste(std::string_view text, const std::optional<RoutePose>& at, std::string& error);
     // A parent made at their centre, they under it (in the first's scene;
     // others' left as they are).
-    std::optional<ObjectKey> group(std::span<const ObjectKey> keys, const std::string& name = {});
+    std::optional<ObjectKey> group(std::span<const ObjectKey> keys, const std::string& name = {}, bool commit_now = true);
     void rename(const ObjectKey& key, const std::string& name);
     void set_hidden(std::span<const ObjectKey> keys, bool hidden);
     void set_locked(std::span<const ObjectKey> keys, bool locked);
@@ -308,6 +317,14 @@ public:
     // false: the step left open (a model dragged in: moved till let go).
     std::optional<ObjectKey> create_model(const std::string& model_file, const RoutePose& at, const std::string& name, std::string& error,
                                           bool commit_now = true);
+    // A figure (scene/block.hpp), its origin at `at`: one block an object,
+    // several (stairs) under one that holds them, each at its place in it.
+    struct FigurePart {
+        glm::dvec3 place{0.0};
+        scene::BlockShape shape;
+    };
+    std::optional<ObjectKey> create_figure(std::span<const FigurePart> parts, const RoutePose& at, const std::string& name, std::string& error,
+                                           bool commit_now = true);
     // A new root of `scene` in the open step (its undo deletes it): the
     // caller adds its components, then changed() and commit().
     std::optional<ObjectKey> make_object(const SceneKey& scene, const std::string& name);
@@ -465,6 +482,7 @@ private:
     // Files of Content moved: the prefabs among them under their new names.
     void follow_moved_prefabs(const std::function<std::string(const std::string& file)>& file);
     void read_copies_near();
+    void read_blocks_near();
     // The prefabs' scenes changed since the last frame (true: some were).
     bool take_prefab_edits();
     // The open step's objects in this tile told to the game; false: the

@@ -1,4 +1,9 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/klub.hpp>
+#include <openrts/simulation/signal_reading.hpp>
 
 #include "saut_part.hpp"
 
@@ -124,11 +129,11 @@ struct Target {
     float limit{}, speed{}, distance{}; // the limit in force (КЖ's 63 at most), the target, km/h, m
     bool signal = false;
 };
-Target target_of(const KlubSignal& ahead, const KlubInputs& in, const float limit) {
+Target target_of(const KlubSignal& ahead, const float next_limit, const float next_distance, const float limit) {
     Target t{.limit = ahead.aspect[0] == 1 && limit > 63.0f ? 63.0f : limit,
-             .speed = static_cast<float>(kmh_of(in.next_limit)),
-             .distance = in.next_limit_distance == -1.0f ? 100000.0f : in.next_limit_distance};
-    if (in.next_limit < 0.0f) t.speed = t.limit;
+             .speed = static_cast<float>(kmh_of(next_limit)),
+             .distance = next_distance == -1.0f ? 100000.0f : next_distance};
+    if (next_limit < 0.0f) t.speed = t.limit;
     if (ahead.speed_limit >= 0.0f && static_cast<double>(ahead.speed_limit) * 3.6 + static_cast<double>(ahead.distance) * 0.08 <
                                          static_cast<double>(t.speed) + static_cast<double>(t.distance) * 0.08) {
         t.signal = true;
@@ -173,7 +178,73 @@ void alsn(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
     // any signal, whatever Cabin::Signal says (Brakes.dll's takes its
     // aspect 8 where the arrays have no train signal).
     const bool behind_cars = in.cars_ahead && klub_real_rules();
-    if (!in.signals.empty()) {
+    // The rails' own code (KlubInputs::rail): of the very section the engine
+    // is on, so nothing is guessed by the signals ahead, neither by a
+    // shunting one standing nearer nor a КЖ kept till its signal is passed.
+    const bool coded = in.rail.given && klub_real_rules();
+    // The block ends before the signal ahead, at a border without a mast.
+    bool border_nearer = false;
+    // The first train signal ahead: what the КЛУБ goes by.
+    const auto take = [&](const KlubSignal& g) {
+        found = true;
+        const bool none = (g.flags & 0x10) || in.cars_ahead || lost || deaf;
+        const auto given = coded ? coded_aspect(in.rail.code, g.aspect[0]) : g.aspect[0];
+        s.signal.aspect[0] = none ? 8 : given;
+        s.signal.distance = g.distance;
+        s.signal.speed_limit = none ? 0.0f : g.speed_limit;
+        s.signal.flags = g.flags;
+        if (coded) {
+            // The signal's speed is of what it shows; the code of another
+            // light has its own (Ж 60, КЖ 0).
+            constexpr float beside = 50.0f;
+            border_nearer = in.rail.border >= 0.0f && in.rail.border + beside < g.distance;
+            if (border_nearer) s.signal.distance = in.rail.border;
+            if (!none && (given != g.aspect[0] || border_nearer)) s.signal.speed_limit = -1.0f;
+        }
+        // No КЖ with a shunting signal ahead: switched on before
+        // one (or come to it in the shunting mode) Б; before a
+        // prohibiting train signal КЖ; a train come in the train
+        // order keeps the КЖ whatever stands between (openRTS, the
+        // real КЛУБ-У's; testers 2026-12-05).
+        if (klub_real_rules() && !coded && s.signal.aspect[0] == 1 && shunting_nearer && !s.train_order && !(s.device & d::after_kzh)) {
+            s.signal.aspect[0] = 2;
+            s.signal.speed_limit = white_limit;
+            s.signal.flags |= 0x20;
+        }
+        if (s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 7 && (s.flags & f::train_mode)) s.train_order = true;
+        // The signal that gave КЖ, not passed yet (as near as it
+        // was, give or take a roll back), opened to a shunting
+        // aspect: without codes, or white on its train head (code Б:
+        // RESTRICTING, as the dispatcher's shunting order sets it;
+        // testers 2026-12-12, a train running on КЖ got К at once).
+        // Its section still gives КЖ; К once the train is past it
+        // (Brakes.dll showed К at once, as the old RTS). Not behind
+        // cars: no code reaches the engine there (testers
+        // 2026-12-17: one coupled behind a train standing at that
+        // red kept its КЖ).
+        const bool kzh_ahead = !coded && (s.device & d::after_kzh) && !lost && !in.cars_ahead && klub_kzh_until_passed() &&
+                               s.kzh_distance >= 0.0f && g.distance <= s.kzh_distance + 5.0f;
+        if (kzh_ahead && (no_codes(s.signal.aspect[0]) || s.signal.aspect[0] == 2)) {
+            s.signal.aspect[0] = 1;
+            s.signal.speed_limit = 0.0f;
+            s.kzh_distance = g.distance;
+        } else if (no_codes(s.signal.aspect[0])) {
+            if (!(s.device & d::after_kzh)) {
+                s.signal.aspect[0] = 2;
+                s.signal.speed_limit = white_limit;
+                s.signal.flags |= 0x20;
+            } else {
+                s.kzh_distance = -1.0f;
+            }
+        } else if (s.signal.aspect[0] == 1) {
+            s.device |= d::after_kzh;
+            s.kzh_distance = g.distance;
+        } else {
+            s.device &= ~d::after_kzh;
+            s.kzh_distance = -1.0f;
+        }
+    };
+    if (!in.signals.empty() || coded) {
         for (const auto& g : in.signals) {
             if ((g.flags & 2) && !found && g.aspect[1] == 2) {
                 distance_white = true;
@@ -181,61 +252,21 @@ void alsn(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
             }
             if (!found && (g.shunting || ((g.flags & 4) && !(g.flags & 1)))) shunting_nearer = true;
             if (!(g.flags & 1)) continue;
-            if (!found) {
-                found = true;
-                const bool none = (g.flags & 0x10) || in.cars_ahead || lost || deaf;
-                s.signal.aspect[0] = none ? 8 : g.aspect[0];
-                s.signal.distance = g.distance;
-                s.signal.speed_limit = none ? 0.0f : g.speed_limit;
-                s.signal.flags = g.flags;
-                // No КЖ with a shunting signal ahead: switched on before
-                // one (or come to it in the shunting mode) Б; before a
-                // prohibiting train signal КЖ; a train come in the train
-                // order keeps the КЖ whatever stands between (openRTS, the
-                // real КЛУБ-У's; testers 2026-12-05).
-                if (klub_real_rules() && s.signal.aspect[0] == 1 && shunting_nearer && !s.train_order && !(s.device & d::after_kzh)) {
-                    s.signal.aspect[0] = 2;
-                    s.signal.speed_limit = white_limit;
-                    s.signal.flags |= 0x20;
-                }
-                if (s.signal.aspect[0] >= 3 && s.signal.aspect[0] <= 7 && (s.flags & f::train_mode)) s.train_order = true;
-                // The signal that gave КЖ, not passed yet (as near as it
-                // was, give or take a roll back), opened to a shunting
-                // aspect: without codes, or white on its train head (code Б:
-                // RESTRICTING, as the dispatcher's shunting order sets it;
-                // testers 2026-12-12, a train running on КЖ got К at once).
-                // Its section still gives КЖ; К once the train is past it
-                // (Brakes.dll showed К at once, as the old RTS). Not behind
-                // cars: no code reaches the engine there (testers
-                // 2026-12-17: one coupled behind a train standing at that
-                // red kept its КЖ).
-                const bool kzh_ahead = (s.device & d::after_kzh) && !lost && !in.cars_ahead && klub_kzh_until_passed() &&
-                                       s.kzh_distance >= 0.0f && g.distance <= s.kzh_distance + 5.0f;
-                if (kzh_ahead && (no_codes(s.signal.aspect[0]) || s.signal.aspect[0] == 2)) {
-                    s.signal.aspect[0] = 1;
-                    s.signal.speed_limit = 0.0f;
-                    s.kzh_distance = g.distance;
-                } else if (no_codes(s.signal.aspect[0])) {
-                    if (!(s.device & d::after_kzh)) {
-                        s.signal.aspect[0] = 2;
-                        s.signal.speed_limit = white_limit;
-                        s.signal.flags |= 0x20;
-                    } else {
-                        s.kzh_distance = -1.0f;
-                    }
-                } else if (s.signal.aspect[0] == 1) {
-                    s.device |= d::after_kzh;
-                    s.kzh_distance = g.distance;
-                } else {
-                    s.device &= ~d::after_kzh;
-                    s.kzh_distance = -1.0f;
-                }
-            }
+            if (!found) take(g);
             // АЛС-ЕН's count neither where no code is taken (real rules).
             if (!s.alsen_table || s.alsen_table >= 5 || deaf || behind_cars) break;
             if (g.aspect[0] != 6 && g.aspect[0] != 7) break;
+            if (coded && in.rail.code != TrackCode::green) break;
             ++s.alsen_count;
             if (s.alsen_count > 4) s.alsen_count = 4;
+        }
+        // Coded with no train signal ahead: the rails say it all the same.
+        if (coded && !found) {
+            KlubSignal end;
+            end.distance = in.rail.border >= 0.0f ? in.rail.border : 9999.0f;
+            end.aspect[0] = 8;
+            end.flags = 1;
+            take(end);
         }
         if (distance_white) {
             s.signal.aspect[0] = 2;
@@ -261,23 +292,33 @@ void alsn(KlubState& s, const KlubSettings& k, const KlubInputs& in) {
     // openRTS's map: the target where the map has it, the aspect as the
     // codes give it. САУТ keeps the signal actually ahead.
     s.saut_signal_distance = s.signal.distance;
-    if (in.ek.given && in.ek.matched && in.ek.has_target) s.signal.distance = in.ek.distance;
+    if (in.ek.given && in.ek.matched && in.ek.has_target)
+        s.signal.distance = border_nearer ? (std::min)(s.signal.distance, in.ek.distance) : in.ek.distance;
     // The signal beyond the target (the real rules; update() takes it as
     // closed on Ж in the ЭК mode).
-    s.stop_beyond = klub_real_rules() ? stop_beyond(in, s.signal.distance) : -1.0f;
+    // Past a border without a mast nothing is known to stand.
+    s.stop_beyond = klub_real_rules() && !border_nearer ? stop_beyond(in, s.signal.distance) : -1.0f;
     const auto aspect = s.signal.aspect[0];
     if (aspect == 1) s.signal.speed_limit = 0.0f;
     if ((aspect == 3 || aspect == 4 || aspect == 5) && s.signal.speed_limit < 0.0f) s.signal.speed_limit = yellow_limit;
     // The signal's speed with its code; САУТ's target by the signal itself.
     s.code_held = false;
-    if (klub_real_rules()) {
-        const auto by_signal = target_of(s.signal, in, s.limit);
+    s.saut_way = in.saut_in.own_limits;
+    const auto for_saut = [&s](const Target& by_signal) {
         s.ahead_limit = by_signal.limit;
         s.ahead_speed = by_signal.speed;
         s.ahead_distance = by_signal.distance;
-        hold_code(s, k, in);
+    };
+    if (s.saut_way) {
+        const auto& own = in.saut_in;
+        auto ahead = s.signal;
+        ahead.distance = s.saut_signal_distance;
+        for_saut(target_of(ahead, own.next_limit, own.next_limit_distance, static_cast<float>(kmh_of(own.limit))));
+    } else if (klub_real_rules()) {
+        for_saut(target_of(s.signal, in.next_limit, in.next_limit_distance, s.limit));
     }
-    const auto target = target_of(s.signal, in, s.limit);
+    if (klub_real_rules()) hold_code(s, k, in);
+    const auto target = target_of(s.signal, in.next_limit, in.next_limit_distance, s.limit);
     s.limit = target.limit;
     if (train > s.own_limit) s.own_limit = 0.0f;
     if (s.signal.distance < 5.0f && train > s.own_limit) s.own_limit = static_cast<float>(train);

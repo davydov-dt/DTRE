@@ -50,7 +50,7 @@ enabled, `Permanent`, conditions and outcomes, kept as written).
   missing is left out (the log names the car).
 - **The player's path.** The player's train gets its service's path: the
   dispatcher reserves it and sets its junctions, the service's block points
-  hold it (RTS); `AssignService` gives it the new service's path.
+  hold it (RTS); `AssignService` with `NewPathLoad` gives it another.
 - **The state.** The player's train starts as its `TrainState` says (the
   locomotives' DLLs get it at `Init`): 0 cold, 1 on and standing, 2 / 3
   running. Without one RTS leaves 0 for a `PLAYER` service and gives a
@@ -65,10 +65,27 @@ enabled, `Permanent`, conditions and outcomes, kept as written).
   car's rear (2) or both (3); `DisconnectTrainPipe`,
   `DisconnectChargingPipe`, `DisconnectEPCable`, `CloseEndValves` and their
   `Connect...` / `OpenEndValves` twins at those ends (1 the front, 2 the
-  rear); `HandbrakePercent` and `Cold` on every car of the group. A
+  rear; the `Connect...` words are openRTS's, RTS has none); on every car
+  of the group `HandbrakePercent`, `Cold`, `TrainPipePressure`,
+  `ChargingPipePressure`, `BrakeCylinderPressure`, `AuxiliaryPressure`,
+  `RaisePanto` / `LowerPanto` (bit n − 1 pantograph n) and `OpenDoors` /
+  `CloseDoors` (1 the doors of GlobalID 1, 2 of GlobalID 2, 3 both). A
   consist's own `PlaceDrag ( n )` puts chocks under that car (`0x477928`).
-  The other keys (pressures, pantographs, sand, fuel, doors, cargo,
-  `AIControlled`) are named in the log, not run yet.
+  A standing train with a `TrainState` other than 0 has pantograph 1 up on
+  its electric engines (`0x4EF740`). The other keys (sand, fuel, cargo,
+  locked couplings, `AIControlled`) are named in the log, not run yet.
+- **When a train comes.** Once a tick RTS puts down the trains whose
+  `TrainStartTime` has come and whose `TrainRemoveTime` has not, of a
+  service of any type (`0x4245AA`, CONFIRMED), so a standing train or a
+  second engine of the player's may appear later; one without a
+  `TrainStartTime` comes only by a `SpawnTrain`, or as the name an
+  `AssignService` or a cut gives (openRTS put such traffic down at the
+  start, and left the player's other trains out). A train is taken off at
+  its `TrainRemoveTime` (`0x424CE3`): with `FORCE_REMOVAL` at once, else
+  away from the player. `CHECK_PLAYER_APPROACH`: not put down within a
+  tile of the player. With a `CRITICAL_TRAIN` whose stock is not installed
+  RTS does not start the scenario (`0x471A91`); openRTS goes on without it and
+  names it in the log (the player's own on the screen too).
 - **Traffic.** The `TRAFFIC` services' trains start at their times and run
   as RTS's traffic: one body along their paths, RTS's controller, block
   points, removed at their ends (`docs/traffic.md`).
@@ -90,41 +107,56 @@ enabled, `Permanent`, conditions and outcomes, kept as written).
 
 ## The events
 
-An event is armed while it is enabled, its activation level is above 0
-and its service has a train in play (the player's start service; one an
-`AssignService` gives the train; a traffic service once its train started;
-global events always). Of any service, with a train in play or not, fire
+The rules are RTS's own (`0x5C9DB4` runs an event, `0x5CC91C` the clocks and
+pauses, `0x5C8C50` a train's events, CONFIRMED; compared word by word
+2026-12-31).
+
+An event is armed while it is enabled, not completed, its activation level
+is above 0 and its service has a train in play (the player's start service;
+one an `AssignService` gives the train; a service once its train is on the
+track; global events always). Of any service, with a train in play or not, fire
 `ActivityStarts`, `OnMenuSelect`, `OnCloseMessageBox`, `ActivateOnTime` and
 `ActivateByTimer` (RTS `0x5C9C08`, `0x5CC91C`, CONFIRMED; an outcome of such
 an event without a `TrainID` is for no train, `0x5C8254`): scenarios keep
 their reports in services of their own, without a consist. openRTS passed
-them over till 2026-12-27, and "Ночная зимняя смена на ЭП2К" stopped after
-its first report. Once the trains
+them over till 2026-12-27, and such a scenario stopped after its first
+report. Once the trains
 stand and the loading screen is gone, the `ActivityStarts` events run;
 then every frame each armed event whose condition holds fires. A fired
-event runs its outcomes in order; `Suspend ( t )` pauses it for t s of game
-time (t ≤ 0: till `ActivateEvent`), a modal message holds it and the game
-till the message is closed. It fires once, a `Permanent` one again each
-time its condition comes true. The log names every event that fires
-(`activity: event <service>/<id> at <time>`).
+event runs its outcomes in order at once, also those that fire another
+event (`ActivateEvent`, `OnActivationLevel`, `OnStart`); `Suspend ( t )`
+pauses it for t s of game time (t ≤ 0: 1 000 000 s, in effect till
+`ActivateEvent`). A modal message holds the game till it is closed; the
+outcomes after it do not wait. An event that has fired is completed:
+`EnableEvent` does not bring it back, `ActivateEvent` runs it again, and
+`SetEventCompletion` sets or clears the mark; `Enabled` is not touched. A
+`Permanent` one is never completed (openRTS: again each time its condition
+comes true; RTS on every pass it holds). `DisableEvent` drops the event's
+pause. `( s -1 )` names all the events of a service. The log names every
+event that fires (`activity: event <service>/<id> at <time>`).
+
+The scenario goes on after `SuccessfullyCompleteActivity` and
+`ActivityFailed`: a window says so, the events still run.
 
 Conditions run:
 
 | Condition | How |
 |---|---|
 | `ActivityStarts` | at the start |
-| `OnStart` | when its service starts (the start's, one an `AssignService` gives, a traffic train starting) |
-| `OnMenuSelect ( MenuID MenuItemID )` | the item picked in the menu (F8) |
+| `OnStart` | when its service starts (the start's, one an `AssignService` or a cut gives, a train put on the track) |
+| `OnMenuSelect ( MenuID MenuItemID )` | the item picked in the menu (F8); −1 any |
 | `OnCloseMessageBox ( MsgID ButtonID )` | the message closed by that button |
 | `PlayerBoardsTrain ( Area )` | the player in the train's cab (`CABIN`, `INTERIOR`, `SALON`; `EXTERIOR` not yet) |
-| `ReachLocation ( Location Radius ReachWith SpeedNotAbove SpeedNotBelow )` | `ReachWith` (activity.pdf; `Reach` read too): `WAGON_ANY` (default), `WAGON_ALL`, `WAGON_FRONT`, `WAGON_BACK`, `WAGON_PLAYER` / `PLAYER_POSITION` (the player's car); a car is in the radius when any of it is, coupler to coupler (the points at signals are the signal's place on the track: a cab past it by its overhang has passed it); speeds in m/s |
+| `ReachLocation ( Location Radius ReachWith SpeedNotAbove SpeedNotBelow )` | `ReachWith` (activity.pdf; `Reach` read too): `WAGON_FRONT` (the default: `0x5068C8`), `WAGON_BACK`, `WAGON_ANY`, `WAGON_NUM ( n )`, `WAGON_PLAYER` / `PLAYER_POSITION` (the player's car), any other word (`WAGON_ALL`) the first and the last car; `Radius` not above 0 is never reached (`0x5C430C`); a car is in the radius when any of it is, coupler to coupler (the points at signals are the signal's place on the track: a cab past it by its overhang has passed it); speeds in m/s |
 | `CoupleCars ( ConjTrainID )` | the event's train and that one coupled |
 | `ReachReversePoint ( PointID )` | the train reached reverse point `PointID` of its path (from 0; an `AssignService`'s path counts anew): the whole train stands on the track the point lies on, wherever on it, as RTS takes a player's reverse points (`paths.md`, "Reservations"; before 2026-12-25 within 30 m of the point), and goes on to the next leg |
 | `WagonState` | see below |
-| `OnActivationLevel ( WhenAbove ( a ) WhenBelow ( b ) )` | as its level changes (`SetActivationLevel`, `IncreaseActivationLevel`), above `a` or below `b` (the exams' failures: an event at level 0 set to 1) |
-| `ReachVelocity ( SpeedNotAbove ( v1 ) SpeedNotBelow ( v2 ) )` | the train's speed at or below `v1` (0: standing; 0.01 m/s allowed) or above `v2` |
+| `OnActivationLevel ( WhenAbove ( a ) WhenBelow ( b ) )` | at every `SetActivationLevel` and `IncreaseActivationLevel` of it, above `a` or below `b` (the exams' failures: an event at level 0 set to 1) |
+| `ReachVelocity ( SpeedNotAbove ( v1 ) SpeedNotBelow ( v2 ) )` | the train's speed at or below `v1` (0: standing; 0.01 m/s allowed) or above `v2`; either is enough |
+| `ReachEndPoint ( Distance )` | the train at most so far from its path's end (0 by default: it stands there) |
+| `StopAtStation ( StationNum )`, `DepartFromStation ( StationNum )` | the player's train: the boarding at that stop of its timetable (from 0, −1 any) begun, or over and the train gone |
 | `UncoupleCars ( WagonRange ( StartNum EndNum ) WagonList ( … ) )` | the train cut in two: `StartNum` cars at its head (the head goes on as the train), or `EndNum` at its tail; the `WagonList` cars in the cut |
-| `ActivateOnTime ( Time ( hh:mm:ss ) )`, `ActivateByTimer ( Time ( s ) )` | the time of day; seconds since the event was enabled (a bare `( … )` is read too) |
+| `ActivateOnTime ( Time ( hh:mm:ss ) )`, `ActivateByTimer ( Time ( s ) )` | the time of day; seconds the event has been enabled (disabled, the count stands and goes on after; `Permanent`: round and round); a bare `( … )` is read too. Come due at a level not above 0, the event is disabled |
 
 `WagonState` (activity.pdf 27): relations `Equal`, `NotEqual`, `Above`,
 `AboveOrEqual`, `Below`, `BelowOrEqual` (static) and `IncPast`, `DecPast`,
@@ -166,8 +198,9 @@ rear, the train's way, as `PlaceDrag` and the car menu put them). The
 others are not read yet (the log names them; the condition waits).
 
 Outcomes run: `ShowMessage` (a window, `ShowModal` holding the game,
-`Buttons` MB_OK / MB_OKCANCEL / MB_YESNO / MB_YESNOCANCEL, `Expires`),
-`PostMessage` (the F11 window), `ShowHint`, `Suspend`, `SetMainMenu`
+`Buttons` MB_OK / MB_OKCANCEL / MB_YESNO / MB_YESNOCANCEL, `Expires`,
+`Colour ( AARRGGBB )` the text's: PROBABLE), `PostMessage` (the F11
+window), `ShowHint` (`Expires`), `Suspend`, `SetMainMenu`
 (the F8 menu; −1 none), `ShowActivityMenu`, `ModifyMenuItem ( MenuID
 MenuItemID Visible Enabled )` (1 shown / allowed, 0 hidden / greyed, −1 as
 it is; `0x5C3512`: `Enabled` 0 greys the item, though activity.pdf 41 has it
@@ -176,8 +209,19 @@ the other way round; kept in a saved game), `EnableEvent`,
 `SetActivationLevel` (service −1 the global events, −2 the event's),
 `SignalOverride` (the signal object standing at `Position`, all its heads:
 `SignalMode`, `SetAspect`, `SetDrawState`; `Cancel` gives it back to its
-script), `AssignService` (the train is the new service's from then: its
-`OnStart`), `StartWagonStateTracking`, `CheckWagonState`,
+script), `AssignService ( TrainID NewID NewType NewPathLoad )` (the train
+is the new service's from then: its `OnStart`; its kind `NewType`, else the
+service's; its path is touched only where `NewPathLoad` is written, the file
+named there or, empty, the service's own; without `NewID` only the kind and
+the path change), `UncoupleCars ( StartNum | StartID Reversed NewID NewType
+ShutValves )` (`StartNum` cars stay at the head, negative counted from the
+tail; the tail part goes, `Reversed ( 1 )` the head part, as the train
+`NewID`; without `ShutValves` the player's train is braked by the open
+pipe, another's cocks openRTS shuts), `RemoveTrain`,
+`ApplyEmergencyBrake ( car s )` (the emergency valve of that car of the
+player's train for s seconds), `SetSignalMode ( SHUNTING | NORMAL )` (the
+signals ahead of the train as for a shunting move), `SetEventCompletion`,
+`StartWagonStateTracking`, `CheckWagonState`,
 `SendSoundTrigger ( ObjectNum TriggerID )` (the code to the scenario's
 `SOUND` object on its car, heard as the cab's while the player is in that
 car; object −1: the car's own sounds), `ModifyWagons` (its groups as a
@@ -198,11 +242,26 @@ train through `AssignService`), `StartIgnoringSignals ( NORMAL )` /
 `ActivityFailed`. An outcome's `TrainID`
 names its train (default the event's).
 
+`FailActivityOnPassingRedSignal`, `...PassingStopSignal`,
+`...ForcingJunction`, `...CouplingBreak` and `...Derail` ( 1 ) of the
+scenario: the player's train doing so opens the "failed" window with the
+reason (`0x41B4F4`); the events go on. A junction is forced when another
+train's route holds it (`0x47ECD0`).
+
 The interface: messages in the middle of the screen; F8 the report menu
-(the main menu `SetMainMenu` set; "Report: F8" at the top right while
-there is one); F11 the scenario's window with everything said; hints at the
-top. `--capture-ok` closes the messages and `--capture-report` picks each
-menu's first item in an automated run (with `--capture-board`).
+(the main menu: from the start the one marked `MainActivityMenu ( 1 )`,
+then the one `SetMainMenu` sets; "Report: F8" at the top right while
+there is one; Novokuznetsk's "Смена на Грузовом (Вторая Часть)" has its
+first report, the brake test at Томусинская, only so: until 2026-11-21 F8
+said there was nothing to report); F11 the scenario's window with everything said; hints at the
+top. `--capture-ok` closes the messages and `--capture-report` picks the
+report an event waits for (else each menu's first item) in an automated run
+(with `--capture-board`, `OPENRTS_TEST_BOARD_AT=<s>` the second the player boards);
+`OPENRTS_DRIVE=path:<m/s>` drives the player's train along its path once
+they are in the cab, to signals at danger and up to cars it is to couple.
+`openrts_activity_play_test <installation or folder> [name] [-v]` plays the
+scenarios without a route, every train and signal made up: which events the
+engine cannot get to.
 
 ## The timetable (F6)
 
@@ -321,32 +380,30 @@ with the frame's `dt`; openRTS counts `Suspend` by the game's time instead.
 ## Not yet
 
 - Traffic's rest (`docs/traffic.md`, "Not yet"): `SERIAL` starts,
-  `SpawnTrain`, `RemoveTrain`, `AlternatePath`, the conditions
+  `AlternatePath`, the conditions
   `ReachBlockPoint`, `ApproachBlockPoint`, `ReleasedBlockPoint`, the
   traffic's orders in `WaitAtLocation`; the server running it.
-- The timetable's conditions: `StopAtStation`, `DepartFromStation`,
-  `TimetableCompleted` (RTS raises them as the boarding starts, ends and,
-  at the last stop, runs out: events 22, 23 and 28; the station numbering
-  is UNKNOWN), `ReachEndPoint`; the traffic's stops (`AlignWhenStops`); a
-  path `NewPathLoad` names (empty, it is the new service's own).
-- The `UncoupleCars` outcome (the scenario cutting cars itself) and its
-  `PreventRecoupling`, `ShutValves`, `LockCouplings`; `DeliverCars`,
-  `PickupEvent`, `WaitAtLocation`, `RandomEvent`, `PlayerBoardsTrain (
+- `TimetableCompleted`; the station conditions of trains the player does
+  not drive; the traffic's stops (`AlignWhenStops`); `NewPathSeekNext`,
+  `NewPathPointsPassed` (openRTS finds the train's place on the path by
+  itself).
+- `PreventRecoupling`, `LockCouplings`; `DeliverCars`, `PickupEvent`,
+  `WaitAtLocation`, `RandomEvent`, `OnFinish`, `PlayerBoardsTrain (
   EXTERIOR )`.
-- Of a `WagonGroup`: the pressures, pantographs, sand, fuel and water,
-  doors, cargo, `AIControlled`, the SME / HV cables, locked couplings; a
-  static train's own `TrainState` (it stands with its pantographs down);
-  the other WagonState variables
+- Of a `WagonGroup`: sand, fuel and water, cargo, `AIControlled`, the SME /
+  HV cables, locked couplings, `EnableAutoOpenAtStop`; the other WagonState
+  variables
   (switches, doors, lamps, couplings, pipes' flags...).
-- Player tasks, saves, weather changes, `FailActivityOn...`, static
-  objects other than sounds.
+- Player tasks, saves, weather changes (`WeatherChange`), static objects
+  other than sounds.
 - With the sound off (`--no-sound`) no sound plays, so `SMSStream` stays 0
   and Kuban's scenario waits at its first call. An automated run makes the
   call with `--volume 0` and `OPENRTS_TEST_CAB_TRIGGER=<code>@<s>[,...]`:
   the code goes to the cab sound of the car driven from at that time after
   the train is placed, as its DLL would send it (the ЧС7's call to the
   station's ДСП is 157: its cab's stream 3, `SMSStream 0 3`).
-  `OPENRTS_TEST_HELD_SIGNALS` logs every 5 s the heads a scenario holds
+  `OPENRTS_TEST_HELD_SIGNALS` logs every 5 s how many of the scenario's
+  events have fired and which it waits for, the heads it holds
   (`SignalOverride`), how far the player's way is reserved, what stops it
   (a block point, a junction and the train holding it), and the next signal.
 

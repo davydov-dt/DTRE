@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/core/load_budget.hpp>
 #include <openrts/core/guarded_job.hpp>
 #include <openrts/assets/container.hpp>
@@ -1831,7 +1835,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
 
     // One module for both paths (the `experimental` override): both read
     // the effects (group 2), so both layouts have it.
-    const auto shader_code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct") + detail::shader_code("common/effects_main") + detail::ray_shadow_code() + detail::shader_code("common/fog_ring") + detail::shader_code("common/pbr") + detail::shader_code("terrain/terrain");
+    const auto shader_code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct") + detail::shader_code("common/mist") + detail::shader_code("common/effects_main") + detail::wet_code() + detail::ray_shadow_code() + detail::shader_code("common/fog_ring") + detail::shader_code("common/pbr") + detail::shader_code("terrain/terrain");
     const WGPUShaderSourceWGSL source{
         .chain = {.sType = WGPUSType_ShaderSourceWGSL},
         .code = {.data = shader_code.data(), .length = shader_code.size()},
@@ -1862,7 +1866,7 @@ TerrainRenderer::TerrainRenderer(const WGPUDevice device,
     // uniforms and the effects.
     {
         const auto water_code =
-            std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct") + detail::shader_code("common/effects_main") + detail::ray_shadow_code() + detail::shader_code("common/fog_ring") + detail::shader_code("terrain/water");
+            std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct") + detail::shader_code("common/mist") + detail::shader_code("common/effects_main") + detail::ray_shadow_code() + detail::shader_code("common/fog_ring") + detail::shader_code("terrain/water");
         const WGPUShaderSourceWGSL water_source{
             .chain = {.sType = WGPUSType_ShaderSourceWGSL},
             .code = {.data = water_code.data(), .length = water_code.size()},
@@ -2206,7 +2210,8 @@ void TerrainRenderer::render_depth(const WGPURenderPassEncoder pass, const std::
 void TerrainRenderer::render(const WGPURenderPassEncoder pass,
                              const glm::mat4& view_projection,
                              const ModelLighting& lighting,
-                             WGPUBindGroup effects) {
+                             WGPUBindGroup effects,
+                             const bool grass) {
     OPENRTS_ZONE("terrain: main pass");
     if (!ready() || impl_->tiles.empty()) return;
     auto& impl = *impl_;
@@ -2228,7 +2233,7 @@ void TerrainRenderer::render(const WGPURenderPassEncoder pass,
         water_tiles += tile.water_vertices > 0 ? 1 : 0;
         surface_tiles += tile.surface_index_count > 0 ? 1 : 0;
     }
-    const bool grass_on = impl.shading == ShadingPath::experimental && impl.grass_pipeline && impl.grass_buffer && impl.grass_count > 0;
+    const bool grass_on = grass && impl.shading == ShadingPath::experimental && impl.grass_pipeline && impl.grass_buffer && impl.grass_count > 0;
     const auto& grass_groups = impl.grass.groups();
     const std::size_t draws = impl.tiles.size() + (native ? surface_tiles : water_tiles * impl.water_layers.size())
         + (grass_on ? grass_groups.size() : 0);

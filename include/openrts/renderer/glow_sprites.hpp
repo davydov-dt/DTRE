@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #ifdef OPENRTS_HAS_WGPU
@@ -23,6 +27,10 @@ inline bool& signal_lights_real_size() {
     static bool on = true;
     return on;
 }
+
+// A light's quad is this many times its Radius, whatever the field of view:
+// RTS's fov / 45 at its installed FOV of 65 degrees (set_sprites).
+inline constexpr float light_size_factor = 65.0f / 45.0f;
 
 struct GlowSprite {
     glm::vec3 position{};

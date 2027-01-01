@@ -4,6 +4,7 @@
     src/crypto.cpp
     src/directory_watcher.cpp
     src/hash.cpp
+    src/sha1.cpp
     src/sha256.cpp
     src/installation.cpp
     src/json5.cpp

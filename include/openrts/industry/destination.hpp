@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Where a car goes to be worked next (docs/cargo.md, "Destinations"): kept
@@ -18,6 +22,7 @@ struct Destination {
     Action action = Action::none; // none: it goes nowhere
     std::string industry;         // Industry::key; empty with "unload": no place but the one that loaded it
     bool by_hand = false;         // set by the host or the dispatcher; none by hand: left out until given back
+    bool loaded = false;          // with leave: as it was sent there, loaded or empty
     [[nodiscard]] bool operator==(const Destination&) const = default;
 };
 
@@ -44,14 +49,22 @@ struct CarState {
     const simulation::CarCargo* cargo = nullptr;
     std::optional<TrackPlace> place;
     Destination now;
+    bool freight = false; // a freight car, whether or not the game knows what it carries
 };
+// One of so many, for the choice at random; empty: the nearest.
+using Random = std::function<std::size_t(std::size_t)>;
 // The car's destination by its state: the one it has while that work is not
 // done, else the next. nullopt: as it is. A car just worked does not get the
 // place it was worked at, nor any it stands at (a terminal loads and
 // unloads); one loaded with no other place to unload it keeps that ("unload"
 // without an industry), or the next look would send it back. A cargo that cannot be
 // read (no `cargo`) leaves what was set by hand.
+// A freight car nothing more can be done with goes off the map by the nearest
+// exit, where the route has any; set by hand, to its exit whatever is done
+// with it on the way. `random`: a car just worked goes to any of the places
+// that can work it or off the map by any exit.
 [[nodiscard]] std::optional<Destination> next_destination(const Industries& industries, const formats::CargoKinds& kinds,
-                                                          const std::vector<formats::CargoObject>& objects, const CarState& car, Assigned assigned);
+                                                          const std::vector<formats::CargoObject>& objects, const CarState& car, Assigned assigned,
+                                                          const Random& random = {});
 
 } // namespace openrts::industry

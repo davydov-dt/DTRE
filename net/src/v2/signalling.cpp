@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The consoles' messages in protocol v2 (include/openrts/net/v2/signalling.hpp).
 
 #include <openrts/net/v2/signalling.hpp>

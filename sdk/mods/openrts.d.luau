@@ -1032,6 +1032,53 @@ type Target = {
 	IsValid: (self: Target) -> boolean,
 }
 
+------------------------------------------------------------------------
+-- anim (the client's; built 2026-12-31, docs/mods-api.md §1.21): a world
+-- object whose model has bones, moved by an animation graph
+-- (*.animgraph.json5, docs/animation.md)
+------------------------------------------------------------------------
+
+type AnimatorOptions = {
+	-- Its graph, a file in the mod's client/ or shared/; nil: the one beside
+	-- the model under its name (crane.glb: crane.animgraph.json5), else the
+	-- model's first clip.
+	Graph: string?,
+	Seed: number?, -- what differs one from another; nil: the object's id
+}
+
+type AnimatorParameter = {
+	Name: string,
+	Type: "float" | "int" | "bool" | "trigger",
+	Min: number?,
+	Max: number?,
+}
+
+-- One an object, whoever asks; it goes with the object, and with its mod.
+type Animator = {
+	Object: Object,
+	Ready: boolean, -- plays; false till the model and the graph are in
+	Error: string?, -- why it does not play
+	Clips: { string }, -- of the model; empty before Ready
+	Parameters: { AnimatorParameter }, -- of the graph; empty before Ready
+	-- A parameter's value (a bool's: true, false), kept till set again. One
+	-- the graph does not have: an error (before Ready: a line in the log).
+	Set: (self: Animator, name: string, value: number | boolean) -> (),
+	Get: (self: Animator, name: string) -> (number | boolean)?,
+	Fire: (self: Animator, trigger: string) -> (),
+	-- The state a machine is in ("arm", one in another: "arm/out"); none
+	-- named: the graph's first. nil: no such machine.
+	State: (self: Animator, machine: string?) -> string?,
+	-- An event of a clip or of the graph ("step"), told once a frame.
+	On: (self: Animator, event: string, handler: (name: string) -> ()) -> Connection,
+	Destroy: (self: Animator) -> (),
+	IsValid: (self: Animator) -> boolean,
+}
+
+type AnimModule = {
+	-- 256 at once a mod (a server's mod: 128).
+	Of: (object: Object | Component, options: AnimatorOptions?) -> Animator,
+}
+
 type SoundOptions = {
 	Volume: number?, -- 0..4 (default 1)
 	Loop: boolean?,

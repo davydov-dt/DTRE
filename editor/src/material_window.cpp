@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "material_window.hpp"
 
 #include <openrts/assets/content_resolver.hpp>
@@ -11,6 +15,7 @@
 #include <openrts/core/vfs.hpp>
 #include <openrts/project/materials.hpp>
 #include <openrts/project/project.hpp>
+#include <openrts/scene/block.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
@@ -176,7 +181,7 @@ void MaterialWindow::update(const MaterialsFrame& frame) {
             listed_ = true;
         }
     }
-    const bool wanted = window_open_ || held_ || letting_go_ || over_frame_ + 30 > ImGui::GetFrameCount();
+    const bool wanted = window_open_ || held_ || letting_go_ || over_frame_ + 30 > ImGui::GetFrameCount() || field_frame_ + 30 > ImGui::GetFrameCount();
     if (wanted && frame.project && dirty_ && !reading_.valid() && now_ms() - changed_at_ > 150) list_in_background();
 }
 
@@ -286,7 +291,40 @@ bool MaterialWindow::lay(const std::string& model, const formats::PrimitiveSelec
 
 void MaterialWindow::take_off(const MaterialUse& use) { (void)lay(use.model, use.part, {}); }
 
-void MaterialWindow::rename(MaterialItem& item, const std::string& name) {
+void MaterialWindow::rename(const std::string& from, const std::string& name, const std::function<void()>& then) {
+    const auto told = [&then] {
+        if (then) then();
+    };
+    auto* item = find(from);
+    std::string source, error;
+    if (!item) return told();
+    const auto changes = rename_change(content(), *item, name, source, error);
+    if (!error.empty()) say(error, true);
+    if (changes.empty()) return told();
+    if (!carry_users_) {
+        rename_here(*item, name);
+        return told();
+    }
+    // Scenes name it too (a figure's face, a road, a fence): then the file
+    // goes with every reference to it, as the Assets window moves files.
+    carry_users_(item->source, source, [this, from = item->source, source, name, then, by_tool = by_tool_](const bool carried, const std::string& problem) {
+        if (carried) {
+            if (chosen_ == from) chosen_ = source;
+            outdated_ = true;
+            relist();
+            say({});
+        } else if (!problem.empty()) {
+            say(problem, true);
+        } else if (auto* still = find(from)) {
+            by_tool_ = by_tool;
+            rename_here(*still, name);
+            by_tool_ = false;
+        }
+        if (then) then();
+    });
+}
+
+void MaterialWindow::rename_here(MaterialItem& item, const std::string& name) {
     std::string source, error;
     auto changes = rename_change(content(), item, name, source, error);
     if (!error.empty()) say(error, true);
@@ -384,6 +422,113 @@ void centred_text(ImDrawList& list, const std::string& text, const float left, c
 }
 
 } // namespace
+
+// ---- In another window --------------------------------------------------------
+
+bool MaterialWindow::field(const char* id, std::string& source, const bool same) {
+    field_frame_ = ImGui::GetFrameCount();
+    const float em = ImGui::GetFontSize();
+    const auto& style = ImGui::GetStyle();
+    bool changed = false;
+    const auto take = [&](const std::string& wanted) {
+        changed = !same || wanted != source;
+        source = wanted;
+    };
+    ImGui::PushID(id);
+    // The row: its ball, its name, an arrow; beside it a cross.
+    const bool some = !source.empty() || !same;
+    const float height = std::floor(em * 2.6f), cross = some ? look::button_width(look::Icon::close, "##none", {.quiet = true}) + style.ItemSpacing.x : 0.0f;
+    if (ImGui::InvisibleButton("##field", {(std::max)(ImGui::GetContentRegionAvail().x - cross, em * 4.0f), height})) {
+        field_search_[0] = '\0';
+        ImGui::OpenPopup("##all");
+    }
+    const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    if (ImGui::BeginDragDropTarget()) {
+        if (const auto* payload = ImGui::AcceptDragDropPayload(material_payload)) take(std::string(static_cast<const char*>(payload->Data), static_cast<std::size_t>(payload->DataSize)));
+        ImGui::EndDragDropTarget();
+    }
+    auto* list = ImGui::GetWindowDrawList();
+    list->AddRectFilled(a, b, ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), style.FrameRounding);
+    if (style.FrameBorderSize > 0.0f) list->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), style.FrameRounding, 0, style.FrameBorderSize);
+    const auto low = core::fold_case(source);
+    const auto known = std::find_if(listing_.items.begin(), listing_.items.end(), [&](const MaterialItem& each) { return core::fold_case(each.source) == low; });
+    const bool missing = same && !source.empty() && listed_ && known == listing_.items.end();
+    const float side = height - em * 0.4f;
+    const ImVec2 at{a.x + em * 0.3f, a.y + em * 0.2f};
+    const bool ball_there = same && known != listing_.items.end() && known->error.empty();
+    if (ball_there) draw_ball(*list, ball("field:" + known->source, known->source, known->patch, known->key, known->picture, side, true), at, side);
+    else list->AddCircle({at.x + side * 0.5f, at.y + side * 0.5f}, side * 0.42f, ImGui::GetColorU32(ImGuiCol_TextDisabled), 32, 1.5f);
+    auto name = source_file(source);
+    if (name.size() > project::material_file_suffix.size() && name.ends_with(project::material_file_suffix)) name.resize(name.size() - project::material_file_suffix.size());
+    const std::string text = !same ? std::string(tr("different ones")) : source.empty() ? std::string(tr("none: drag one here")) : missing ? trf("%s: no such file", name.c_str()) : name;
+    const char* open = look::glyph(look::Icon::chevron_down);
+    const float arrow = ImGui::CalcTextSize(open).x, line = std::floor((a.y + b.y - ImGui::GetTextLineHeight()) * 0.5f), x = at.x + side + em * 0.5f;
+    list->AddText({x, line}, missing ? ImGui::GetColorU32(error_colour) : ImGui::GetColorU32(same && !source.empty() ? ImGuiCol_Text : ImGuiCol_TextDisabled),
+                  cut_to(text, b.x - x - arrow - style.FramePadding.x * 2.0f).c_str());
+    list->AddText({b.x - style.FramePadding.x - arrow, line}, ImGui::GetColorU32(ImGuiCol_TextDisabled), open);
+    if (some) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - ImGui::GetFrameHeight()) * 0.5f);
+        if (look::button(look::Icon::close, "##none", {.quiet = true})) take({});
+    }
+    // All of them, under the row: above it where there is more room.
+    const float room = em * 24.0f;
+    if (ImGui::IsPopupOpen("##all")) {
+        const auto* viewport = ImGui::GetMainViewport();
+        const bool above = viewport->WorkPos.y + viewport->WorkSize.y - b.y < em * 22.0f && a.y - viewport->WorkPos.y > viewport->WorkPos.y + viewport->WorkSize.y - b.y;
+        ImGui::SetNextWindowPos({b.x, above ? a.y - 2.0f : b.y + 2.0f}, ImGuiCond_Always, {1.0f, above ? 1.0f : 0.0f});
+    }
+    if (ImGui::BeginPopup("##all")) {
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(room);
+        ImGui::InputTextWithHint("##find_material", tr("Find a material"), field_search_, sizeof field_search_);
+        std::vector<const MaterialItem*> found;
+        for (const auto& each : listing_.items)
+            if (names(each.name, field_search_)) found.push_back(&each);
+        if (listed_ && listing_.items.empty()) ui::wrapped_hint(tr("The project has no materials yet: make one in the Materials window."));
+        else if (listed_ && found.empty()) look::hint(tr("No such material."));
+        constexpr std::size_t columns = 4;
+        const float line_height = ImGui::GetTextLineHeight();
+        const float cell = std::floor((room - style.ScrollbarSize) / static_cast<float>(columns)), tile_side = std::floor(cell - em * 1.0f), row = tile_side + line_height + em * 0.9f;
+        const auto rows = (found.size() + columns - 1) / columns;
+        if (rows > 0 && ImGui::BeginChild("##materials", {room, (std::min)(static_cast<float>(rows) * row, em * 18.0f)})) {
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+            ImGuiListClipper clipper;
+            clipper.Begin(static_cast<int>(rows), row);
+            while (clipper.Step())
+                for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+                    const auto start = ImGui::GetCursorPos();
+                    for (std::size_t c = 0; c < columns; ++c) {
+                        const auto i = static_cast<std::size_t>(r) * columns + c;
+                        if (i >= found.size()) break;
+                        const auto& item = *found[i];
+                        ImGui::SetCursorPos({start.x + static_cast<float>(c) * cell, start.y});
+                        ImGui::PushID(item.source.c_str());
+                        const bool pressed = ImGui::InvisibleButton("##one", {cell - 2.0f, row - 2.0f});
+                        const auto ta = ImGui::GetItemRectMin(), tb = ImGui::GetItemRectMax();
+                        auto* inside = ImGui::GetWindowDrawList();
+                        draw_tile(*inside, ta, tb, same && core::fold_case(item.source) == low, ImGui::IsItemHovered());
+                        const ImVec2 place{std::floor(ta.x + (cell - 2.0f - tile_side) * 0.5f), ta.y + em * 0.3f};
+                        draw_ball(*inside, item.error.empty() ? ball("tile:" + item.source, item.source, item.patch, item.key, item.picture, tile_side, false) : ImTextureID{}, place, tile_side);
+                        centred_text(*inside, item.name, ta.x + em * 0.2f, cell - 2.0f - em * 0.4f, tb.y - line_height - 1.0f, ImGui::GetColorU32(item.error.empty() ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+                        if (pressed) {
+                            take(item.source);
+                            ImGui::CloseCurrentPopup();
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::SetCursorPos(start);
+                    ImGui::Dummy({room, row});
+                }
+            clipper.End();
+            ImGui::PopStyleVar();
+        }
+        if (rows > 0) ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return changed;
+}
 
 // ---- The window -------------------------------------------------------------
 
@@ -585,14 +730,20 @@ void MaterialWindow::drag_source(const MaterialItem& item) {
     if (over && !target_.why.empty()) {
         ImGui::TextColored(error_colour, "%s", target_.why.c_str());
     } else {
-        ImGui::TextDisabled("%s", over && target_.part ? target_line().c_str() : tr("Drag it onto a model"));
-        if (over && target_.part) ImGui::TextDisabled("%s", tr("Ctrl: the whole model"));
+        ImGui::TextDisabled("%s", over && target_.found() ? target_line().c_str() : tr("Drag it onto a model"));
+        if (over && target_.found()) ImGui::TextDisabled("%s", target_.figure ? tr("Ctrl: the whole figure") : tr("Ctrl: the whole model"));
     }
     ImGui::EndGroup();
     ImGui::EndDragDropSource();
 }
 
-std::string MaterialWindow::target_line() const { return source_file(target_.model.empty() ? target_.file.str() : target_.model) + ": " + part_label(target_.selector); }
+std::string MaterialWindow::target_line() const {
+    if (target_.figure) {
+        const auto* object = target_.key && frame_.world ? frame_.world->find(*target_.key) : nullptr;
+        return (object ? World::label(*object) + ": " : std::string()) + target_.face.value_or(std::string());
+    }
+    return source_file(target_.model.empty() ? target_.file.str() : target_.model) + ": " + part_label(target_.selector);
+}
 
 // ---- The chosen one ---------------------------------------------------------
 
@@ -620,7 +771,7 @@ void MaterialWindow::details(MaterialItem& item) {
         if (std::exchange(name_focus_, false)) ImGui::SetKeyboardFocusHere();
         ImGui::InputText("##material_name", name_, sizeof name_);
         if (ImGui::IsItemDeactivatedAfterEdit()) {
-            if (item.name != name_) rename(item, name_);
+            if (item.name != name_) rename(std::string(item.source), name_);
             put(name_, sizeof name_, item.name);
             name_of_ = item.source;
         }
@@ -727,8 +878,33 @@ void MaterialWindow::more_fields() {
     look::end_form();
 }
 
+std::size_t MaterialWindow::figures_with(const std::string& source) {
+    if (!frame_.world || !frame_.world->active()) return 0;
+    auto& world = *frame_.world;
+    if (figures_seen_ == world.revision() && figures_of_ == source) return figures_;
+    figures_seen_ = world.revision();
+    figures_of_ = source;
+    figures_ = 0;
+    for (const auto& key : world.scenes()) {
+        auto* s = world.loaded(key) ? world.scene(key) : nullptr;
+        if (!s) continue;
+        for (const auto* object : s->ordered()) {
+            const auto* block = object->get<scene::Block>();
+            for (std::size_t i = 0; block && i < scene::face_count(*block); ++i) {
+                if (scene::face_look(*block, i)->material.path != source) continue;
+                ++figures_;
+                break;
+            }
+        }
+    }
+    return figures_;
+}
+
 void MaterialWindow::where_used(MaterialItem& item) {
     look::section(tr("On the models"), look::Icon::cube);
+    const auto figures = figures_with(item.source);
+    if (figures > 0) ui::wrapped_text(trf("Figures on the tiles read: %zu", figures).c_str());
+    if (figures > 0 && item.uses.empty()) return;
     if (item.uses.empty()) {
         look::hint(tr("Nowhere yet: drag the ball onto a model."));
         return;
@@ -1017,6 +1193,11 @@ void MaterialWindow::find_target(const PickResult& result) {
     }
     target_.key = world->by_uid(object->tile_x, object->tile_z, object->uid);
     auto* placed_object = target_.key ? world->find(*target_.key) : nullptr;
+    if (placed_object && placed_object->get<scene::Block>() && onto_figure_) {
+        target_.figure = true;
+        target_.why = world->why_fixed(*target_.key);
+        return;
+    }
     const auto* model = placed_object ? placed_object->get<scene::Model>() : nullptr;
     const auto vfs = frame_.bridge->vfs ? frame_.bridge->vfs() : nullptr;
     if (!model || !vfs) {
@@ -1039,6 +1220,10 @@ void MaterialWindow::find_target(const PickResult& result) {
 }
 
 void MaterialWindow::find_part() {
+    if (known_ && target_.figure) {
+        target_.face = target_.why.empty() ? onto_figure_(*target_.key, over_x_, over_y_, over_whole_, dragged_, false) : std::nullopt;
+        return;
+    }
     if (ready(look_read_)) {
         look_ = look_read_.get();
         look_key_ = look_wanted_;
@@ -1189,6 +1374,10 @@ bool MaterialWindow::let_go() {
     const bool loading = look_read_.valid() && target_.why.empty() && target_.key;
     if ((asking_ || !known_ || loading) && std::chrono::steady_clock::now() - let_go_at_ < std::chrono::seconds(5)) return false; // not known yet
     letting_go_ = false;
+    if (target_.figure && target_.why.empty() && target_.face) {
+        laid_ = onto_figure_(*target_.key, over_x_, over_y_, over_whole_, dragged_, true).has_value();
+        return true;
+    }
     if (!target_.why.empty() || !target_.part || target_.model.empty()) {
         say(target_.why.empty() ? std::string(tr("There is no model here")) : target_.why, true);
         laid_ = false;
@@ -1207,10 +1396,11 @@ bool MaterialWindow::let_go() {
 
 // The tool's drag: what is under it, and whether it was laid there.
 void MaterialWindow::held_answer() {
-    auto answer = mcp::object_value({{"model", mcp::string_value(target_.model.empty() ? target_.file.str() : target_.model)},
-                                     {"part", target_.part ? mcp::string_value(part_label(target_.selector)) : mcp::null_value()}});
+    auto answer = target_.figure ? mcp::object_value({{"figure", mcp::string_value(target_line())}})
+                                 : mcp::object_value({{"model", mcp::string_value(target_.model.empty() ? target_.file.str() : target_.model)},
+                                                      {"part", target_.part ? mcp::string_value(part_label(target_.selector)) : mcp::null_value()}});
     auto why = target_.why;
-    if (why.empty() && !target_.part) why = tr("There is no model here");
+    if (why.empty() && !target_.found()) why = tr("There is no model here");
     if (held_->drop) {
         mcp::set_member(answer, "laid", mcp::boolean_value(laid_));
         if (!laid_ && why.empty()) why = message_;
@@ -1240,7 +1430,7 @@ void MaterialWindow::draw_in_picture(const ImVec2 pos, const ImVec2 size) {
         const bool late = now > held_->until;
         if (!letting_go_) {
             over_picture(held_->source, held_->x, held_->y, held_->whole, size);
-            const bool known = known_ && (!target_.why.empty() || target_.part);
+            const bool known = known_ && (!target_.why.empty() || target_.found());
             if (held_->reply && (known || late)) {
                 if (held_->drop) {
                     letting_go_ = true;
@@ -1438,9 +1628,10 @@ void MaterialWindow::tool_edit(const mcp::json5::Value& args, const mcp::Reply& 
         if (const auto to = text_of(args, "name"); !to.empty()) {
             by_tool_ = true;
             say({});
-            rename(*item, to);
+            chosen_ = item->source;
+            rename(std::string(item->source), to, [this, reply] { reply(mcp::text_result(message_error_ ? message_ : chosen_, message_error_)); });
             by_tool_ = false;
-            return reply(mcp::text_result(message_error_ ? message_ : chosen_, message_error_));
+            return;
         }
         if (flag_of(args, "delete")) {
             by_tool_ = true;

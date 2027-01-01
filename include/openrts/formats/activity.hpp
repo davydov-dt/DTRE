@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -55,6 +59,14 @@ struct ActivityWagonGroup {
     std::uint8_t ends_set{}, ends_clear{};
     std::optional<float> handbrake; // HandbrakePercent / 100, every car
     std::optional<bool> cold;       // Cold ( 1 / 0 ): engines stopped (pantographs down) or not
+    // TrainPipePressure, ChargingPipePressure, BrakeCylinderPressure,
+    // AuxiliaryPressure, kgf/cm2, every car (RTS cars' +100, +108, +96, +56).
+    std::optional<float> pipe, charging_pipe, cylinder, auxiliary;
+    // RaisePanto, LowerPanto ( mask ): bit n - 1 the pantograph n, every car.
+    std::uint8_t raise_panto{}, lower_panto{};
+    // OpenDoors, CloseDoors: 1 the doors of GlobalID 1 (a side), 2 of
+    // GlobalID 2, 3 both, every car (RTS car flags 0x4000000, 0x8000000).
+    std::uint8_t open_doors{}, close_doors{};
     std::vector<std::string> other; // keys read but not run (lower case)
 };
 [[nodiscard]] ActivityWagonGroup read_wagon_group(const ActivityNode& group);

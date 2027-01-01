@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // АРМ ДСП: the station window (screen 01): its toolbar, the strip of what
 // the console waits for, the diagram with the live state and what is drawn
 // over it, the stretches' cells under it and the legend line.
@@ -51,7 +55,7 @@ void settings_write(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffe
 }
 
 // The legend line: what each colour and mark means.
-std::vector<LegendItem> usual_legend(const bool variants, const diagram::Layout& layout) {
+std::vector<LegendItem> usual_legend(const bool variants, const bool codes, const diagram::Layout& layout) {
     std::vector<LegendItem> items{
         {"line", {"track"}, tr("free")},
         {"line", {"route"}, tr("train route")},
@@ -62,6 +66,11 @@ std::vector<LegendItem> usual_legend(const bool variants, const diagram::Layout&
         {"lamp", {"lamp_yellow"}, tr("lights as on site")},
     };
     if (variants) items.push_back({"variant", {"variant"}, tr("variant of the way")});
+    if (codes) {
+        items.push_back({"code", {"lamp_green"}, tr("code: green")});
+        items.push_back({"code", {"lamp_yellow"}, tr("code: yellow")});
+        items.push_back({"code", {"lamp_red", "lamp_yellow"}, tr("code: red-yellow")});
+    }
     // The tracks with no overhead wire where the station has some. A route with none at all: every track
     // would be hatched, which tells nothing; it is said here once.
     if (!layout.bare.empty()) items.push_back({"bare", {"bare"}, tr("no overhead wire")});
@@ -90,10 +99,15 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
     console.ground_clicked = false;
     if (console.station_tabs.empty() || !console.layout) return;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    if (!ImGui::Begin(station_tab_name(console.station_tabs.front()).c_str(), nullptr, flags)) {
-        ImGui::End();
-        return;
-    }
+    if (ImGui::Begin(station_tab_name(console.station_tabs.front()).c_str(), nullptr, flags)) station_diagram(console, fonts, time, still);
+    ImGui::End();
+}
+
+void station_diagram(Console& console, const Fonts& fonts, const double time, const bool still) {
+    console.interaction = {};
+    console.diagram_hovered = false;
+    console.ground_clicked = false;
+    if (!console.layout) return;
     Context context;
     context.fonts = &fonts;
     context.time = time;
@@ -101,18 +115,32 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
     // The toolbar: what the diagram shows, its scale; the station's control and the approach bell.
     {
         const char* scales[] = {tr("fit the window"), "100 %", "150 %"};
-        std::vector<Item> bar(3);
+        std::vector<Item> bar(2);
         bar[0].kind = "toggle";
         bar[0].text = tr("Train numbers");
         bar[0].on = console.train_numbers;
-        bar[1].kind = "toggle";
-        bar[1].text = tr("Section names");
-        bar[1].on = console.section_names;
-        bar[2].kind = "combo";
-        bar[2].text = trf("Scale: %s", scales[std::clamp(console.scale, 0, 2)]);
-        bar[2].options = {scales[0], scales[1], scales[2]};
-        bar[2].width = 176.0f;
-        bar[2].action = "scale";
+        const std::size_t names_at = console.over && console.layout->section_labels.empty() ? 0 : 1; // the hump's diagram has none
+        if (names_at != 0) {
+            bar[1].kind = "toggle";
+            bar[1].text = tr("Section names");
+            bar[1].on = console.section_names;
+            bar.emplace_back();
+        }
+        auto& scale = bar.back();
+        scale.kind = "combo";
+        scale.text = trf("Scale: %s", scales[std::clamp(console.scale, 0, 2)]);
+        scale.options = {scales[0], scales[1], scales[2]};
+        scale.width = 176.0f;
+        scale.action = "scale";
+        bar.insert(bar.end(), console.bar_items.begin(), console.bar_items.end());
+        const std::size_t codes_at = bar.size();
+        if (console.codes_known) {
+            Item codes;
+            codes.kind = "toggle";
+            codes.text = tr("Codes");
+            codes.on = console.codes_shown;
+            bar.push_back(std::move(codes));
+        }
         if (!console.cells.empty()) {
             Item fold;
             fold.kind = "button";
@@ -145,7 +173,8 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
         }
         draw_items(bar, context);
         console.train_numbers = bar[0].on;
-        console.section_names = bar[1].on;
+        if (names_at != 0) console.section_names = bar[names_at].on;
+        if (console.codes_known) console.codes_shown = bar[codes_at].on;
         for (const auto& action : context.actions) {
             if (action == "station.back") console.back_asked = true;
             if (action == "station.stretches_fold") {
@@ -158,6 +187,7 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
                         console.scale = i;
                         console.zoom_unit = 0.0f;
                     }
+            if (console.bar_action) console.bar_action(action);
         }
         context.actions.clear();
     }
@@ -175,7 +205,7 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
     // The diagram.
     // The legend goes on to further rows in a narrow window: the diagram leaves it that room.
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const auto usual = console.legend.empty() ? usual_legend(!console.state.variants.empty(), *console.layout) : std::vector<LegendItem>{};
+    const auto usual = console.legend.empty() ? usual_legend(!console.state.variants.empty(), console.codes_known && console.codes_shown, *console.layout) : std::vector<LegendItem>{};
     const auto& legend = console.legend.empty() ? usual : console.legend;
     const float legend_h = panels().legend ? legend_height(legend, legend_width(avail.x)) + ImGui::GetStyle().ItemSpacing.y : 0.0f;
     // The stretches' cells under it take what they need up to what leaves the diagram over half the
@@ -276,13 +306,17 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
         options.time = time;
         options.background = ImGui::GetColorU32(ImGuiCol_WindowBg);
         options.fonts = &fonts.diagram;
-        console.geometry = diagram::draw(ImGui::GetWindowDrawList(), rect, *console.layout, console.state, options, &console.interaction);
+        console.geometry = console.paint ? console.paint(ImGui::GetWindowDrawList(), rect, options, &console.interaction)
+                                         : diagram::draw(ImGui::GetWindowDrawList(), rect, *console.layout, console.state, options, &console.interaction);
         console.diagram_rect = rect;
+        if (console.codes_known && console.codes_shown) draw_codes(console.codes, *console.layout, console.state, console.geometry, rect);
         draw_overlays(console.overlays, *console.layout, console.geometry, rect, context);
+        const bool taken = console.over && console.over(console.geometry, rect, console.diagram_hovered);
+        if (taken) console.interaction = {};
         // The view dragged: the right button held (when it confirms nothing),
         // or the left one pressed on the ground, not on a signal or a switch.
         const auto& io = ImGui::GetIO();
-        if (hovered_here && console.panning < 0) {
+        if (hovered_here && !taken && console.panning < 0) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !console.right_confirms) console.panning = ImGuiMouseButton_Right;
             else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !console.interaction.hovered) console.panning = ImGuiMouseButton_Left;
         }
@@ -319,7 +353,6 @@ void station_window(Console& console, const Fonts& fonts, const double time, con
     }
     if (panels().legend) closable_legend(legend_height(legend, legend_width(ImGui::GetContentRegionAvail().x)), [&] { draw_legend(legend, 0, context); });
     console.actions.insert(console.actions.end(), context.actions.begin(), context.actions.end());
-    ImGui::End();
 }
 
 } // namespace openrts::dispatch

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/editor/terrain_edit.hpp>
 
 #include <openrts/assets/container.hpp>
@@ -2793,6 +2797,35 @@ bool TerrainEdit::remove_tile(const std::int32_t tile_x, const std::int32_t tile
     w->was_cleared = was_cleared;
     tiles_.remove(tile_x, tile_z, true);
     finished_.push_back({.tile = key, .removed = true});
+    ++dabs_;
+    return true;
+}
+
+bool TerrainEdit::fill_tile(const std::int32_t tile_x, const std::int32_t tile_z, const assets::TerrainLayer& layer, std::string& error) {
+    auto* w = work(tile_x, tile_z, false, true);
+    if (!w) {
+        error = "no ground there";
+        return false;
+    }
+    auto& tile = *w->tile;
+    if (tile.layers.size() != 1 || !(tile.layers.front() == layer)) {
+        tile.layers.assign(1, layer);
+        w->layers_changed = true;
+    }
+    // No maps: the one layer all over already.
+    bool weighed = false;
+    for (std::size_t k = 0; k < 2; ++k)
+        for (std::size_t i = 0; i < tile.weights[k].size(); ++i) {
+            const std::uint8_t full = k == 0 && i % 4 == 0 ? 255 : 0;
+            weighed = weighed || tile.weights[k][i] != full;
+            tile.weights[k][i] = full;
+        }
+    if (weighed)
+        for (const auto corner : {std::int64_t{0}, cells - 1}) {
+            w->cells_all.add(corner, corner);
+            w->cells_new.add(corner, corner);
+        }
+    w->whole_new = weighed || w->layers_changed;
     ++dabs_;
     return true;
 }

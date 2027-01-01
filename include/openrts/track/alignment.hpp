@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A TrackAlignment's geometry (docs/editor.md, stage 4): the plan of a
@@ -48,6 +52,7 @@ struct AlignmentElement {
     PlanPose start;
     double cant_start = 0.0;
     double cant_end = 0.0;
+    std::size_t point = 0; // of the points given: the one whose curve it is, a straight's the one it runs to
 };
 
 struct AlignmentPlan {

@@ -1,0 +1,42 @@
+{
+  // Another player on foot, seen by the others (viewer/src/player_figures.cpp).
+  version: 1,
+  kind: "animation",
+  label: "Another player on foot",
+  parameters: [
+    { name: "speed", type: "float", default: 0, min: -6, max: 12, unit: "m/s", label: "Over the ground, back below 0" },
+    { name: "goes", type: "bool", label: "On the go" },
+  ],
+  nodes: [
+    {
+      id: "body", kind: "machine", at: [0, 0], start: "stand",
+      nodes: [
+        {
+          id: "stand", kind: "random", at: [0, 0], time: 0.6,
+          nodes: [
+            { id: "wait", kind: "clip", at: [0, 0], clip: "stand", scatter: true, spread: 0.12, chance: 4, turns: 0.5 },
+            { id: "still", kind: "clip", at: [0, 120], clip: "stand", scatter: true, spread: 0.12, chance: 4 },
+            { id: "shift", kind: "clip", at: [260, 0], clip: "shift", loop: false, spread: 0.12, chance: 2 },
+            { id: "left", kind: "clip", at: [260, 120], clip: "look_left", loop: false, spread: 0.12, chance: 1 },
+            { id: "right", kind: "clip", at: [260, 240], clip: "look_right", loop: false, spread: 0.12, chance: 1 },
+          ],
+        },
+        {
+          // As fast as it really goes: the feet do not slide.
+          id: "go", kind: "blend1d", at: [340, 0], x: "speed", smooth: 0.25, ground_speed: "speed",
+          nodes: [
+            { id: "back", kind: "clip", at: [0, 0], clip: "stroll", value: -0.8 },
+            { id: "stroll", kind: "clip", at: [160, 0], clip: "stroll", value: 0.8 },
+            { id: "walk", kind: "clip", at: [320, 0], clip: "walk", value: 1.6 },
+            { id: "jog", kind: "clip", at: [480, 0], clip: "walk", value: 2.4 },
+            { id: "run", kind: "clip", at: [640, 0], clip: "run", value: 4 },
+          ],
+        },
+      ],
+      links: [
+        { from: "stand", to: "go", when: ["goes"], time: 0.3 },
+        { from: "go", to: "stand", when: ["!goes"], time: 0.35 },
+      ],
+    },
+  ],
+}

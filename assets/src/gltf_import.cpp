@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/assets/gltf_import.hpp>
 
 #define CGLTF_IMPLEMENTATION
@@ -23,6 +27,9 @@
 #include <memory>
 #include <optional>
 #include <set>
+
+#include <openrts/anim/clip.hpp>
+#include <openrts/core/json5.hpp>
 
 #include "affine.hpp"
 #include "model_builder.hpp"
@@ -306,6 +313,96 @@ struct Track {
     }
 };
 
+// --- the bones ------------------------------------------------------------------
+
+[[nodiscard]] anim::Matrix34 matrix34(const Affine& a) {
+    anim::Matrix34 out;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c) out.rows[r][c] = static_cast<float>(a.m[r][c]) + 0.0f;
+    return out;
+}
+
+// The keys of a clip's track as the model has them: `made` turns what the
+// file says at a time into it. A curve is taken 60 times a second, a wide
+// turn between two keys in parts (openRTS goes straight from key to key).
+template <class Value, class Made>
+void keys_of(const Track& track, const double start, std::vector<float>& times, std::vector<Value>& values, const Made& made) {
+    const auto put = [&](const double time) {
+        times.push_back(static_cast<float>(time - start));
+        values.push_back(made(track.at(time)));
+    };
+    for (std::size_t i = 0; i < track.times.size(); ++i) {
+        if (i > 0 && track.kind != cgltf_interpolation_type_step) {
+            const double from = track.times[i - 1], length = double{track.times[i]} - from;
+            int parts = 1;
+            if (track.kind == cgltf_interpolation_type_cubic_spline) {
+                parts = std::clamp(static_cast<int>(std::ceil(length * 60.0)), 1, 4096);
+            } else if (track.each == 4) {
+                const auto a = track.key(i - 1, 1), b = track.key(i, 1);
+                const double cosine = std::abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+                parts = std::clamp(static_cast<int>(std::ceil(std::acos((std::min)(cosine, 1.0)) / 0.12)), 1, 32);
+            }
+            for (int k = 1; k < parts; ++k) put(from + length * k / parts);
+        }
+        // Two keys at one time: the later one.
+        if (!times.empty() && times.back() >= static_cast<float>(track.times[i] - start)) {
+            values.back() = made(track.key(i, 1));
+            continue;
+        }
+        put(track.times[i]);
+    }
+}
+
+// What an animation's `extras` say of it: { loop, stride, events: [{ name,
+// time }], curves: { name: [[time, value], ...] } }. False: nothing of loop.
+bool extras_of(const char* json, anim::RawClip& clip) {
+    if (!json || !*json) return false;
+    const auto parsed = core::json5::parse(json);
+    if (!parsed.ok() || !parsed.value->is_object()) return false;
+    const auto& extras = *parsed.value;
+    if (const auto* stride = extras.find("stride"); stride && stride->is_number() && std::isfinite(stride->number)) clip.stride = static_cast<float>(std::abs(stride->number));
+    if (const auto* events = extras.find("events"); events && events->is_array())
+        for (const auto& item : events->items) {
+            const auto* name = item.is_object() ? item.find("name") : nullptr;
+            const auto* time = item.is_object() ? item.find("time") : nullptr;
+            if (name && name->is_string() && time && time->is_number() && std::isfinite(time->number)) clip.events.push_back({name->string, static_cast<float>(time->number)});
+        }
+    if (const auto* curves = extras.find("curves"); curves && curves->is_object())
+        for (const auto& [name, keys] : curves->members) {
+            if (!keys.is_array()) continue;
+            anim::ClipCurve curve{.name = name};
+            for (const auto& key : keys.items) {
+                if (!key.is_array() || key.items.size() != 2 || !key.items[0].is_number() || !key.items[1].is_number()) continue;
+                const auto time = static_cast<float>(key.items[0].number);
+                if (!std::isfinite(time) || (!curve.times.empty() && time <= curve.times.back())) continue;
+                curve.times.push_back(time);
+                curve.values.push_back(static_cast<float>(key.items[1].number));
+            }
+            if (!curve.times.empty()) clip.curves.push_back(std::move(curve));
+        }
+    if (const auto* loop = extras.find("loop"); loop && loop->is_boolean()) {
+        clip.loop = loop->boolean;
+        return true;
+    }
+    return false;
+}
+
+// Whether a clip ends as it begins (but for a way over the ground): it is
+// meant to go round.
+[[nodiscard]] bool goes_round(const anim::Clip& clip, const std::vector<anim::Joint>& joints) {
+    std::vector<anim::Transform> first(joints.size()), last(joints.size());
+    for (std::size_t i = 0; i < joints.size(); ++i) first[i] = last[i] = joints[i].rest;
+    clip.sample(0.0f, first);
+    clip.sample(clip.duration, last);
+    for (const auto& track : clip.tracks) {
+        const auto& a = first[track.joint];
+        const auto& b = last[track.joint];
+        if (std::abs(glm::dot(a.turn, b.turn)) < 0.9986f) return false; // 6 degrees
+        if (std::abs(a.move.y - b.move.y) > 0.05f) return false;
+    }
+    return true;
+}
+
 Track track_of(const cgltf_animation_sampler& sampler, const cgltf_size each, const double fps = frames_per_second) {
     Track out;
     out.each = each;
@@ -541,13 +638,116 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 for (std::size_t r = 0; r < 3; ++r) stored.values[c * 3 + r] = static_cast<float>(placed_here.m[r][c]) + 0.0f;
             if (const auto lod = detail::level_of_name(stored.name)) level[i] = *lod;
             else if (parent >= 0) level[i] = level[above];
-            if (node->skin) say(out.warnings, ImportText::skeleton_left_out);
             ready[i] = 1;
         }
     }
     if (m.nodes.empty()) {
         detail::fail(out, ImportText::no_faces);
         return out;
+    }
+
+    // The bones (docs/animation.md): the joints of the skins that hold a mesh
+    // with every node above them, and the meshes that hang on a bone (each
+    // held by its own node, as by one bone).
+    struct Held {
+        Affine to_bind;                   // its vertices to where the bones took hold of them
+        std::vector<std::uint8_t> bones;  // the rig's, by the skin's joint (a hanging mesh: one)
+    };
+    auto rig = std::make_shared<anim::Rig>();
+    std::vector<std::int32_t> joint_of(order.size(), -1); // the rig's, by the node
+    std::map<const void*, Held> holds;                    // by the skin; a hanging mesh's by its node
+    const auto hold_of = [&](const std::size_t node) -> const Held* {
+        const auto it = holds.find(order[node]->skin ? static_cast<const void*>(order[node]->skin) : static_cast<const void*>(order[node]));
+        return it == holds.end() ? nullptr : &it->second;
+    };
+    [&] {
+        std::vector<char> in_rig(order.size(), 0), on_bone(order.size(), 0);
+        std::vector<const cgltf_skin*> skins;
+        for (const auto* node : order) {
+            if (!node->mesh || !node->skin || std::find(skins.begin(), skins.end(), node->skin) != skins.end()) continue;
+            skins.push_back(node->skin);
+            for (cgltf_size j = 0; j < node->skin->joints_count; ++j)
+                if (const auto it = index_of.find(node->skin->joints[j]); it != index_of.end()) in_rig[static_cast<std::size_t>(it->second)] = on_bone[static_cast<std::size_t>(it->second)] = 1;
+        }
+        if (skins.empty()) return;
+        std::vector<std::size_t> hanging;
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            if (m.parents[i] >= 0 && on_bone[static_cast<std::size_t>(m.parents[i])]) on_bone[i] = 1;
+            if (on_bone[i] && order[i]->mesh && !order[i]->skin) {
+                hanging.push_back(i);
+                in_rig[i] = 1;
+            }
+        }
+        for (std::size_t i = order.size(); i-- > 0;)
+            if (in_rig[i] && m.parents[i] >= 0) in_rig[static_cast<std::size_t>(m.parents[i])] = 1;
+        const auto say_left_out = [&] {
+            say(out.warnings, ImportText::skeleton_left_out);
+            holds.clear();
+        };
+        if (static_cast<std::size_t>(std::count(in_rig.begin(), in_rig.end(), char{1})) > anim::most_joints) return say_left_out();
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            if (!in_rig[i]) continue;
+            joint_of[i] = static_cast<std::int32_t>(rig->joints.size());
+            rig->joints.push_back({.name = m.nodes[i].name,
+                                   .parent = m.parents[i] >= 0 ? joint_of[static_cast<std::size_t>(m.parents[i])] : -1,
+                                   .rest = anim::transform_of(matrix34(axes * local_of(*order[i]) * *axes_back))});
+        }
+        bool too_many = false;
+        const auto bone = [&](const std::int32_t joint, const Affine& inverse_bind) {
+            const anim::Bone wanted{.joint = static_cast<std::uint16_t>(joint), .inverse_bind = matrix34(inverse_bind)};
+            for (std::size_t b = 0; b < rig->bones.size(); ++b) {
+                if (rig->bones[b].joint != wanted.joint) continue;
+                bool same = true;
+                for (int r = 0; r < 3 && same; ++r)
+                    for (int k = 0; k < 4; ++k) same = same && std::abs(rig->bones[b].inverse_bind.rows[r][k] - wanted.inverse_bind.rows[r][k]) <= 1e-4f * (std::max)(1.0f, std::abs(wanted.inverse_bind.rows[r][k]));
+                if (same) return static_cast<std::uint8_t>(b);
+            }
+            if (rig->bones.size() >= anim::most_bones) {
+                too_many = true;
+                return std::uint8_t{0};
+            }
+            rig->bones.push_back(wanted);
+            return static_cast<std::uint8_t>(rig->bones.size() - 1);
+        };
+        for (const auto* skin : skins) {
+            const auto bind = numbers(skin->inverse_bind_matrices, 16);
+            const auto undone_of = [&](const cgltf_size j) {
+                Affine undone;
+                if (bind.size() >= (j + 1) * 16)
+                    for (std::size_t k = 0; k < 4; ++k)
+                        for (std::size_t r = 0; r < 3; ++r) undone.m[r][k] = bind[j * 16 + k * 4 + r];
+                return undone;
+            };
+            // All of them stand where the first bone holds them now: where
+            // the model's bones have not been moved since, that is how it
+            // looks at rest.
+            Held held{.to_bind = axes};
+            if (skin->joints_count)
+                if (const auto it = index_of.find(skin->joints[0]); it != index_of.end()) held.to_bind = axes * world[static_cast<std::size_t>(it->second)] * undone_of(0);
+            auto back = inverse(held.to_bind);
+            if (!back || !held.to_bind.finite() || !back->finite()) {
+                held.to_bind = axes;
+                back = axes_back;
+            }
+            for (cgltf_size j = 0; j < skin->joints_count; ++j) {
+                const auto it = index_of.find(skin->joints[j]);
+                held.bones.push_back(it == index_of.end() ? std::uint8_t{0} : bone(joint_of[static_cast<std::size_t>(it->second)], axes * undone_of(j) * *back));
+            }
+            holds.emplace(skin, std::move(held));
+        }
+        for (const auto i : hanging) {
+            const auto back = inverse(axes * world[i] * *axes_back);
+            if (!back || !back->finite()) continue;
+            holds.emplace(order[i], Held{.to_bind = axes * world[i], .bones = {bone(joint_of[i], *back)}});
+        }
+        if (too_many) say_left_out();
+    }();
+    // What the bones do at rest, for the bounds.
+    std::vector<anim::Matrix34> at_rest;
+    if (!holds.empty()) {
+        std::vector<anim::Matrix34> joints;
+        for (const auto& joint : rig->joints) joints.push_back(joint.parent < 0 ? anim::matrix34(joint.rest) : joints[static_cast<std::size_t>(joint.parent)] * anim::matrix34(joint.rest));
+        for (const auto& bone : rig->bones) at_rest.push_back(joints[bone.joint] * bone.inverse_bind);
     }
 
     // The images: a file beside the model by its URI, or one it carries.
@@ -888,18 +1088,20 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
     };
     struct RangeKey {
         const cgltf_primitive* primitive = nullptr;
-        const cgltf_node* skinned = nullptr;
+        const void* skinned = nullptr;
         std::array<double, 12> into{};
         auto operator<=>(const RangeKey&) const = default;
     };
     std::map<RangeKey, Range> ranges;
     std::size_t work = 0, broken_faces = 0, broken_vertices = 0, packed = 0;
     bool too_detailed = false;
-    Numbers read_positions, read_normals, read_uv, read_uv2, read_colours, read_colour2, read_joints, read_weights;
+    Numbers read_positions, read_normals, read_uv, read_uv2, read_colours, read_colour2, read_joints, read_weights, read_more_joints, read_more_weights;
     const auto primitive_range = [&](const cgltf_primitive& primitive, const std::size_t node) -> const Range& {
         const auto* skin = order[node]->skin;
-        RangeKey key{.primitive = &primitive, .skinned = skin ? order[node] : nullptr};
-        std::memcpy(key.into.data(), into[node].m, sizeof(into[node].m));
+        const auto* hold = hold_of(node);
+        RangeKey key{.primitive = &primitive, .skinned = hold ? static_cast<const void*>(hold) : skin ? order[node] : nullptr};
+        const auto& laid_by = hold ? hold->to_bind : into[node];
+        std::memcpy(key.into.data(), laid_by.m, sizeof(laid_by.m));
         if (const auto it = ranges.find(key); it != ranges.end()) return it->second;
         auto& range = ranges[key];
         if (primitive.targets_count) say(out.warnings, ImportText::shape_keys_left_out);
@@ -971,13 +1173,13 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
 
         // The vertices in their node's space. A skinned mesh stands where its
         // bones hold it, whatever its node.
-        const auto& by = into[node];
-        std::vector<Affine> bones;
+        const auto& by = laid_by;
+        std::vector<Affine> bones; // only where they were left out: it stands as they hold it
         const std::vector<float>*joints = nullptr, *weights = nullptr;
         if (skin) {
             joints = numbers_of(read_joints, attribute(cgltf_attribute_type_joints, 0), {4});
             weights = numbers_of(read_weights, attribute(cgltf_attribute_type_weights, 0), {4});
-            if (joints && weights) {
+            if (joints && weights && !hold) {
                 const auto to_node = inverse(frame[node]).value_or(Affine{}) * axes;
                 const auto bind = numbers(skin->inverse_bind_matrices, 16);
                 for (cgltf_size j = 0; j < skin->joints_count; ++j) {
@@ -993,6 +1195,44 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 }
             }
         }
+        // A vertex's four heaviest bones; a file may name eight.
+        const auto* more_joints = hold && skin ? numbers_of(read_more_joints, attribute(cgltf_attribute_type_joints, 1), {4}) : nullptr;
+        const auto* more_weights = hold && skin ? numbers_of(read_more_weights, attribute(cgltf_attribute_type_weights, 1), {4}) : nullptr;
+        const auto influence_of = [&](const std::size_t v) {
+            Influence influence;
+            influence.bones[0] = hold->bones.empty() ? std::uint8_t{0} : hold->bones[0];
+            influence.shares[0] = 255;
+            if (!skin || !joints || !weights) return influence;
+            std::array<std::pair<float, std::uint8_t>, 8> all{};
+            std::size_t n = 0;
+            const auto take = [&](const std::vector<float>& of, const std::vector<float>& shares) {
+                for (std::size_t k = 0; k < 4; ++k) {
+                    const float weight = shares[v * 4 + k], joint = of[v * 4 + k];
+                    if (!(weight > 0.0f) || !std::isfinite(weight) || !(joint >= 0.0f && joint < static_cast<float>(hold->bones.size()))) continue;
+                    const auto b = hold->bones[static_cast<std::size_t>(joint)];
+                    const auto same = std::find_if(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n), [&](const auto& one) { return one.second == b; });
+                    if (same != all.begin() + static_cast<std::ptrdiff_t>(n)) same->first += weight;
+                    else all[n++] = {weight, b};
+                }
+            };
+            take(*joints, *weights);
+            if (more_joints && more_weights) take(*more_joints, *more_weights);
+            if (n == 0) return influence;
+            std::stable_sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n), [](const auto& a, const auto& b) { return a.first > b.first; });
+            n = (std::min<std::size_t>)(n, 4);
+            float whole = 0.0f;
+            for (std::size_t k = 0; k < n; ++k) whole += all[k].first;
+            int left = 255;
+            influence = {};
+            for (std::size_t k = 0; k < n; ++k) {
+                influence.bones[k] = all[k].second;
+                const int share = (std::min)(left, static_cast<int>(std::lround(all[k].first / whole * 255.0f)));
+                influence.shares[k] = static_cast<std::uint8_t>(share);
+                left -= share;
+            }
+            influence.shares[0] = static_cast<std::uint8_t>(influence.shares[0] + left); // they make 255
+            return influence;
+        };
         const auto laid_at = [&](const std::size_t v) {
             if (bones.empty()) return by;
             Affine sum;
@@ -1108,6 +1348,10 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 vertex.colour2 = detail::pack_colour(c2);
             }
             m.vertices.push_back(vertex);
+            if (hold) {
+                m.influences.resize(m.vertices.size());
+                m.influences.back() = influence_of(v);
+            }
         }
         range.first = static_cast<std::uint32_t>(m.indices.size());
         for (std::size_t t = 0; t < list.size(); t += 3) {
@@ -1146,6 +1390,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 auto vertex = m.vertices[base + v];
                 for (auto& x : vertex.normal) x = -x;
                 m.vertices.push_back(vertex);
+                if (hold) m.influences.push_back(m.influences[base + v]);
             }
             range.back_first = static_cast<std::uint32_t>(m.indices.size());
             for (std::uint32_t i = range.first; i < range.first + range.count; i += 3) {
@@ -1192,12 +1437,28 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
                 }
             }
             const auto lod = static_cast<std::uint8_t>(std::clamp(primitive_level, 0, 255));
-            drawn[i] = 1;
-            m.draws.push_back({.first_index = range.first, .index_count = range.count, .material = material_index, .node = node_index, .level = lod});
+            const bool held = hold_of(i) != nullptr;
+            drawn[i] = held ? 0 : 1;
+            const auto placed_by = held ? -1 : node_index;
+            m.draws.push_back({.first_index = range.first, .index_count = range.count, .material = material_index, .node = placed_by, .level = lod});
             draw_orders.push_back(primitive_order);
             if (range.back_count) {
-                m.draws.push_back({.first_index = range.back_first, .index_count = range.back_count, .material = material_index, .node = node_index, .level = lod});
+                m.draws.push_back({.first_index = range.back_first, .index_count = range.back_count, .material = material_index, .node = placed_by, .level = lod});
                 draw_orders.push_back(primitive_order);
+            }
+            if (held) {
+                for (std::uint32_t k = range.first; k < range.first + range.count; ++k) {
+                    const auto& place = m.vertices[m.indices[k]].position;
+                    const auto& influence = m.influences[m.indices[k]];
+                    glm::vec3 at(0.0f);
+                    for (std::size_t b = 0; b < 4; ++b)
+                        if (influence.shares[b]) at += at_rest[influence.bones[b]].point({place[0], place[1], place[2]}) * (static_cast<float>(influence.shares[b]) / 255.0f);
+                    for (int k2 = 0; k2 < 3; ++k2) {
+                        low[static_cast<std::size_t>(k2)] = (std::min)(low[static_cast<std::size_t>(k2)], at[k2]);
+                        high[static_cast<std::size_t>(k2)] = (std::max)(high[static_cast<std::size_t>(k2)], at[k2]);
+                    }
+                }
+                continue;
             }
             // The bounds in the model's space (the node's place in it): by its
             // vertices, by its box's corners when a mesh stands many times.
@@ -1352,7 +1613,7 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
             const auto found = index_of.find(channel.target_node);
             if (found == index_of.end()) continue;
             const auto at = static_cast<std::size_t>(found->second);
-            if (bone[at] && !moves_something[at]) continue;
+            if ((bone[at] || joint_of[at] >= 0) && !moves_something[at]) continue;
             auto it = std::find_if(moved.begin(), moved.end(), [&](const Moved& one) { return one.node == found->second; });
             if (it == moved.end()) it = moved.insert(moved.end(), Moved{.node = found->second});
             if (channel.target_path == cgltf_animation_path_type_translation) it->move = track_of(*channel.sampler, 3, rate);
@@ -1476,6 +1737,62 @@ GltfImport import_gltf(const std::string_view bytes, const std::string_view name
         if (animation.nodes.empty()) continue;
         animation.frame_count = preserve_frames && has_declared_frame_count ? declared_frame_count : last + 1;
         m.animations.push_back(std::move(animation));
+    }
+    if (!holds.empty()) {
+        // The bones' own: a clip for each animation that moves one, its keys
+        // as the file has them.
+        for (cgltf_size a = 0; a < data->animations_count && keys < most_keys; ++a) {
+            const auto& source = data->animations[a];
+            std::map<std::int32_t, std::array<Track, 3>> tracks; // by the rig's joint: the moves, the turns, the sizes
+            double start = 1e30, end = 0.0;
+            for (cgltf_size k = 0; k < source.channels_count; ++k) {
+                const auto& channel = source.channels[k];
+                if (!channel.target_node || !channel.sampler) continue;
+                const int which = channel.target_path == cgltf_animation_path_type_translation ? 0
+                                  : channel.target_path == cgltf_animation_path_type_rotation  ? 1
+                                  : channel.target_path == cgltf_animation_path_type_scale     ? 2
+                                                                                               : -1;
+                const auto found = index_of.find(channel.target_node);
+                if (which < 0 || found == index_of.end() || joint_of[static_cast<std::size_t>(found->second)] < 0) continue;
+                auto track = track_of(*channel.sampler, which == 1 ? 4 : 3);
+                if (track.empty()) continue;
+                keys += track.times.size();
+                start = (std::min)(start, double{track.times.front()});
+                end = (std::max)(end, double{track.times.back()});
+                tracks[joint_of[static_cast<std::size_t>(found->second)]][static_cast<std::size_t>(which)] = std::move(track);
+            }
+            if (tracks.empty()) continue;
+            anim::RawClip raw;
+            raw.name = text_or(source.name, "clip" + std::to_string(a));
+            // Two of one name: the second is asked for by another.
+            for (int n = 2; rig->clip(raw.name); ++n) raw.name = text_or(source.name, "clip" + std::to_string(a)) + "_" + std::to_string(n);
+            raw.duration = static_cast<float>(end - start);
+            const bool said = extras_of(source.extras.data, raw);
+            for (const auto& [joint, three] : tracks) {
+                anim::RawTrack track{.joint = static_cast<std::uint16_t>(joint)};
+                keys_of(three[0], start, track.move_times, track.moves, [&](const std::array<double, 4>& v) {
+                    return glm::vec3(static_cast<float>(axes.m[0][0] * v[0] + axes.m[0][1] * v[1] + axes.m[0][2] * v[2]) + 0.0f,
+                                     static_cast<float>(axes.m[1][0] * v[0] + axes.m[1][1] * v[1] + axes.m[1][2] * v[2]) + 0.0f,
+                                     static_cast<float>(axes.m[2][0] * v[0] + axes.m[2][1] * v[1] + axes.m[2][2] * v[2]) + 0.0f);
+                });
+                keys_of(three[1], start, track.turn_times, track.turns, [&](const std::array<double, 4>& v) {
+                    return anim::transform_of(matrix34(axes * detail::placed({0.0, 0.0, 0.0}, v, {1.0, 1.0, 1.0}) * *axes_back)).turn;
+                });
+                keys_of(three[2], start, track.scale_times, track.scales, [&](const std::array<double, 4>& v) {
+                    const auto size = axes * detail::placed({0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 1.0}, {v[0], v[1], v[2]}) * *axes_back;
+                    return glm::vec3(static_cast<float>(size.m[0][0]), static_cast<float>(size.m[1][1]), static_cast<float>(size.m[2][2]));
+                });
+                track.move_step = three[0].kind == cgltf_interpolation_type_step;
+                track.turn_step = three[1].kind == cgltf_interpolation_type_step;
+                track.scale_step = three[2].kind == cgltf_interpolation_type_step;
+                raw.tracks.push_back(std::move(track));
+            }
+            auto clip = anim::make_clip(std::move(raw), rig->joints);
+            if (!said) clip.loop = goes_round(clip, rig->joints);
+            rig->clips.push_back(std::make_shared<const anim::Clip>(std::move(clip)));
+        }
+        m.influences.resize(m.vertices.size());
+        m.rig = std::move(rig);
     }
     detail::complete_model(out, options);
     return out;

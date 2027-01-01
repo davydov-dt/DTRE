@@ -47,14 +47,20 @@ gathered; it does not know the train's coordinate.
   stop, from the first one's beginning to the last one's far end): the station's
   name, station or halt (a name with "пл.", "о.п.", "км"), the far end's
   distance and the platform's length, its milepost
-  (`simulation/milepost.hpp`); a stop with no post within 5 km (a path's
+  (by the kilometre posts on the route itself; until 2026-12-31 by
+  `simulation/milepost.hpp`, which looks along the switches as they lie, so
+  a stop's kilometre changed once the route was set: a timetable made
+  before lost its first station, and with it the welcome and the time to
+  the departure, a tester); a stop with no post within 5 km (a path's
   start) takes its neighbour's less the metres between them. A station
   the path stops at twice, on two platforms far apart (2026-12-21,
   testers: Pavlovsk's airport path, Ильичёвск-II's parks Взлётная and
   Аэропорт), has each stop by its platform's own name (TDB `PlatformName`,
   "Ильичёвск-II (парк Взлётная) п. IВ"); `station_name` keeps the
   station's for station or halt. A timetable made before matches them
-  by the station's name and takes the new names (`savpe_take_names`).
+  by the station's name and takes the new names (`savpe_take_names`). A
+  timetable's stop whose kilometre has moved is found by its name between
+  its neighbours in the timetable (`savpe_match_stops`).
 - `savpe_voice_lines`: the installed script's timetables
   (`MDD_INFO_R<line>_<train>_S<n>_SOUND / _POS`, `_WEL_SOUND`): each line's
   stops at their km (POS in hundreds of metres) with what is said leaving
@@ -78,8 +84,10 @@ gathered; it does not know the train's coordinate.
   agreeing by name within 1 km of its points; a line whose phrases are only
   numbered fits when 3 stops lie within 0.3 km of its points (2 if the
   route has no more). Each stop: the points agreeing by name within 1 km,
-  else those within 0.3 km not named as another stop of the route (in a
-  line of parts the named ones first); of those the ones of trains going
+  else those within 0.3 km of the platform's far end, else of the platform
+  anywhere, else (2026-12-31) the next stop, within 1 km, of a train that
+  calls at the route's stop before; none of them named as another stop of
+  the route (in a line of parts the named ones first); of those the ones of trains going
   the route's way (the km rising or falling; with none of them, in a
   numbered line no phrase of another way's train but a file named by the
   stop: each says its own way's next stop, 2026-12-17, testers on
@@ -215,7 +223,11 @@ it right after the train is chosen): in a cab with ПУСК, the train's
 number entered on the keys or a timetable made for it, with the «Сеть» on
 and the train standing at a stop before its last, gives the welcome at
 once, without ПУСК; its timer runs from then, as after the first ПУСК,
-which then is as any (the screen counts from it). Chosen elsewhere (moving, between stops): no welcome
+which then is as any. The screen shows the time to the departure from
+then on too (2026-12-31, a tester; from 2026-12-20 it waited for ПУСК).
+ПУСК shows the way to the next stop at once; the time to its arrival comes
+once the train has left, the time to the departure going on till then. Chosen
+elsewhere (moving, between stops): no welcome
 then, the first ПУСК gives it. `SavpeDevice::chosen`.
 
 Its power (`SavpeDevice::set_power`, the cab's «Сеть»): off, nothing is
@@ -694,7 +706,7 @@ effect at once).
     a stop (or between two, to the one ahead); 0 before ПУСК and once that
     stop is passed beyond its zone (200 m). The first ПУСК since the power
     came counts too, with its welcome (since 2026-12-28); before it 8 and 9
-    show no times ("*", "00:00*"), as without a timetable. As the real device: it knows its stops by the
+    show no times between stops ("*", "00:00*"), as without a timetable. As the real device: it knows its stops by the
     train's number, so without one "0" (testers 2026-12-18; for a day the
     draft counted it all along, with no number and no ПУСК, taking the
     testers' "no distance" for that, while its cause was the installed
@@ -706,7 +718,8 @@ effect at once).
     "к" red-yellow or red;
   - 7 the metres to the next signal;
   - 8 a star when late; 9 the time left (mm:ss) to the departure from the
-    stop it stands at, else to the arrival at the next one; 10 the speed
+    stop it stands at (ПУСК or not), else to the arrival at the next one;
+    10 the speed
     it takes to be there in time, at most the limit. Without a timetable
     8 "*", 9 "00:00*" and 10 the limit, as the installed one shows them.
 - **Other keys** (F2, ОГР, РЕГ, ПАУЗА, "−", the digits on the run screen):

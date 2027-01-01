@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/net/v2/messages.hpp>
 
 #include <array>
@@ -43,6 +47,15 @@ std::string_view message_name(const std::uint32_t type) noexcept {
     case MessageType::player_at: return "player_at";
     case MessageType::car_destinations: return "car_destinations";
     case MessageType::level_crossings: return "level_crossings";
+    case MessageType::stores: return "stores";
+    case MessageType::works: return "works";
+    case MessageType::signal_report: return "signal_report";
+    case MessageType::signal_answer: return "signal_answer";
+    case MessageType::rail_codes: return "rail_codes";
+    case MessageType::player_body: return "player_body";
+    case MessageType::radio_channels: return "radio_channels";
+    case MessageType::tape_part: return "tape_part";
+    case MessageType::tape_answer: return "tape_answer";
     }
     return {};
 }
@@ -471,6 +484,23 @@ std::optional<RadioCall> decode_radio_call(const ByteView body) {
     return done(r, std::move(m));
 }
 
+// RadioChannels: 1 those heard, a bit each (0: none).
+Bytes encode(const RadioChannels& m) {
+    Writer w;
+    w.uint(1, m.heard);
+    return w.take();
+}
+
+std::optional<RadioChannels> decode_radio_channels(const ByteView body) {
+    RadioChannels m;
+    Reader r(body);
+    while (r.next()) {
+        // The channels this openRTS does not know: left.
+        if (r.field() == 1) m.heard = static_cast<std::uint32_t>(r.uint() & radio_channel_all);
+    }
+    return done(r, m);
+}
+
 // CouplingAsk: 1 train, 2 other, 3 front, 4 other's front, 5 version,
 // 6 other's version.
 Bytes encode(const CouplingAsk& m) {
@@ -715,6 +745,68 @@ std::optional<ModPart> decode_mod_part(const ByteView body) {
     return done(r, std::move(m));
 }
 
+// TapePart: 1 tape, 2 total, 3 offset, 4 data.
+Bytes encode(const TapePart& m) {
+    Writer w;
+    w.uint(1, m.tape);
+    w.uint(2, m.total);
+    w.uint_if(3, m.offset);
+    w.bytes(4, ByteView(reinterpret_cast<const std::uint8_t*>(m.data.data()), m.data.size()));
+    return w.take();
+}
+
+std::optional<TapePart> decode_tape_part(const ByteView body) {
+    TapePart m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.tape = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: m.total = r.uint(); break;
+        case 3: m.offset = r.uint(); break;
+        case 4: {
+            const auto b = r.bytes();
+            if (b.size() > tape_part_most) return std::nullopt;
+            m.data.assign(reinterpret_cast<const char*>(b.data()), b.size());
+            break;
+        }
+        default: break;
+        }
+    }
+    if (m.tape == 0 || m.offset > m.total || m.data.size() > m.total - m.offset) return std::nullopt;
+    return done(r, std::move(m));
+}
+
+// TapeAnswer: 1 tape, 2 state, 3 next, 4 text.
+Bytes encode(const TapeAnswer& m) {
+    Writer w;
+    w.uint(1, m.tape);
+    w.uint_if(2, static_cast<std::uint64_t>(m.state));
+    w.uint_if(3, m.next);
+    w.text_if(4, m.text);
+    return w.take();
+}
+
+std::optional<TapeAnswer> decode_tape_answer(const ByteView body) {
+    TapeAnswer m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.tape = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: {
+            const auto state = r.uint();
+            if (state > static_cast<std::uint64_t>(TapeAnswer::State::refused)) return std::nullopt;
+            m.state = static_cast<TapeAnswer::State>(state);
+            break;
+        }
+        case 3: m.next = r.uint(); break;
+        case 4: m.text = r.text(); break;
+        default: break;
+        }
+    }
+    if (m.tape == 0) return std::nullopt;
+    return done(r, std::move(m));
+}
+
 // FormOpen: 1 form, 2 mod, 3 source, 4 title, 5 document, 6 model, 7 not closable, 8 width, 9 height.
 Bytes encode(const FormOpen& m) {
     Writer w;
@@ -952,6 +1044,53 @@ std::optional<PlayerPlace> decode_player_place(const ByteView body) {
     return done(r, std::move(m));
 }
 
+// PlayerBody: 1 user, 2 stance, 3 train, 4 car, 5 tile x, 6 tile z, 7 x,
+// 8 y, 9 z, 10 heading (f32). No figure: the stance left out, nothing after it.
+Bytes encode(const PlayerBody& m) {
+    Writer w;
+    w.uint_if(1, m.user);
+    if (m.stance == PlayerBody::Stance::none) return w.take();
+    w.uint(2, static_cast<std::uint64_t>(m.stance));
+    if (m.train != 0) {
+        w.uint(3, m.train);
+        w.uint_if(4, m.car);
+    } else {
+        w.sint(5, m.tile_x);
+        w.sint(6, m.tile_z);
+    }
+    w.f32(7, m.x);
+    w.f32(8, m.y);
+    w.f32(9, m.z);
+    w.f32(10, m.heading);
+    return w.take();
+}
+
+std::optional<PlayerBody> decode_player_body(const ByteView body) {
+    PlayerBody m;
+    std::uint64_t stance = 0;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.user = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: stance = r.uint(); break;
+        case 3: m.train = static_cast<std::uint32_t>(r.uint()); break;
+        case 4: m.car = static_cast<std::uint32_t>(r.uint()); break;
+        case 5: m.tile_x = static_cast<std::int32_t>(r.sint()); break;
+        case 6: m.tile_z = static_cast<std::int32_t>(r.sint()); break;
+        case 7: m.x = r.f32(); break;
+        case 8: m.y = r.f32(); break;
+        case 9: m.z = r.f32(); break;
+        case 10: m.heading = r.f32(); break;
+        default: break;
+        }
+    }
+    for (const float v : {m.x, m.y, m.z, m.heading})
+        if (!std::isfinite(v)) return std::nullopt;
+    if (stance > static_cast<std::uint64_t>(PlayerBody::Stance::seated)) return std::nullopt;
+    m.stance = static_cast<PlayerBody::Stance>(stance);
+    return done(r, std::move(m));
+}
+
 // CarDestinations: 1 whole, 2 a place (repeated) { 1 id, 2 name, 3 tracks,
 // 4 purpose }, 3 a car (repeated) { 1 its number, 2 action, 3 by hand,
 // 4 place }.
@@ -1006,7 +1145,7 @@ std::optional<CarDestinations> decode_car_destinations(const ByteView body) {
                 switch (c.field()) {
                 case 1: car.car = static_cast<CarId>(c.uint()); break;
                 // Work this openRTS does not know: as none.
-                case 2: car.action = [&] { const auto a = c.uint(); return static_cast<std::uint8_t>(a <= 2 ? a : 0); }(); break;
+                case 2: car.action = [&] { const auto a = c.uint(); return static_cast<std::uint8_t>(a <= 3 ? a : 0); }(); break;
                 case 3: car.by_hand = c.boolean(); break;
                 case 4: car.place = static_cast<std::uint32_t>(c.uint()); break;
                 default: break;
@@ -1059,6 +1198,209 @@ std::optional<LevelCrossings> decode_level_crossings(const ByteView body) {
             }
             if (!c.ok()) return std::nullopt;
             m.crossings.push_back(std::move(crossing));
+            break;
+        }
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// RailCodes: 1 whole, 2 a train (repeated) { 1 its id, 2 its front end, 3 its
+// rear one, each { 1 the code, 2 metres to a border without a mast }; an end
+// left out: not given }.
+Bytes encode(const RailCodes& m) {
+    Writer w;
+    if (m.whole) w.boolean(1, true);
+    for (const auto& train : m.trains) {
+        Writer t;
+        t.uint(1, value(train.train));
+        const auto end = [&](const std::uint32_t field, const RailCodeAt& at) {
+            if (!at.given) return;
+            Writer e;
+            e.uint(1, at.code);
+            if (at.border >= 0) e.uint(2, static_cast<std::uint64_t>(at.border));
+            t.message(field, e);
+        };
+        end(2, train.front);
+        end(3, train.rear);
+        w.message(2, t);
+    }
+    return w.take();
+}
+
+std::optional<RailCodes> decode_rail_codes(const ByteView body) {
+    RailCodes m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.whole = r.boolean(); break;
+        case 2: {
+            TrainRailCodes train;
+            Reader t = r.message();
+            while (t.next()) {
+                switch (t.field()) {
+                case 1: train.train = static_cast<TrainId>(t.uint()); break;
+                case 2:
+                case 3: {
+                    auto& at = t.field() == 2 ? train.front : train.rear;
+                    at.given = true;
+                    Reader e = t.message();
+                    while (e.next()) {
+                        switch (e.field()) {
+                        // A code this openRTS does not know: no code.
+                        case 1: {
+                            const auto code = e.uint();
+                            at.code = static_cast<std::uint8_t>(code <= 3 ? code : 0);
+                            break;
+                        }
+                        case 2: at.border = static_cast<std::int32_t>((std::min)(e.uint(), std::uint64_t{1000000})); break;
+                        default: break;
+                        }
+                    }
+                    if (!e.ok()) return std::nullopt;
+                    break;
+                }
+                default: break;
+                }
+            }
+            if (!t.ok()) return std::nullopt;
+            m.trains.push_back(train);
+            break;
+        }
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// SignalReport: 1 item, 2 words, 3 expected.
+Bytes encode(const SignalReport& m) {
+    Writer w;
+    w.uint(1, m.item);
+    w.text_if(2, m.words);
+    w.text_if(3, m.expected);
+    return w.take();
+}
+
+std::optional<SignalReport> decode_signal_report(const ByteView body) {
+    SignalReport m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.item = static_cast<std::uint32_t>(r.uint()); break;
+        case 2: m.words = r.text(); break;
+        case 3: m.expected = r.text(); break;
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// SignalAnswer: 1 state, 2 text.
+Bytes encode(const SignalAnswer& m) {
+    Writer w;
+    w.uint(1, static_cast<std::uint64_t>(m.state));
+    w.text_if(2, m.text);
+    return w.take();
+}
+
+std::optional<SignalAnswer> decode_signal_answer(const ByteView body) {
+    SignalAnswer m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: {
+            const auto state = r.uint();
+            if (state > static_cast<std::uint64_t>(SignalAnswer::State::refused)) return std::nullopt;
+            m.state = static_cast<SignalAnswer::State>(state);
+            break;
+        }
+        case 2: m.text = r.text(); break;
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// Stores: 1 whole, 2 a store (repeated) { 1 tile x, 2 tile z (signed), 3 its
+// UiD, 4 how full, thousandths }.
+Bytes encode(const Stores& m) {
+    Writer w;
+    if (m.whole) w.boolean(1, true);
+    for (const auto& store : m.stores) {
+        Writer s;
+        s.sint(1, store.tile_x);
+        s.sint(2, store.tile_z);
+        s.uint(3, store.uid);
+        s.uint_if(4, store.share);
+        w.message(2, s);
+    }
+    return w.take();
+}
+
+std::optional<Stores> decode_stores(const ByteView body) {
+    Stores m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.whole = r.boolean(); break;
+        case 2: {
+            StoreAt store;
+            Reader s = r.message();
+            while (s.next()) {
+                switch (s.field()) {
+                case 1: store.tile_x = static_cast<std::int32_t>(s.sint()); break;
+                case 2: store.tile_z = static_cast<std::int32_t>(s.sint()); break;
+                case 3: store.uid = static_cast<std::uint32_t>(s.uint()); break;
+                case 4: store.share = static_cast<std::uint32_t>((std::min)(s.uint(), std::uint64_t{1000})); break;
+                default: break;
+                }
+            }
+            if (!s.ok()) return std::nullopt;
+            m.stores.push_back(store);
+            break;
+        }
+        default: break;
+        }
+    }
+    return done(r, std::move(m));
+}
+
+// Works: 1 all of them (text, industry::WorksStocks::whole), 2 a stock
+// (repeated) { 1 the works, 2 its cargo, 3 kg }.
+Bytes encode(const Works& m) {
+    Writer w;
+    if (m.whole) w.text(1, *m.whole);
+    for (const auto& stock : m.stocks) {
+        Writer s;
+        s.uint_if(1, stock.works);
+        s.uint_if(2, stock.cargo);
+        s.uint_if(3, stock.mass);
+        w.message(2, s);
+    }
+    return w.take();
+}
+
+std::optional<Works> decode_works(const ByteView body) {
+    Works m;
+    Reader r(body);
+    while (r.next()) {
+        switch (r.field()) {
+        case 1: m.whole = r.text(); break;
+        case 2: {
+            WorksStock stock;
+            Reader s = r.message();
+            while (s.next()) {
+                switch (s.field()) {
+                case 1: stock.works = static_cast<std::uint32_t>(s.uint()); break;
+                case 2: stock.cargo = static_cast<std::uint32_t>(s.uint()); break;
+                case 3: stock.mass = s.uint(); break;
+                default: break;
+                }
+            }
+            if (!s.ok()) return std::nullopt;
+            m.stocks.push_back(stock);
             break;
         }
         default: break;

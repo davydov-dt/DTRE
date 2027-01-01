@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The Track window's turnouts by their parameters (docs/editor.md stage 5,
 // part 5): the frog's mark, the switch curve's radius, the lengths and the
 // gauge give a turnout (track/turnout.hpp), saved as an own piece of the

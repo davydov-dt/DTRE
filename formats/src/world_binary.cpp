@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // MSTS world files (.w) in the binary SIMIS form (JINX0w0b), most often
 // zlib-packed (SIMISA@F): MSTS routes such as Malohitovka ship them so; RTS
 // routes are text. They are turned into the text form the world parser

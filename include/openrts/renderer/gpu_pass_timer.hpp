@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The GPU time of each of the frame's passes, from timestamp queries: what a
@@ -67,6 +71,13 @@ enum class GpuPass : std::uint8_t {
     wind_volume,      // the air round the eye solved (snow_wind.hpp)
     ray_reflect,      // the reflections by rays: traced, averaged over the frames, filtered (effects/ray_reflect)
     snow_light,       // the falling rain and snow lit once each, before the scene (WeatherParticleRenderer::light)
+    lamp_air,         // the lamps' and the signals' light in the air (LightShaftRenderer, lamp_air.hpp)
+    ground_mist,      // the morning's mist on the ground, marched at half the size (ground_mist.hpp)
+    ground_mist_over, // laid over the frame
+    mist_bare,        // the frame without the mist, for the auto exposure
+    wet_cover,        // the rain's shelters drawn from above and opened (wet_places.hpp)
+    wet_places,       // how wet each pixel's place is
+    side_mirrors,     // the scene in the trains' side mirrors (side_mirrors.hpp)
     count
 };
 inline constexpr std::size_t gpu_pass_count = static_cast<std::size_t>(GpuPass::count);

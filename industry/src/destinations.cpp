@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/industry/destinations.hpp>
 
 #include <algorithm>
@@ -52,9 +56,21 @@ void Destinations::look(const std::span<const Car> train) {
         if (car.id == 0) continue;
         const auto now = cars_.find(car.id);
         if (auto next = next_destination(industries(), route_->kinds, route_->objects,
-                                         {.cargo = car.cargo, .place = car.place, .now = now != cars_.end() ? now->second : Destination{}}, counts))
+                                         {.cargo = car.cargo, .place = car.place, .now = now != cars_.end() ? now->second : Destination{}, .freight = car.freight}, counts, random_))
             put(car.id, std::move(*next));
     }
+}
+
+void Destinations::set_exits(const simulation::TrackNetwork& network, const std::vector<Exit>& exits, const std::optional<std::pair<std::string, std::string>>& renamed) {
+    auto route = std::make_shared<RouteIndustries>(*route_);
+    route->industries.set_exits(network, exits);
+    route_ = std::move(route);
+    if (renamed) {
+        for (auto& [car, to] : cars_)
+            if (to.action == Action::leave && to.industry == renamed->first) to.industry = renamed->second;
+    }
+    going_.assign(industries().all().size(), 0u);
+    for (const auto& [_, to] : cars_) count(to, true);
 }
 
 void Destinations::restore(const std::uint64_t car, Destination destination) {
@@ -67,7 +83,9 @@ void Destinations::restore(const std::uint64_t car, Destination destination) {
 
 std::vector<Suitable> Destinations::choices(const Car& car) const {
     std::vector<Suitable> out;
-    if (!car.cargo || !car.cargo->loadable()) return out;
+    const bool known = car.cargo && car.cargo->loadable();
+    const auto exits = known || car.freight ? industries().suitable({}, Action::leave, car.place) : std::vector<Suitable>{};
+    if (!known) return exits;
     const auto spec = car_spec(*car.cargo, route_->kinds, route_->objects);
     // Asked with that work under way: one part loaded may still be filled up.
     for (const auto action : {Action::load, Action::unload}) {
@@ -75,11 +93,18 @@ std::vector<Suitable> Destinations::choices(const Car& car) const {
         const auto some = industries().suitable(spec, action, car.place);
         out.insert(out.end(), some.begin(), some.end());
     }
+    out.insert(out.end(), exits.begin(), exits.end());
     return out;
 }
 
 bool Destinations::send(const Car& car, const std::size_t industry, const Action action) {
-    if (car.id == 0 || !car.cargo || action == Action::none || industry >= industries().all().size()) return false;
+    if (car.id == 0 || action == Action::none || industry >= industries().all().size()) return false;
+    if (action == Action::leave) {
+        if (!industries().all()[industry].exit || !(car.freight || (car.cargo && car.cargo->loadable()))) return false;
+        put(car.id, {.action = action, .industry = industries().all()[industry].key, .by_hand = true, .loaded = car.cargo && !car.cargo->empty()});
+        return true;
+    }
+    if (!car.cargo) return false;
     if (next_action(*car.cargo, route_->kinds, action) != action) return false;
     if (!industries().suits(industry, car_spec(*car.cargo, route_->kinds, route_->objects), action)) return false;
     put(car.id, {.action = action, .industry = industries().all()[industry].key, .by_hand = true});
@@ -87,7 +112,7 @@ bool Destinations::send(const Car& car, const std::size_t industry, const Action
 }
 
 bool Destinations::leave_out(const Car& car) {
-    if (car.id == 0 || !car.cargo || !car.cargo->loadable()) return false;
+    if (car.id == 0 || !(car.freight || (car.cargo && car.cargo->loadable()))) return false;
     put(car.id, {.by_hand = true});
     return true;
 }
@@ -110,7 +135,10 @@ std::vector<std::uint64_t> Destinations::take_changed() {
 }
 
 std::string destination_line(const Destination& destination) {
-    std::string out = destination.action == Action::load ? "load" : destination.action == Action::unload ? "unload" : "none";
+    std::string out = destination.action == Action::load    ? "load"
+                      : destination.action == Action::unload ? "unload"
+                      : destination.action == Action::leave  ? destination.loaded ? "leave-loaded" : "leave"
+                                                             : "none";
     if (destination.action != Action::none && destination.industry.empty()) return out + " nowhere";
     out += destination.by_hand ? " hand" : " auto";
     if (destination.action != Action::none) out += " " + destination.industry;
@@ -128,6 +156,10 @@ std::optional<Destination> destination_from(const std::string_view line) {
     Destination out;
     if (what == "load") out.action = Action::load;
     else if (what == "unload") out.action = Action::unload;
+    else if (what == "leave" || what == "leave-loaded") {
+        out.action = Action::leave;
+        out.loaded = what != "leave";
+    }
     else if (what != "none") return std::nullopt;
     if (who == "nowhere") return out.action == Action::unload && key.empty() ? std::optional(out) : std::nullopt;
     if (who == "hand") out.by_hand = true;

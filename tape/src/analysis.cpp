@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/tape/analysis.hpp>
 
 #include <openrts/core/json5.hpp>
@@ -1610,6 +1614,19 @@ Severity severity_of(const Finding& finding, const std::vector<Rule>& rules) {
 }
 
 bool is_violation(const Finding& finding, const std::vector<Rule>& rules) { return severity_of(finding, rules) == Severity::violation; }
+
+std::string finding_value_text(const Finding& f, const std::vector<Rule>& rules) {
+    const std::string_view check = f.rule < rules.size() ? std::string_view(rules[f.rule].check) : std::string_view();
+    if (check == "overspeed" || check == "set_overspeed" || check == "klub_curve") return trf("+%.1f km/h", f.value);
+    if (check == "brake_steps" || check == "brake_efficiency" || check == "ep_check") return trf("%.2f kgf/cm2", f.value);
+    if (check == "brake_efficiency_due") return trf("%.1f km", f.value);
+    if (check == "brake_efficiency_profile") return trf("%+.1f per mille", f.value);
+    if (check == "brake_release") return f.value >= 0.0 ? trf("+%.2f kgf/cm2", f.value) : std::string();
+    if (check == "stop" || check == "epk_off" || check == "no_map" || check == "wheel_slip" || check == "wheel_slide" ||
+        check == "standing_unbraked" || check == "moving_unbraked" || check == "brake_test")
+        return duration_text(static_cast<std::size_t>(f.value));
+    return trf("%.0f km/h", f.value);
+}
 
 bool Rule::silent_for(const TrainKind kind) const {
     const auto* c = find_check(check);

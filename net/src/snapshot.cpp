@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/net/snapshot.hpp>
 
 #include <algorithm>
@@ -1357,6 +1361,13 @@ Bytes encode_openrts_car_cargo(const OpenrtsCarCargo& cargo) {
         w.f32(cargo.own->mass);
         w.f32(cargo.own->whole);
     }
+    if (cargo.pickup) {
+        w.u8('p');
+        w.u8(1);
+        w.i32(cargo.pickup->tile_x);
+        w.i32(cargo.pickup->tile_z);
+        w.u32(cargo.pickup->uid);
+    }
     return w.take();
 }
 
@@ -1381,7 +1392,8 @@ std::optional<OpenrtsCarCargo> decode_openrts_car_cargo(const ByteView body) {
         cargo.loads.push_back(std::move(load));
     }
     if (!r.ok()) return std::nullopt;
-    if (r.remaining() >= 16 && r.u8() == 'f' && r.u8() == 1) {
+    auto tail = r.remaining() >= 14 ? r.u8() : std::uint8_t{};
+    if (tail == 'f' && r.remaining() >= 15 && r.u8() == 1) {
         OpenrtsCarCargo::Own own;
         own.cargo = r.u16();
         own.volume = r.f32();
@@ -1393,6 +1405,14 @@ std::optional<OpenrtsCarCargo> decode_openrts_car_cargo(const ByteView body) {
             own.mass = std::clamp(own.mass, 0.0f, own.whole);
             cargo.own = own;
         }
+        tail = r.remaining() >= 14 ? r.u8() : std::uint8_t{};
+    }
+    if (tail == 'p' && r.remaining() >= 13 && r.u8() == 1) {
+        OpenrtsCarCargo::Pickup pickup;
+        pickup.tile_x = r.i32();
+        pickup.tile_z = r.i32();
+        pickup.uid = r.u32();
+        if (r.ok()) cargo.pickup = pickup;
     }
     return cargo;
 }

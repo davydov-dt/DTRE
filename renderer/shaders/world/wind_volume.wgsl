@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The air round the eye (renderer::snow_wind_volume, snow_wind.hpp): a
 // 64 × 32 × 64 m volume of 1 m cells that wraps round as the eye moves
 // (a cell kept in its texel while it stays in the volume; one coming in

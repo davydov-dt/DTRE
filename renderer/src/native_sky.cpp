@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/renderer/native_sky.hpp>
 #include <openrts/renderer/gpu_pass_timer.hpp>
 
@@ -261,9 +265,10 @@ float overcast_share(const float cover) {
 }
 
 constexpr std::uint64_t uniform_stride = 512;
-constexpr std::uint32_t uniform_slots = 9; // the frame, six probe faces, the table, the clouds
+constexpr std::uint32_t uniform_slots = 10; // the frame, six probe faces, the table, the clouds, a second view
 constexpr std::uint32_t table_slot = 7;
 constexpr std::uint32_t cloud_slot = 8;
+constexpr std::uint32_t second_slot = 9;
 // The clouds' texture: half the view's size each way, rgb their light, a
 // the light they let through.
 constexpr WGPUTextureFormat cloud_format = WGPUTextureFormat_RGBA16Float;
@@ -1320,6 +1325,22 @@ void NativeSky::render(const WGPURenderPassEncoder pass, const glm::mat4& projec
     impl.frame.eye[2] = 0.0f;
     if (slot == frame_slot) impl.clouds_this_frame = false;
     const std::uint32_t offset = slot * static_cast<std::uint32_t>(uniform_stride);
+    wgpuRenderPassEncoderSetPipeline(pass, impl.sky_pipelines[impl.frame.air_rayleigh[3] > 0.5f ? 0 : 1]);
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.sky_bindings[impl.cloud_current], 1, &offset);
+    wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+}
+
+void NativeSky::render_second(const WGPURenderPassEncoder pass, const glm::mat4& projection, const glm::mat4& view) {
+    if (!ready()) return;
+    auto& impl = *impl_;
+    const auto kept = impl.frame;
+    impl.frame.inverse_view_projection = glm::inverse(projection * glm::mat4{glm::mat3{view}});
+    impl.frame.clouds[3] = 0.0f;
+    impl.frame.eye[2] = frame_linear() ? 1.0f : 0.0f;
+    impl.frame.field[2] = 0.0f;
+    impl.write_slot(second_slot);
+    impl.frame = kept;
+    const std::uint32_t offset = second_slot * static_cast<std::uint32_t>(uniform_stride);
     wgpuRenderPassEncoderSetPipeline(pass, impl.sky_pipelines[impl.frame.air_rayleigh[3] > 0.5f ? 0 : 1]);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, impl.sky_bindings[impl.cloud_current], 1, &offset);
     wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);

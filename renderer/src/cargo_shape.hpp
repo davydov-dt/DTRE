@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Builds the cargo pile and stream models (openrts/renderer/cargo_shape.hpp).
@@ -18,5 +22,7 @@ struct CargoShape {
 };
 
 [[nodiscard]] CargoShape build_cargo_shape(const core::VirtualPath& path);
+// An open store's heap (`.storeheap`), by its transfer and the terrain.
+[[nodiscard]] CargoShape build_store_heap(const core::Vfs& vfs, const core::VirtualPath& path);
 
 } // namespace openrts::renderer

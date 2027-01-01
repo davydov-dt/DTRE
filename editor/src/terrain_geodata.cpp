@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Relief from geodata (docs/editor.md, stage 7): the Ground window's mode
 // "Relief from geodata" (tiles clicked or dragged over in the Edit picture),
 // the map window (a point or a box chosen on OpenStreetMap's map), their
@@ -353,8 +357,29 @@ bool TerrainTools::geodata_busy() const {
     return geo_->loader->busy();
 }
 
+// Its only ground a new project's tile as it was made: flat, under the grid of metres.
+bool TerrainTools::first_ground_alone() const {
+    if (!frame_.project) return false;
+    const auto start = start_tile();
+    const auto folder = msts_tiles_folder();
+    if (ground_tiles(*frame_.project, folder) != std::vector<TerrainKey>{start}) return false;
+    for (const auto& [x, z] : tiles_.keys())
+        if (TerrainKey{x, z} != start && tiles_.held(x, z).value_or(false)) return false;
+    const auto* tile = tiles_.loaded(start.first, start.second);
+    std::shared_ptr<assets::TerrainTile> read;
+    if (!tile) {
+        read = const_cast<TerrainTools*>(this)->tiles_.shared(start.first, start.second);
+        tile = read.get();
+    }
+    if (!tile || tile->layers.size() != 1 || !tile->weights[0].empty() || !tile->holes.empty() || tile->water || !tile->patches.empty()) return false;
+    const auto& material = tile->layers.front().material;
+    if (material.substr(material.rfind('/') + 1) != project::ground_grid_material) return false;
+    return std::all_of(tile->heights.begin(), tile->heights.end(), [&](const std::uint16_t h) { return h == tile->heights.front(); });
+}
+
 bool TerrainTools::project_without_ground() const {
     if (!frame_.project) return false;
+    if (first_ground_alone()) return true;
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(frame_.project->terrain(), ec))
         if (core::fold_case(core::path_text(entry.path().filename())).ends_with(".terrain.json5")) return false;

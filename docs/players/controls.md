@@ -98,6 +98,7 @@ In the chair, Enter rises at the desk and sits back down, as in RTS.
 | Forward side mouse button (hold) | talk on the radio (another key can be chosen in the chat's "Voice settings") |
 | Right Ctrl (hold) | talk aloud: heard within 50 m |
 | Delete | a call on the radio: a tone for those who would hear you |
+| Shift+Delete | the radio's channel: train or station |
 
 ## Gamepad
 

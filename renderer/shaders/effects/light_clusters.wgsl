@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Each cluster (a screen tile between two depths, as a view-space box) gets
 // the lights whose spheres reach it and, a cone's (headlights, searchlights,
 // lamps shining down), whose cone does: the brightest there, at most

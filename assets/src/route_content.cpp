@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/assets/route_content.hpp>
 #include <openrts/core/guarded_job.hpp>
 
@@ -286,6 +290,7 @@ struct RouteContent::Impl {
     // The editor's live tiles (set_live).
     bool live = false;
     std::map<TileKey, std::shared_ptr<const formats::WorldTile>> live_tiles;
+    std::map<TileKey, std::map<std::uint32_t, std::shared_ptr<const formats::StructureShape>>> live_structures; // by the UiD, told since the tile was set
     std::uint64_t revision = 0;
 
     // A live tile's WORLD name listed.
@@ -410,6 +415,7 @@ void RouteContent::set_live(const bool on) {
     if (impl_->live == on) return;
     impl_->live = on;
     if (!on) impl_->live_tiles.clear();
+    impl_->live_structures.clear();
     impl_->scanned = false;
     ++impl_->revision;
 }
@@ -418,10 +424,29 @@ void RouteContent::set_live_tile(const std::int32_t tile_x, const std::int32_t t
     const std::lock_guard lock(impl_->mutex);
     if (!impl_->live) return;
     impl_->scan();
+    impl_->live_structures.erase({tile_x, tile_z});
     if (tile) impl_->live_tiles[{tile_x, tile_z}] = std::move(tile);
     else impl_->live_tiles.erase({tile_x, tile_z});
     impl_->list_live();
     ++impl_->revision;
+}
+
+void RouteContent::set_live_structure(const std::int32_t tile_x, const std::int32_t tile_z, const std::uint32_t uid,
+                                      std::shared_ptr<const formats::StructureShape> shape) {
+    const std::lock_guard lock(impl_->mutex);
+    if (!impl_->live) return;
+    if (shape) impl_->live_structures[{tile_x, tile_z}][uid] = std::move(shape);
+    else if (const auto it = impl_->live_structures.find({tile_x, tile_z}); it != impl_->live_structures.end()) it->second.erase(uid);
+}
+
+std::shared_ptr<const formats::StructureShape> RouteContent::live_structure(const core::VirtualPath& world_file, const std::uint32_t uid) const {
+    const auto key = formats::parse_world_tile_name(world_file.filename());
+    if (!key) return nullptr;
+    const std::lock_guard lock(impl_->mutex);
+    const auto tile = impl_->live_structures.find(*key);
+    if (tile == impl_->live_structures.end()) return nullptr;
+    const auto it = tile->second.find(uid);
+    return it == tile->second.end() ? nullptr : it->second;
 }
 
 void RouteContent::clear_live() { set_live(false); }
@@ -469,6 +494,18 @@ std::map<RouteContent::TileKey, core::VirtualPath> RouteContent::world_tiles() c
     impl_->scan();
     impl_->check_track();
     return impl_->files;
+}
+
+std::set<RouteContent::TileKey> RouteContent::block_tiles() const {
+    std::set<TileKey> out;
+    const auto folder = impl_->route.resolve(std::string_view("Blocks"));
+    if (!folder) return out;
+    for (const auto& entry : impl_->vfs->list(*folder)) {
+        int x = 0, z = 0, end = 0;
+        const std::string name(entry.path.filename());
+        if (!entry.directory && std::sscanf(name.c_str(), "%d_%d_%*d.s.orc%n", &x, &z, &end) == 2 && end == static_cast<int>(name.size())) out.emplace(x, z);
+    }
+    return out;
 }
 
 std::optional<core::VirtualPath> RouteContent::world_tile_file(const std::int32_t tile_x, const std::int32_t tile_z) const {
@@ -605,10 +642,9 @@ RouteContent::Stats RouteContent::stats() const {
     return impl_->stats;
 }
 
-std::vector<formats::WorldObjectPlacement> level_crossing_objects(const core::Vfs& vfs, const core::VirtualPath& route, const formats::TrackDatabase& tdb) {
-    std::set<RouteContent::TileKey> tiles;
-    for (const auto& item : tdb.items)
-        if (item.kind == formats::TrackItemKind::level_crossing && item.has_position) tiles.emplace(item.tile_x, item.tile_z);
+namespace {
+
+std::vector<formats::WorldObjectPlacement> objects_of(const core::Vfs& vfs, const core::VirtualPath& route, const std::set<std::pair<std::int32_t, std::int32_t>>& tiles, const formats::WorldObjectKind kind) {
     std::vector<formats::WorldObjectPlacement> out;
     if (tiles.empty()) return out;
     const auto content = RouteContent::open(vfs, route);
@@ -617,9 +653,22 @@ std::vector<formats::WorldObjectPlacement> level_crossing_objects(const core::Vf
         if (!file) continue;
         auto tile = content->read_world_tile(*file);
         for (auto& object : tile.objects)
-            if (object.kind == formats::WorldObjectKind::level_crossing) out.push_back(std::move(object));
+            if (object.kind == kind) out.push_back(std::move(object));
     }
     return out;
+}
+
+} // namespace
+
+std::vector<formats::WorldObjectPlacement> level_crossing_objects(const core::Vfs& vfs, const core::VirtualPath& route, const formats::TrackDatabase& tdb) {
+    std::set<std::pair<std::int32_t, std::int32_t>> tiles;
+    for (const auto& item : tdb.items)
+        if (item.kind == formats::TrackItemKind::level_crossing && item.has_position) tiles.emplace(item.tile_x, item.tile_z);
+    return objects_of(vfs, route, tiles, formats::WorldObjectKind::level_crossing);
+}
+
+std::vector<formats::WorldObjectPlacement> signal_objects(const core::Vfs& vfs, const core::VirtualPath& route, const std::set<std::pair<std::int32_t, std::int32_t>>& tiles) {
+    return objects_of(vfs, route, tiles, formats::WorldObjectKind::signal);
 }
 
 } // namespace openrts::assets

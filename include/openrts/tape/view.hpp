@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstddef>
@@ -37,6 +41,9 @@ struct ViewHost {
     std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)> choose_export;
     // "Open a file…" (unset: no such button).
     std::function<std::optional<std::filesystem::path>()> choose_open;
+    // "Send for decoding" for the tape shown, not the one rolling (a network
+    // game whose server takes tapes; unset: no such button).
+    std::function<void(const std::filesystem::path&)> hand_in;
     bool standalone = false; // the program of its own: the list rescanned now and then
 };
 
@@ -45,7 +52,8 @@ enum class Panel : std::uint8_t { findings, table, rules };
 class TapeViewer {
 public:
     // A tape to show (dropped, from the command line, the list): its
-    // journal (_openrts.csv) opens its tape.
+    // journal (_openrts.csv) opens its tape, a tape handed in for decoding
+    // (_trainlog.zip) is unpacked into the system's temporary folder.
     void open(const std::filesystem::path& file);
     // Into the current ImGui window.
     void draw(const ViewHost& host);
@@ -101,7 +109,6 @@ private:
     [[nodiscard]] double axis_end() const;
     [[nodiscard]] double& scale() noexcept { return axis_ == Axis::path ? metres_px_ : seconds_px_; }
     [[nodiscard]] std::size_t line_at(double axis) const;
-    [[nodiscard]] std::string value_text(const Finding& finding) const;
     [[nodiscard]] std::string kind_text() const;
     void draw_kind();
 

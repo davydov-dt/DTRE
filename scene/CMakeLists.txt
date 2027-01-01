@@ -3,6 +3,7 @@
 add_library(openrts_scene STATIC
     src/scene.cpp
     src/scene_file.cpp
-    src/prefab.cpp)
+    src/prefab.cpp
+    src/block.cpp)
 openrts_configure_target(openrts_scene)
 target_link_libraries(openrts_scene PUBLIC openrts_reflect)

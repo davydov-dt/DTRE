@@ -1,5 +1,10 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "catenary_tools.hpp"
 
+#include "catenary_common.hpp"
 #include "track_object_common.hpp"
 #include "track_object_tools.hpp"
 
@@ -22,7 +27,7 @@ namespace json5 = core::json5;
 namespace look = ui::look;
 using ui::tr;
 using ui::trf;
-using namespace objects_common;
+using namespace catenary_common;
 using track::CatenaryCurrent;
 using track::CatenaryLaid;
 using track::CatenaryPost;
@@ -32,18 +37,6 @@ using track::TrackSpot;
 
 namespace {
 
-constexpr ImU32 colour_edge = IM_COL32(8, 14, 22, 150);
-constexpr ImU32 colour_bad = IM_COL32(228, 82, 72, 255);
-constexpr ImU32 colour_white = IM_COL32(255, 255, 255, 255);
-constexpr float label_share = 0.46f;     // the window's labels, of its width
-constexpr double shown_within = 2500.0;  // m: a stretch's masts drawn this near the camera
-constexpr double pole_over = 0.8;        // m: a mast's top over the messenger
-constexpr float drag_pixels = 4.0f;      // the mouse moved this far with the button down is a drag
-constexpr float pole_pixels = 8.0f;      // this near a mast takes it
-constexpr double least_apart = 5.0;      // m: a mast put by hand from its neighbours
-
-TrackSpot spot(const CatenarySupport& support) { return {support.track.id, support.path, support.distance}; }
-
 std::vector<CatenarySupport> held_of(const track::TrackCatenary& line) {
     std::vector<CatenarySupport> held;
     for (const auto& support : line.supports)
@@ -51,22 +44,9 @@ std::vector<CatenarySupport> held_of(const track::TrackCatenary& line) {
     return held;
 }
 
-void put_settings(track::TrackCatenary& line, const CatenarySettings& s) {
-    line.mast.path = s.mast;
-    line.mast_turn = s.mast_turn;
-    line.brackets = s.brackets;
-    line.side = s.side;
-    line.span = s.span;
-    line.height = s.height;
-    line.away = s.away;
-    line.drop = s.drop;
-    line.current = s.current;
-    line.wires = s.wires;
-}
-
 track::CatenaryForm form_of(const CatenarySettings& settings) {
     track::TrackCatenary line;
-    put_settings(line, settings);
+    put_catenary_settings(line, settings);
     return track::catenary_form(line);
 }
 
@@ -130,76 +110,6 @@ CatenarySettings settings_from(const json5::Value& value, CatenarySettings s) {
     return clamped(s);
 }
 
-// ---- The picture ----
-
-struct Pole {
-    glm::dvec3 foot{0.0}, top{0.0};
-};
-Pole pole_of(const CatenaryPost& post, const track::CatenaryForm& form) {
-    const auto at = track::mast_place(post, form);
-    return {at - glm::dvec3(0.0, 0.5, 0.0), at + glm::dvec3(0.0, form.height + form.drop + pole_over, 0.0)};
-}
-
-// How near the mouse is to a mast in the picture, pixels.
-float pixels_to(const Picture& picture, const Pole& pole, const ImVec2 mouse) {
-    const auto a = picture.at(pole.foot), b = picture.at(pole.top);
-    if (!a || !b) return 1e9f;
-    const float x = b->x - a->x, y = b->y - a->y, square = x * x + y * y;
-    const float t = square > 0.0f ? std::clamp(((mouse.x - a->x) * x + (mouse.y - a->y) * y) / square, 0.0f, 1.0f) : 0.0f;
-    return pixels_between(mouse, {a->x + x * t, a->y + y * t});
-}
-
-void draw_segment(ImDrawList* list, const Picture& picture, const glm::dvec3& a, const glm::dvec3& b, const ImU32 colour, const float width) {
-    const auto from = picture.at(a), to = picture.at(b);
-    if (from && to) list->AddLine(*from, *to, colour, width);
-}
-
-// A mast as a column `metres` thick, a line at least from far off.
-void draw_pole(ImDrawList* list, const Picture& picture, const Pole& pole, const ImU32 colour, const bool edge) {
-    const auto a = picture.at(pole.foot), b = picture.at(pole.top);
-    if (!a || !b) return;
-    const float tall = pixels_between(*a, *b);
-    const float width = std::clamp(tall * 0.4f / static_cast<float>(pole.top.y - pole.foot.y), 2.0f, 14.0f);
-    if (edge) list->AddLine(*a, *b, colour_edge, width + 3.0f);
-    list->AddLine(*a, *b, colour, width);
-}
-
-void draw_wires(ImDrawList* list, const Picture& picture, const std::span<const CatenaryPost> posts, const track::CatenaryForm& form, const ImU32 colour) {
-    for (std::size_t i = 0; i + 1 < posts.size(); ++i) {
-        const double away = (std::min)(glm::length(posts[i].pose.position - picture.eye), glm::length(posts[i + 1].pose.position - picture.eye));
-        if (away > shown_within) continue;
-        const auto span = track::catenary_span(posts[i], posts[i + 1], form);
-        constexpr int parts = 24; // one end may be behind the camera
-        for (const auto& wire : span.contact)
-            for (int k = 0; k < parts && !wire.empty(); ++k)
-                draw_segment(list, picture, glm::mix(wire.front(), wire.back(), k / double(parts)), glm::mix(wire.front(), wire.back(), (k + 1) / double(parts)),
-                             colour, 1.8f);
-        for (std::size_t k = 1; k < span.messenger.size(); ++k) draw_segment(list, picture, span.messenger[k - 1], span.messenger[k], colour, 1.8f);
-        if (away < 300.0)
-            for (const auto& dropper : span.droppers) draw_segment(list, picture, dropper[0], dropper[1], colour, 1.0f);
-    }
-}
-
-// A stretch not placed yet: its masts, brackets and wires.
-void draw_line(ImDrawList* list, const Picture& picture, const std::span<const CatenaryPost> posts, const track::CatenaryForm& form,
-               const std::span<const std::size_t> bad) {
-    draw_wires(list, picture, posts, form, colour_new);
-    for (std::size_t i = 0; i < posts.size(); ++i) {
-        if (glm::length(posts[i].pose.position - picture.eye) > shown_within) continue;
-        const bool wrong = std::find(bad.begin(), bad.end(), i) != bad.end();
-        const auto pole = pole_of(posts[i], form);
-        if (!posts[i].anchor)
-            draw_segment(list, picture, pole.top - glm::dvec3(0.0, pole_over, 0.0), track::over_track(posts[i].pose, 0.0, form.height + form.drop), colour_new, 1.8f);
-        draw_pole(list, picture, pole, wrong ? colour_bad : colour_new, true);
-    }
-}
-
-void draw_end(ImDrawList* list, const ImVec2 at, const ImU32 colour, const bool held) {
-    const float half = held ? 8.0f : 6.0f;
-    list->AddRectFilled({at.x - half, at.y - half}, {at.x + half, at.y + half}, colour, 2.0f);
-    list->AddRect({at.x - half, at.y - half}, {at.x + half, at.y + half}, colour_white, 2.0f, 0, 2.0f);
-}
-
 std::string laid_text(const CatenaryLaid& laid) { return trf("%zu masts, %s", laid.supports.size(), length_text(laid.length).c_str()); }
 
 std::string fault_text(const track::CatenaryFault& fault) {
@@ -224,35 +134,20 @@ std::optional<double> nearest_along(const track::TrackWay& way, const glm::dvec3
     return best;
 }
 
-template <typename T, std::size_t n>
-bool choice_row(const char* label, const char* id, const std::array<std::pair<const char*, T>, n>& words, T& value) {
-    look::form_row(label);
-    const char* now = words.front().first;
-    for (const auto& [word, v] : words)
-        if (v == value) now = word;
-    bool given = false;
-    if (ImGui::BeginCombo(id, now)) {
-        for (const auto& [word, v] : words)
-            if (ImGui::Selectable(word, v == value) && v != value) {
-                value = v;
-                given = true;
-            }
-        ImGui::EndCombo();
-    }
-    return given;
-}
-
-// A number given: Enter, a step, or the field left.
-bool number_row(const char* label, const char* id, double& value, const double step, const double fast, const char* format) {
-    const double was = value;
-    look::form_row(label);
-    ImGui::InputDouble(id, &value, step, fast, format);
-    const bool given = ImGui::IsItemDeactivatedAfterEdit() || (ImGui::IsItemEdited() && !ImGui::IsItemActive());
-    if (!given) value = was;
-    return given && value != was;
-}
-
 } // namespace
+
+void put_catenary_settings(track::TrackCatenary& line, const CatenarySettings& s) {
+    line.mast.path = s.mast;
+    line.mast_turn = s.mast_turn;
+    line.brackets = s.brackets;
+    line.side = s.side;
+    line.span = s.span;
+    line.height = s.height;
+    line.away = s.away;
+    line.drop = s.drop;
+    line.current = s.current;
+    line.wires = s.wires;
+}
 
 CatenarySettings catenary_settings(const track::TrackCatenary& line) {
     return {.mast = line.mast.path, .mast_turn = line.mast_turn, .brackets = line.brackets, .side = line.side, .span = line.span, .height = line.height,
@@ -340,7 +235,12 @@ const CatenaryTools::Preview& CatenaryTools::preview(const TrackSpot& from, cons
     }
     Preview p{.from = from, .to = to, .settings = settings, .held = {held.begin(), held.end()}, .but = but, .revision = revision};
     p.laid = lay(from, to, settings, held, but);
-    if (p.laid.ok()) p.posts = track::catenary_posts(*objects_.track_scene(), p.laid.supports, objects_.pieces()).posts;
+    if (p.laid.ok()) {
+        track::TrackCatenary line;
+        put_catenary_settings(line, settings);
+        take_points(line);
+        p.posts = track::catenary_posts(*objects_.track_scene(), p.laid.supports, objects_.pieces(), &line).posts;
+    }
     p.at = std::chrono::steady_clock::now();
     p.took_ms = std::chrono::duration<double, std::milli>(p.at - now).count();
     preview_ = std::move(p);
@@ -385,14 +285,18 @@ std::optional<ObjectKey> CatenaryTools::draw(const TrackSpot& from, const TrackS
         return std::nullopt;
     }
     std::set<std::string> names;
+    std::size_t drawn = 0;
     for (const auto* object : s->ordered())
-        if (track::is_catenary_object(*object)) names.insert(object->name);
+        if (const auto* other = object->get<track::TrackCatenary>()) {
+            names.insert(object->name);
+            if (other->supports.size() != 1) ++drawn;
+        }
     if (name.empty()) {
         const auto start = objects_.train_paths().name_near(laid.supports.front().place), end = objects_.train_paths().name_near(laid.supports.back().place);
         if (!start.empty() && !end.empty() && start != end) name = trf("Contact line %s", (start + " — " + end).c_str());
         if (names.contains(name)) name.clear();
     }
-    for (std::size_t n = names.size() + 1; name.empty(); ++n)
+    for (std::size_t n = drawn + 1; name.empty(); ++n)
         if (const auto numbered = trf("Contact line %zu", n); !names.contains(numbered)) name = numbered;
     const auto before = world->track_revision();
     const auto key = world->make_object(SceneKey::track_scene(), name);
@@ -403,7 +307,8 @@ std::optional<ObjectKey> CatenaryTools::draw(const TrackSpot& from, const TrackS
         return std::nullopt;
     }
     auto& line = object->add<track::TrackCatenary>();
-    put_settings(line, asked);
+    put_catenary_settings(line, asked);
+    take_points(line);
     line.supports = std::move(laid.supports);
     track::follow_catenary(*object, objects_.pieces());
     world->changed(SceneKey::track_scene());
@@ -430,7 +335,27 @@ std::string CatenaryTools::edit(const ObjectKey& key, const std::function<void(s
 
 std::string CatenaryTools::set_ends(const ObjectKey& key, const TrackSpot& from, const TrackSpot& to) {
     const auto* line = line_of(key);
-    if (!line) return tr("Not a contact line.");
+    if (!line || line->supports.empty()) return tr("Not a contact line.");
+    // An end put by hand moves alone: no mast is placed anew for it.
+    const bool first = from != spot(line->supports.front()), last = to != spot(line->supports.back());
+    if ((first && line->supports.front().held) || (last && line->supports.back().held)) {
+        for (const bool end : {false, true}) {
+            if (!(end ? last : first)) continue;
+            if (!(end ? line_of(key)->supports.back() : line_of(key)->supports.front()).held) {
+                const auto& now = line_of(key)->supports;
+                if (const auto error = set_ends(key, end ? spot(now.front()) : from, end ? to : spot(now.back())); !error.empty()) return error;
+                continue;
+            }
+            std::string error;
+            const auto place = at_spot(end ? to : from);
+            const auto put = place ? moved_end(key, end, *place, error) : std::nullopt;
+            if (!put) return error.empty() ? std::string(tr("No track there.")) : error;
+            if (error = edit(key, [&](scene::Object&, track::TrackCatenary& l) { (end ? l.supports.back() : l.supports.front()) = *put; }, tr("Move a contact line's end"));
+                !error.empty())
+                return error;
+        }
+        return {};
+    }
     auto laid = lay(from, to, catenary_settings(*line), held_of(*line), key.id);
     if (!laid.ok()) return catenary_problem_text(laid);
     return edit(key, [&](scene::Object&, track::TrackCatenary& l) { l.supports = std::move(laid.supports); }, tr("Move a contact line's end"));
@@ -442,7 +367,7 @@ std::string CatenaryTools::set_settings(const ObjectKey& key, const CatenarySett
     const auto asked = clamped(settings), was = catenary_settings(*line);
     if (asked == was) return {};
     auto supports = line->supports;
-    if (!same_places(asked, was) && supports.size() > 1) {
+    if (!same_places(asked, was) && supports.size() > 1 && !catenary_by_hand(*line)) {
         auto laid = lay(spot(supports.front()), spot(supports.back()), asked, held_of(*line), key.id);
         if (!laid.ok()) return catenary_problem_text(laid);
         supports = std::move(laid.supports);
@@ -450,7 +375,8 @@ std::string CatenaryTools::set_settings(const ObjectKey& key, const CatenarySett
     return edit(
         key,
         [&](scene::Object&, track::TrackCatenary& l) {
-            put_settings(l, asked);
+            put_catenary_settings(l, asked);
+            if (asked.mast != was.mast) take_points(l);
             l.supports = std::move(supports);
         },
         tr("Change a contact line's settings"));
@@ -463,16 +389,24 @@ std::string CatenaryTools::set_name(const ObjectKey& key, const std::string& nam
 std::string CatenaryTools::lay_again(const ObjectKey& key) {
     const auto* line = line_of(key);
     if (!line || line->supports.size() < 2) return tr("Not a contact line.");
+    if (catenary_by_hand(*line)) return {};
     auto laid = lay(spot(line->supports.front()), spot(line->supports.back()), catenary_settings(*line), held_of(*line), key.id);
     if (!laid.ok()) return catenary_problem_text(laid);
     if (laid.supports == line->supports) return {};
     return edit(key, [&](scene::Object&, track::TrackCatenary& l) { l.supports = std::move(laid.supports); }, tr("Place a contact line's masts again"));
 }
 
-std::optional<CatenarySupport> CatenaryTools::moved(const ObjectKey& key, const std::size_t mast, const glm::dvec3& point) {
+std::optional<CatenarySupport> CatenaryTools::moved(const ObjectKey& key, const std::size_t mast, const glm::dvec3& point, std::string& error) {
     const auto* line = line_of(key);
-    if (!line || mast == 0 || mast + 1 >= line->supports.size()) return std::nullopt;
+    if (!line || mast >= line->supports.size()) return std::nullopt;
     const auto& now = line->supports[mast];
+    if (line->supports.size() == 1) return moved_alone(key, point, error);
+    if (mast == 0 || mast + 1 == line->supports.size()) {
+        const auto place = now.held ? objects_.track_place(point, objects_.reach) : std::nullopt;
+        if (!place) error = now.held ? trf("No track within %.0f m.", objects_.reach) : std::string(tr("The line's end: the stretch is laid again with it."));
+        return place ? moved_end(key, mast != 0, *place, error) : std::nullopt;
+    }
+    error = tr("No rails between its neighbours.");
     const auto way = ways()->find(spot(line->supports[mast - 1]), spot(line->supports[mast + 1]), 1000.0);
     if (!way || way->length < least_apart * 2.0) return std::nullopt;
     const auto along = nearest_along(*way, point);
@@ -480,15 +414,22 @@ std::optional<CatenarySupport> CatenaryTools::moved(const ObjectKey& key, const 
     const double s = std::clamp(*along, least_apart, way->length - least_apart);
     const int side = now.side == track::TrackSide::left ? -1 : 1;
     const auto room = ground(key.id).room(*way, s, side, line->away, true);
-    auto put = track::catenary_support(way->place(s), {side, room.stand ? room.stand->away : now.away});
-    put.away = std::round(put.away * 100.0) / 100.0;
+    const auto there = track::catenary_support(way->place(s), {side, room.stand ? room.stand->away : now.away});
+    auto put = now; // its look with it
+    put.track = there.track;
+    put.path = there.path;
+    put.distance = there.distance;
+    put.place = there.place;
+    put.away = std::round(there.away * 100.0) / 100.0;
     put.held = true;
+    error.clear();
     return put;
 }
 
 std::string CatenaryTools::move_mast(const ObjectKey& key, const std::size_t mast, const glm::dvec3& point) {
-    const auto put = moved(key, mast, point);
-    if (!put) return tr("No rails between its neighbours.");
+    std::string error;
+    const auto put = moved(key, mast, point, error);
+    if (!put) return error.empty() ? std::string(tr("Not a contact line.")) : error;
     return edit(key, [&](scene::Object&, track::TrackCatenary& l) { l.supports[mast] = *put; }, tr("Move a contact line's mast"));
 }
 
@@ -501,7 +442,7 @@ std::string CatenaryTools::set_mast(const ObjectKey& key, const std::size_t mast
             auto& support = l.supports[mast];
             support.side = side;
             support.away = std::round(std::clamp(away, track::catenary_away_least, track::catenary_away_most) * 100.0) / 100.0;
-            support.held = mast != 0 && mast + 1 != l.supports.size();
+            support.held = support.held || (mast != 0 && mast + 1 != l.supports.size());
         },
         tr("Move a contact line's mast"));
 }
@@ -522,6 +463,8 @@ std::string CatenaryTools::free_mast(const ObjectKey& key, const std::size_t mas
 void CatenaryTools::leave() {
     if (!start_) taken_.reset();
     grab_.reset();
+    point_grab_.reset();
+    chain_.clear();
     preview_.reset();
     mast_.reset();
     has_mouse_ = false;
@@ -554,7 +497,15 @@ void CatenaryTools::draw_chosen(const ImVec2 pos, const ImVec2 size) {
 }
 
 bool CatenaryTools::escape() {
-    if (mast_ && !grab_) {
+    if (point_grab_) {
+        point_grab_.reset();
+        return true;
+    }
+    if (!chain_.empty()) {
+        chain_.clear();
+        return true;
+    }
+    if (const auto key = mast_ && !grab_ ? chosen() : std::nullopt; key && line_of(*key)->supports.size() > 1) {
         mast_.reset();
         return true;
     }
@@ -563,9 +514,14 @@ bool CatenaryTools::escape() {
 
 bool CatenaryTools::line_key(const bool again) {
     if (objects_.frame_.tool != Tool::track_objects || objects_.placing != TrackPlacing::catenary) return false;
-    if (grab_) {
-        if (!again) grab_.reset();
+    if (grab_ || point_grab_) {
+        if (!again) grab_.reset(), point_grab_.reset();
         return true;
+    }
+    // "Hang": the first mast let go; past it the last span goes with the project's step.
+    if (!again && !chain_.empty()) {
+        chain_.pop_back();
+        return chain_.empty();
     }
     if (again) {
         if (!taken_) return start_.has_value();
@@ -615,7 +571,8 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
     const auto key = chosen();
     if (key != mast_of_) mast_.reset();
     mast_of_ = key;
-    const bool busy = grab_ || start_;
+    if (key && line_of(*key)->supports.size() == 1) mast_ = 0; // the one there is
+    const bool busy = grab_ || start_ || point_grab_;
     float nearest = pole_pixels;
     std::optional<std::pair<ObjectKey, std::size_t>> under; // a stretch's mast (its support's index)
     for (const auto* object : s->ordered()) {
@@ -629,7 +586,7 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
             if (glm::length(posts[i].pose.position - picture.eye) > shown_within) continue;
             const auto pole = pole_of(posts[i], now.form);
             const auto index = now.posts.of[i];
-            const bool end = posts[i].anchor;
+            const bool end = posts.size() > 1 && (i == 0 || i + 1 == posts.size());
             const bool held = taken && mast_ == index;
             if (taken && !grab_) {
                 if (held) draw_pole(list, picture, pole, colour_chosen, true);
@@ -637,14 +594,26 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
                 if (const auto at = picture.at(pole.foot); at && !end)
                     list->AddCircleFilled(*at, held ? 5.0f : 3.0f, object->get<track::TrackCatenary>()->supports[index].held ? colour_new : colour_chosen);
             }
+            float ring = 1e9f;
+            if (mode == CatenaryMode::hang && (end || posts.size() == 1)) // the wires may go on from it
+                if (const auto at = picture.at(track::messenger_place(posts[i], now.form))) {
+                    ring = pixels_between(*at, io.MousePos) - 5.5f;
+                    list->AddCircleFilled(*at, 4.5f, colour_edge);
+                    list->AddCircle(*at, 5.5f, colour_white, 0, 2.0f);
+                }
             if (!hovered || busy) continue;
-            float pixels = pixels_to(picture, pole, io.MousePos);
+            float pixels = (std::min)(ring, pixels_to(picture, pole, io.MousePos));
             if (taken && end)
                 if (const auto at = picture.at(on_rails(posts[i].pose))) pixels = (std::min)(pixels, pixels_between(*at, io.MousePos) - 4.0f);
             if (pixels >= nearest) continue;
             nearest = pixels;
             under = {of, index};
         }
+    }
+
+    if (mode != CatenaryMode::hang && !grab_ && !start_ && points_in_picture(hovered, key, say, picture)) {
+        has_mouse_ = true;
+        return;
     }
 
     // A mast held: moved along the track; an end: the stretch laid again.
@@ -673,7 +642,7 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
             if (released) grab_.reset();
             return;
         }
-        if (first || last) {
+        if ((first || last) && !line->supports[index].held) {
             const TrackSpot to{place->track, place->path, place->distance};
             const auto from_end = first ? to : spot(line->supports.front()), to_end = last ? to : spot(line->supports.back());
             const auto& now = preview(from_end, to_end, catenary_settings(*line), held_of(*line), key->id);
@@ -688,24 +657,29 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
             }
             return;
         }
-        const auto put = moved(*key, index, *cursor);
+        std::string error;
+        const auto put = moved(*key, index, *cursor, error);
         if (!put) {
-            say(tr("No rails between its neighbours."));
+            say(error);
             if (released) grab_.reset();
             return;
         }
         auto supports = line->supports;
         supports[index] = *put;
-        const auto posts = track::catenary_posts(*s, supports, objects_.pieces()).posts;
+        const auto posts = track::catenary_posts(*s, supports, objects_.pieces(), line).posts;
         const auto form = track::catenary_form(*line);
         draw_wires(list, picture, posts, form, colour_new);
-        if (index < posts.size()) {
+        if (posts.size() == 1) {
+            draw_line(list, picture, posts, form, {});
+            say(trf("%.2f m from the track's axis", put->away));
+        } else if (index < posts.size()) {
+            draw_bracket(list, picture, posts[index], form, colour_new);
             draw_pole(list, picture, pole_of(posts[index], form), colour_new, true);
             // The spans beside it, and what they may be there.
-            const double before = glm::length(posts[index].pose.position - posts[index - 1].pose.position);
+            const double before = first ? 0.0 : glm::length(posts[index].pose.position - posts[index - 1].pose.position);
             const double after = index + 1 < posts.size() ? glm::length(posts[index + 1].pose.position - posts[index].pose.position) : 0.0;
             const double most = track::catenary_span_for(posts[index].pose.curvature);
-            auto text = trf("Spans %.0f and %.0f m", before, after);
+            auto text = first || last ? trf("Span %.0f m", before + after) : trf("Spans %.0f and %.0f m", before, after);
             if ((std::max)(before, after) > most * 1.05 + 0.5) text += "\n" + trf("%.0f m at most there", most);
             say(text);
         }
@@ -750,14 +724,30 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
         return;
     }
 
+    if (mode == CatenaryMode::hang) {
+        has_mouse_ = hovered;
+        if (hovered) hang_in_picture(click, under, say, picture);
+        return;
+    }
     if (under) {
         has_mouse_ = true;
         const auto& [of, index] = *under;
         const auto* object = world->find(of);
         const auto count = object->get<track::TrackCatenary>()->supports.size();
-        if (key != of) {
+        // One alone, or by hand: chosen and held at once.
+        const bool at_once = count == 1 || mode == CatenaryMode::mast;
+        if (count == 1) {
+            say(World::label(*object) + "\n" + tr("Drag it along the track."));
+        } else if (key != of && !at_once) {
             say(World::label(*object));
-            if (click) world->choose(std::span(&of, 1));
+        }
+        if (key != of || count == 1) {
+            if (key != of && count > 1 && at_once) say(World::label(*object) + "\n" + trf("Mast %zu of %zu", index + 1, count));
+            if (!click) return;
+            if (key != of) world->choose(std::span(&of, 1));
+            if (!at_once) return;
+            mast_of_ = of;
+            grab_ = Grab{.mast = index, .from = io.MousePos};
             return;
         }
         const bool end = index == 0 || index + 1 == count;
@@ -772,6 +762,10 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
     }
     has_mouse_ = hovered;
     if (const auto at = picture.at(on_rails(place->pose))) draw_end(list, *at, colour_new, false);
+    if (mode == CatenaryMode::mast) {
+        mast_in_picture(click, *cursor, *place, say, picture);
+        return;
+    }
     say(tr("Click: the line's start."));
     if (click) {
         start_ = TrackSpot{place->track, place->path, place->distance};
@@ -783,23 +777,27 @@ void CatenaryTools::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
 
 // ---- The window ----
 
-bool CatenaryTools::settings_ui(CatenarySettings& settings) {
+bool CatenaryTools::settings_ui(CatenarySettings& settings, const bool by_hand) {
     bool changed = false;
     look::form_wide(tr("The masts' model"));
     changed = model_field("##catenary_mast", tr("openRTS's own; drag a model here from the Assets window"), settings.mast) || changed;
-    const std::array<std::pair<const char*, CatenarySide>, 3> side_words{
-        {{tr("where there is room"), CatenarySide::automatic}, {tr("on the right"), CatenarySide::right}, {tr("on the left"), CatenarySide::left}}};
-    look::begin_form("##catenary_form", label_share);
-    changed = choice_row(tr("The masts stand"), "##catenary_side", side_words, settings.side) || changed;
-    look::end_form();
+    if (!changed) (void)points_ui(settings.mast);
     bool by_radius = settings.span == 0.0;
-    if (look::checkbox(tr("Spans by the curves' radius"), &by_radius)) {
-        settings.span = by_radius ? 0.0 : 50.0;
-        changed = true;
+    if (!by_hand) {
+        const std::array<std::pair<const char*, CatenarySide>, 3> side_words{
+            {{tr("where there is room"), CatenarySide::automatic}, {tr("on the right"), CatenarySide::right}, {tr("on the left"), CatenarySide::left}}};
+        look::begin_form("##catenary_form", label_share);
+        changed = choice_row(tr("The masts stand"), "##catenary_side", side_words, settings.side) || changed;
+        look::end_form();
+        if (look::checkbox(tr("Spans by the curves' radius"), &by_radius)) {
+            settings.span = by_radius ? 0.0 : 50.0;
+            changed = true;
+        }
     }
     look::begin_form("##catenary_spans", label_share);
-    if (!by_radius) changed = number_row(tr("The longest span, m"), "##catenary_span", settings.span, 5.0, 10.0, "%.0f") || changed;
-    changed = number_row(tr("The wire over the rails, m"), "##catenary_height", settings.height, 0.05, 0.25, "%.2f") || changed;
+    if (!by_hand && !by_radius) changed = number_row(tr("The longest span, m"), "##catenary_span", settings.span, 5.0, 10.0, "%.0f") || changed;
+    const bool by_points = points_of(settings.mast).has_value(); // the wires' heights are the model's
+    if (!by_points) changed = number_row(tr("The wire over the rails, m"), "##catenary_height", settings.height, 0.05, 0.25, "%.2f") || changed;
     look::end_form();
     if (!ImGui::CollapsingHeader((std::string(tr("More")) + "###catenary_more").c_str())) return changed;
     const std::array<std::pair<const char*, CatenaryCurrent>, 3> current_words{{{tr("alternating, 25 kV"), CatenaryCurrent::alternating},
@@ -809,8 +807,8 @@ bool CatenaryTools::settings_ui(CatenarySettings& settings) {
     changed = choice_row(tr("The current"), "##catenary_current", current_words, settings.current) || changed;
     const std::array<std::pair<const char*, std::uint32_t>, 3> wire_words{{{tr("by the current"), 0u}, {tr("one"), 1u}, {tr("two"), 2u}}};
     changed = choice_row(tr("Contact wires"), "##catenary_wires", wire_words, settings.wires) || changed;
-    changed = number_row(tr("The messenger wire over the contact one, m"), "##catenary_drop", settings.drop, 0.1, 0.5, "%.2f") || changed;
-    changed = number_row(tr("From the track's axis to the masts, m"), "##catenary_away", settings.away, 0.1, 0.5, "%.2f") || changed;
+    if (!by_points) changed = number_row(tr("The messenger wire over the contact one, m"), "##catenary_drop", settings.drop, 0.1, 0.5, "%.2f") || changed;
+    if (!by_hand) changed = number_row(tr("From the track's axis to the masts, m"), "##catenary_away", settings.away, 0.1, 0.5, "%.2f") || changed;
     if (!settings.mast.empty()) changed = number_row(tr("The model turned, degrees"), "##catenary_turn", settings.mast_turn, 90.0, 180.0, "%.0f") || changed;
     look::end_form();
     if (!settings.mast.empty()) changed = look::checkbox(tr("openRTS's brackets on the model"), &settings.brackets) || changed;
@@ -818,26 +816,73 @@ bool CatenaryTools::settings_ui(CatenarySettings& settings) {
 }
 
 void CatenaryTools::mast_ui(const ObjectKey& key, const track::TrackCatenary& line) {
-    if (!mast_ || *mast_ >= line.supports.size()) return;
-    const auto index = *mast_;
+    const bool alone = line.supports.size() == 1;
+    if (!alone && (!mast_ || *mast_ >= line.supports.size())) return;
+    const auto index = alone ? 0 : *mast_;
     const auto& support = line.supports[index];
-    ImGui::SeparatorText(trf("Mast %zu of %zu", index + 1, line.supports.size()).c_str());
+    ImGui::PushID("mast");
+    struct Pop {
+        ~Pop() { ImGui::PopID(); }
+    } pop;
+    if (!alone) ImGui::SeparatorText(trf("Mast %zu of %zu", index + 1, line.supports.size()).c_str());
     auto side = support.side;
     const std::array<std::pair<const char*, track::TrackSide>, 2> side_words{
         {{tr("on the right"), track::TrackSide::right}, {tr("on the left"), track::TrackSide::left}}};
     double away = support.away;
     look::begin_form("##mast_form", label_share);
-    bool given = choice_row(tr("It stands"), "##mast_side", side_words, side);
+    bool given = !alone && choice_row(tr("It stands"), "##mast_side", side_words, side);
     given = number_row(tr("From the track's axis, m"), "##mast_away", away, 0.1, 0.5, "%.2f") || given;
     look::end_form();
+    if (alone && look::button(look::Icon::convert, tr("To the track's other side"))) {
+        side = side == track::TrackSide::left ? track::TrackSide::right : track::TrackSide::left;
+        given = true;
+    }
     if (given) {
         result_ = set_mast(key, index, side, away);
+        if (alone) next.away = line_of(key)->supports.front().away; // the next one like it
         return;
     }
-    if (support.held && look::button(look::Icon::undo, tr("Back to its own place"))) {
-        result_ = free_mast(key, index);
-        mast_.reset();
+    if (alone) return;
+    // Its own model, not the line's.
+    auto own = track::catenary_mast(line, support);
+    std::string model = support.own ? own.model : std::string();
+    look::form_wide(tr("Its own model"));
+    if (model_field("##own_mast", support.own ? tr("openRTS's own") : tr("as the line's"), model)) {
+        own = track::CatenaryMast{.model = model};
+        if (const auto points = points_of(model)) own.messenger_at = points->messenger, own.contact_at = points->contact;
+        result_ = set_mast_look(key, index, own);
+        return;
     }
+    if (support.own && !own.model.empty()) {
+        if (points_ui(own.model)) return;
+        look::begin_form("##own_form", label_share);
+        bool changed = number_row(tr("The model turned, degrees"), "##own_turn", own.turn, 90.0, 180.0, "%.0f");
+        look::end_form();
+        changed = look::checkbox(tr("openRTS's brackets on the model"), &own.brackets) || changed;
+        if (changed) {
+            result_ = set_mast_look(key, index, own);
+            return;
+        }
+    }
+    if (index == 0 || index + 1 == line.supports.size())
+        if (bool stays = support.on_bracket; look::checkbox(tr("The wires end on its bracket"), &stays)) {
+            result_ = set_on_bracket(key, index, stays);
+            return;
+        }
+    if (support.held && !catenary_by_hand(line)) {
+        if (look::button(look::Icon::undo, tr("Back to its own place"))) {
+            result_ = free_mast(key, index);
+            mast_.reset();
+            return;
+        }
+        ui::same_line_if_fits(look::button_width(look::Icon::none, tr("Take it out")));
+    }
+    if (look::button(look::Icon::none, tr("Take it out"))) {
+        result_ = take_mast(key, index, true);
+        return;
+    }
+    ui::same_line_if_fits(look::button_width(look::Icon::trash, tr("Delete the mast")));
+    if (look::button(look::Icon::trash, tr("Delete the mast"))) result_ = take_mast(key, index, false);
 }
 
 void CatenaryTools::draw_ui() {
@@ -845,12 +890,28 @@ void CatenaryTools::draw_ui() {
     auto* s = objects_.track_scene();
     if (!world || !s) return;
     ImGui::SeparatorText(tr("Contact lines"));
+    {
+        const std::pair<const char*, CatenaryMode> modes[] = {
+            {tr("A stretch"), CatenaryMode::stretch}, {tr("A mast"), CatenaryMode::mast}, {tr("Hang the wires"), CatenaryMode::hang}};
+        for (std::size_t i = 0; i < std::size(modes); ++i) {
+            const auto& [label, value] = modes[i];
+            if (i > 0) ui::same_line_if_fits(look::button_width(look::Icon::none, label));
+            if (look::button(look::Icon::none, label, {.selected = mode == value}) && mode != value) {
+                mode = value;
+                start_.reset();
+                leave();
+                result_.clear();
+            }
+        }
+    }
     const auto key = chosen();
     std::vector<const scene::Object*> lines;
     for (const auto* object : s->ordered())
         if (track::is_catenary_object(*object)) lines.push_back(object);
     if (lines.empty()) {
-        ui::wrapped_hint(tr("Click the track where the line starts, then where it ends."));
+        ui::wrapped_hint(mode == CatenaryMode::stretch ? tr("Click the track where the line starts, then where it ends.")
+                         : mode == CatenaryMode::mast  ? tr("Click by the track: a mast stands there.")
+                                                       : tr("No masts yet: place them first."));
     } else {
         const float row = ImGui::GetTextLineHeightWithSpacing();
         const float height = row * static_cast<float>(std::clamp<std::size_t>(lines.size(), 2, 8)) + ImGui::GetStyle().ScrollbarSize + 6.0f;
@@ -872,7 +933,7 @@ void CatenaryTools::draw_ui() {
                 }
                 ImGui::PopID();
                 ImGui::TableSetColumnIndex(1);
-                ImGui::TextDisabled("%s", length_text(shown(*object).length).c_str());
+                if (object->get<track::TrackCatenary>()->supports.size() > 1) ImGui::TextDisabled("%s", length_text(shown(*object).length).c_str());
             }
             ImGui::EndTable();
         }
@@ -880,8 +941,19 @@ void CatenaryTools::draw_ui() {
     scene::Object* object = nullptr;
     const auto* line = key ? line_of(*key, &object) : nullptr;
     if (!line) {
-        ImGui::SeparatorText(tr("A new line"));
-        if (settings_ui(next)) next = clamped(next);
+        if (mode != CatenaryMode::hang) {
+            const bool mast = mode == CatenaryMode::mast;
+            ImGui::SeparatorText(mast ? tr("A new mast") : tr("A new line"));
+            bool changed = false;
+            if (mast) {
+                look::begin_form("##new_mast", label_share);
+                changed = number_row(tr("From the track's axis, m"), "##new_away", next.away, 0.1, 0.5, "%.2f");
+                look::end_form();
+            }
+            if (settings_ui(next, mast) || changed) next = clamped(next);
+        } else if (!lines.empty()) {
+            ui::wrapped_hint(tr("Click the masts in turn: the wires hang between them."));
+        }
         if (!result_.empty()) ui::wrapped_text(result_.c_str());
         return;
     }
@@ -889,7 +961,8 @@ void CatenaryTools::draw_ui() {
     struct Pop {
         ~Pop() { ImGui::PopID(); }
     } pop;
-    ImGui::SeparatorText(tr("The chosen line"));
+    const bool alone = line->supports.size() == 1, by_hand = catenary_by_hand(*line);
+    ImGui::SeparatorText(alone ? tr("The chosen mast") : tr("The chosen line"));
     std::string name = object->name;
     look::begin_form("##catenary_name_form", label_share);
     look::form_row(tr("Name"));
@@ -900,7 +973,7 @@ void CatenaryTools::draw_ui() {
         return;
     }
     auto& now = const_cast<Shown&>(shown(*object));
-    ui::wrapped_text(trf("%zu masts, %s", line->supports.size(), length_text(now.length).c_str()).c_str());
+    if (!alone) ui::wrapped_text(trf("%zu masts, %s", line->supports.size(), length_text(now.length).c_str()).c_str());
     if (!now.faults_found && !world->stepping()) {
         now.faults = faults(*key);
         now.faults_found = true;
@@ -908,23 +981,29 @@ void CatenaryTools::draw_ui() {
     for (std::size_t i = 0; i < now.faults.size() && i < 4; ++i) look::note(look::Icon::error, fault_text(now.faults[i]).c_str(), look::Tone::bad);
     if (now.faults.size() > 4) ui::wrapped_hint(trf("%zu more", now.faults.size() - 4).c_str());
     if (!now.faults.empty() && look::button(look::Icon::pin, tr("Show the place"))) camera_over(objects_.frame_, now.faults.front().position);
-    if (look::button(look::Icon::refresh, tr("Place the masts again"))) {
-        result_ = lay_again(*key);
-        return;
+    if (!by_hand) {
+        if (look::button(look::Icon::refresh, tr("Place the masts again"))) {
+            result_ = lay_again(*key);
+            return;
+        }
+        ui::same_line_if_fits(look::button_width(look::Icon::trash, tr("Delete")));
     }
-    ui::same_line_if_fits(look::button_width(look::Icon::trash, tr("Delete")));
     if (look::button(look::Icon::trash, tr("Delete"))) {
         world->destroy(std::span(&*key, 1));
         return;
     }
+    // The chosen mast before all the line's: what is pointed at.
+    const auto steps = world->track_revision();
+    mast_ui(*key, *line);
+    if (world->track_revision() != steps) return;
+    if (!alone && mast_) ImGui::SeparatorText(tr("All the line's masts"));
     auto settings = catenary_settings(*line);
-    if (settings_ui(settings)) {
+    if (settings_ui(settings, by_hand)) {
         result_ = set_settings(*key, settings);
         // The next one like it.
         if (result_.empty()) next = clamped(settings);
         return;
     }
-    mast_ui(*key, *line);
     if (!result_.empty()) ui::wrapped_text(result_.c_str());
 }
 
@@ -962,11 +1041,22 @@ json5::Value CatenaryTools::describe(const ObjectKey& key, const bool details) {
                                                                    {"side", mcp::string_value(support.side == track::TrackSide::left ? "left" : "right")},
                                                                    {"away", mcp::number_value(support.away)},
                                                                    {"held", mcp::boolean_value(support.held)},
+                                                                   {"on_bracket", mcp::boolean_value(support.on_bracket)},
                                                                    {"track", mcp::number_value(static_cast<double>(support.track.id))},
                                                                    {"path", mcp::number_value(support.path)},
                                                                    {"distance", mcp::number_value(support.distance)}};
             if (by_mast[i] && i > 0 && by_mast[i - 1])
                 mast.emplace_back("span_m", mcp::number_value(glm::length(by_mast[i]->pose.position - by_mast[i - 1]->pose.position)));
+            const auto its = track::catenary_mast(*line, support);
+            if (support.own) mast.emplace_back("model", mcp::string_value(its.model));
+            if (by_mast[i]) {
+                const auto wire = [&](const glm::dvec3& at) {
+                    const auto p = track::on_mast(*by_mast[i], now.form, at);
+                    return mcp::array_value({mcp::number_value(std::round(p.x * 100.0) / 100.0), mcp::number_value(std::round(p.y * 100.0) / 100.0)});
+                };
+                mast.emplace_back("messenger_at", wire(track::messenger_place(*by_mast[i], now.form)));
+                mast.emplace_back("contact_at", wire(track::contact_place(*by_mast[i], now.form)));
+            }
             masts.push_back(mcp::object_value(std::move(mast)));
         }
         members.emplace_back("masts_list", mcp::array_value(std::move(masts)));
@@ -1049,8 +1139,10 @@ void CatenaryTools::add_tools(mcp::Endpoint& endpoint) {
         .title = "The contact lines",
         .description = "The track scene's contact lines (docs/editor.md, \"Contact line\"): each stretch's id, name, masts, length_m, start and end, "
                        "settings (mast, side, span, height, away, drop, current, wires) and problems (no rails under a mast, a mast in a track's "
-                       "clearance, a span too long). id: that one alone, with masts_list (each mast's place, side, away, held: put by hand, the track "
-                       "object, path and distance it is kept by, span_m from the one before).",
+                       "clearance, a span too long). One mast: it stands alone, no wires on it (contact_mast_place, contact_line_hang). id: that one alone, with "
+                       "masts_list (each mast's place, side, away, held: put by hand, the track object, path and distance it is kept by, span_m from the one "
+                       "before; messenger_at, contact_at: where the wires are, [m from the mast's axis towards the track, m over the rail heads]; model: its own, "
+                       "not the line's; on_bracket: at the line's end its wires stay on the bracket).",
         .input_schema = object_schema({{"id", id_schema}}),
         .call =
             [this, off, line_key, result](const json5::Value& args, const mcp::Reply& reply) {
@@ -1138,14 +1230,21 @@ void CatenaryTools::add_tools(mcp::Endpoint& endpoint) {
         .name = "contact_line_mast",
         .title = "Move a contact line's mast",
         .description = "One mast between a contact line's ends put by hand (one step of the undo): place: to the rails nearest it between its two "
-                       "neighbours; side, away: which side of the way and how far from the axis; free: let go, the masts placed again. Answers the "
-                       "line.",
+                       "neighbours (one alone, an end put by hand: along the track); side, away: which side of the way and how far from the axis; free: let "
+                       "go, the masts placed again; model (\"\": the line's), mast_turn, brackets: its own look; on_bracket: an end's wires stay on its bracket, "
+                       "not down to the mast; take_out: out of the stretch, standing alone; delete: gone, the wires close up. Answers the line.",
         .input_schema = object_schema({{"id", id_schema},
                                        {"mast", typed_schema("integer", "The mast's number from 1 (masts_list).")},
                                        {"place", place_schema},
                                        {"side", typed_schema("string", "right or left of the way.")},
                                        {"away", typed_schema("number", "From the track's axis to its near face, m.")},
-                                       {"free", typed_schema("boolean", "Let go: placed where it belongs.")}},
+                                       {"free", typed_schema("boolean", "Let go: placed where it belongs.")},
+                                       {"model", typed_schema("string", "Its own model, a file of the route or the installation (empty: as the line's).")},
+                                       {"mast_turn", typed_schema("number", "That model's turn, degrees.")},
+                                       {"brackets", typed_schema("boolean", "openRTS's own bracket on that model.")},
+                                       {"on_bracket", typed_schema("boolean", "At the line's end: the wires end on the bracket.")},
+                                       {"take_out", typed_schema("boolean", "Out of the stretch, alone.")},
+                                       {"delete", typed_schema("boolean", "Deleted.")}},
                                       {"id", "mast"}),
         .changes = true,
         .call =
@@ -1158,13 +1257,21 @@ void CatenaryTools::add_tools(mcp::Endpoint& endpoint) {
                 if (number < 1.0 || number > static_cast<double>(line->supports.size())) return reply(mcp::text_result("no mast of that number", true));
                 const auto mast = static_cast<std::size_t>(number) - 1;
                 std::string error;
+                if (const bool keep = bool_of(args.find("take_out"), false); keep || bool_of(args.find("delete"), false)) {
+                    std::optional<ObjectKey> alone;
+                    if (error = take_mast(*key, mast, keep, &alone); !error.empty()) return reply(mcp::text_result(error, true));
+                    auto value = line_of(*key) ? describe(*key, true) : mcp::object_value({});
+                    if (alone) value.members.emplace_back("alone", describe(*alone, true));
+                    return reply(result(std::move(value)));
+                }
                 if (bool_of(args.find("free"), false)) {
                     error = free_mast(*key, mast);
                 } else {
                     if (const auto* place = args.find("place")) {
                         const auto point = point_from(place, error);
                         if (!point) return reply(mcp::text_result(error, true));
-                        if (mast == 0 || mast + 1 == line->supports.size()) return reply(mcp::text_result("an end: contact_line_edit moves it", true));
+                        if (line->supports.size() > 1 && !line->supports[mast].held && (mast == 0 || mast + 1 == line->supports.size()))
+                            return reply(mcp::text_result("an end: contact_line_edit moves it", true));
                         error = move_mast(*key, mast, *point);
                     }
                     if (error.empty() && (args.find("side") || args.find("away"))) {
@@ -1173,11 +1280,30 @@ void CatenaryTools::add_tools(mcp::Endpoint& endpoint) {
                         error = set_mast(*key, mast, side == "left" ? track::TrackSide::left : side == "right" ? track::TrackSide::right : support.side,
                                          number_of(args.find("away"), support.away));
                     }
+                    if (error.empty() && (args.find("model") || args.find("mast_turn") || args.find("brackets"))) {
+                        const auto* now = line_of(*key);
+                        auto own = track::catenary_mast(*now, now->supports[mast]);
+                        if (const auto model = string_of(args.find("model"), own.model); model != own.model) {
+                            own = track::CatenaryMast{.model = model};
+                            if (const auto points = points_of(model)) own.messenger_at = points->messenger, own.contact_at = points->contact;
+                        }
+                        own.turn = number_of(args.find("mast_turn"), own.turn);
+                        own.brackets = bool_of(args.find("brackets"), own.brackets);
+                        error = set_mast_look(*key, mast, own);
+                    }
+                    if (const auto* stays = args.find("on_bracket"); error.empty() && stays && stays->is_boolean()) error = set_on_bracket(*key, mast, stays->boolean);
                 }
                 if (!error.empty()) return reply(mcp::text_result(error, true));
                 reply(result(describe(*key, true)));
             },
     });
+    add_mast_tools(endpoint, {.off = off,
+                              .point = point_from,
+                              .spot = spot_from,
+                              .read = [this](const json5::Value& args) { return settings_from(args, next); },
+                              .place = place_schema,
+                              .reach = reach_schema,
+                              .settings = settings_schema});
 }
 
 } // namespace openrts::editor

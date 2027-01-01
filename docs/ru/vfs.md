@@ -64,7 +64,9 @@
 `openrts-rails.zip`, в `MATERIALS`; правки ЭК для маршрутов,
 `openrts-ek.zip`, в `GLOBAL/OPENRTS/EK`, `docs/ru/brakes-dll-replacement.md`;
 правки сигнализации маршрутов, `openrts-signalling.zip`, в
-`GLOBAL/OPENRTS/SIGNALLING`, `docs/ru/native-signalling-implementation.md`), лежит в `PACKS`
+`GLOBAL/OPENRTS/SIGNALLING`, `docs/ru/native-signalling-implementation.md`;
+фигуры людей, `openrts-people.zip`, в `GLOBAL/OPENRTS/PEOPLE`, их делает
+`tools/people`, `docs/ru/passengers.md`), лежит в `PACKS`
 рядом с программой (`openrts_game.exe`, `openrts_viewer.exe`;
 `core::own_packs_directory()`), его ZIP подключаются раньше всех слоёв
 установки, как базовые паки (слой 0 выше): паки и папки установки и моды

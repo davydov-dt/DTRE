@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Drawing a station's diagram with its live state into an ImGui draw list
@@ -55,11 +59,13 @@ enum class Aspect : std::uint8_t {
     two_yellow_white,
     yellow_flashing_yellow_white,
     three_yellow, // a reception onto a part of a track, up to the signal that divides it
+    yellow_green, // a four-aspect block: two blocks are free
 };
 
 struct SignalState {
     std::optional<Aspect> aspect; // none: closed (red; a shunting signal blue, a block signal green)
     bool blocked = false;
+    std::string track; // a group signal open for a train from this track: its number, green past the head
 };
 
 struct RouteState {
@@ -104,6 +110,7 @@ struct StretchControl {
     bool receiving = true;
     bool busy = false;
     bool changing = false;
+    bool idle = false; // a semi-automatic block with no consent either way: dark
 };
 
 // A variant button («В4», signalling/variants.hpp): a small white dot with its name beside the piece of
@@ -158,6 +165,8 @@ struct Fonts {
 // Into the current ImGui context's atlas (after ui::load_fonts()); returns
 // the fonts (null members where no file was found: ImGui's default is used).
 Fonts add_fonts();
+// The one of add_fonts()'s plain faces whose size is nearest: text of other sizes stays sharp near it.
+[[nodiscard]] ImFont* sans_font(float size);
 
 struct DrawOptions {
     // The window onto the grid (x0, y0, x1, y1); empty: the layout's view.

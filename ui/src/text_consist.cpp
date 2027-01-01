@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The consist editor's texts in Russian (docs/consist-editor.md;
 // editor/src/consist.cpp, consist_window.cpp): the key is the English text
 // as the code writes it (tr, trf), printf conversions kept in their order.
@@ -300,6 +304,7 @@ constexpr TextPair texts[] = {
     {"The game shows no such car either: look at its file.", "Игра такой вагон тоже не покажет: проверьте его файл."},
     {"Changed: %zu", "Изменено: %zu"},
     {"Changed: %zu, not saved", "Изменено: %zu, не сохранено"},
+    {"Not saved", "Не сохранено"},
     {"Revert all", "Вернуть всё"},
     {"As in the file", "Как в файле"},
     {"Search among the car's data", "Поиск по данным вагона"},
@@ -370,6 +375,25 @@ constexpr TextPair texts[] = {
     {"The model's nodes", "Узлы модели"},
     // Its points with names and the models on them (car_view.cpp, car_data.cpp).
     {"Attachment points", "Точки крепления"},
+    {"Left mirror", "Левое зеркало"},
+    {"Right mirror", "Правое зеркало"},
+    {"Mirror", "Зеркало"},
+    {"%.3f m²", "%.3f м²"},
+    {"marked by hand", "отмечено вручную"},
+    {"by its name and form", "по имени и форме"},
+    {"no: the face clicked", "нет: грань под щелчком"},
+    {"no: the whole node", "нет: весь узел"},
+    {"This is a mirror", "Это зеркало"},
+    {"Not a mirror", "Это не зеркало"},
+    {"As found", "Как найдено"},
+    {"A mirror: %s", "Зеркало: %s"},
+    {"Not a mirror: %s", "Не зеркало: %s"},
+    {"A mirror as found: %s", "Зеркало как найдено: %s"},
+    {"A car has %d marks of mirrors at most", "У вагона не больше %d пометок зеркал"},
+    {"The game cannot read the node's name: %s", "Игра не прочитает имя узла: %s"},
+    {"The node has no name", "У узла нет имени"},
+    {"There is no flat face there", "Там нет плоской грани"},
+    {"Click the glass in the picture or choose its node", "Щёлкните стекло на картинке или выберите его узел"},
     {"Point", "Точка"},
     {"New point", "Новая точка"},
     {"Drag a model from \"Assets\" onto the car", "Перетащите модель из «Ассетов» на вагон"},

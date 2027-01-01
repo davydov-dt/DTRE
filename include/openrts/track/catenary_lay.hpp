@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Laying a contact line (docs/editor.md, "Contact line"): where a mast may
@@ -90,7 +94,8 @@ struct CatenaryFault {
         no_way,     // no rails between a mast and the next
         too_near,   // a mast in a track's clearance (`value`: m from its axis, `limit`)
         too_long,   // the span from a mast to the next (`value` m, `limit`)
-        too_few,    // fewer than two masts
+        too_few,    // no masts
+        wire_off,   // the wire its model's points give is off the pantograph (`value` m from the axis, `limit`)
     } kind = Kind::rails_gone;
     std::size_t mast = 0; // its index in TrackCatenary::supports
     double value = 0.0, limit = 0.0;

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The rows (builder.hpp; research G §5): the runs between switches, the long
 // ones as bodies drawn level, bodies in line through the switches' plus as
 // one unit on one row; «above/below» between units found by the local
@@ -419,6 +423,80 @@ bool slip_ways_cross(const Work& w, const Slip& a, const Slip& b) {
         const auto r1 = w.edges[p.first].run, r2 = w.edges[p.second].run;
         return (in(of_a, r1) && in(of_b, r2)) || (in(of_a, r2) && in(of_b, r1));
     });
+}
+
+std::vector<Scissors> scissors(const Work& w) {
+    // The switch the way k of a switch leads to, over its joints, and that way's run: a branch of both.
+    struct Way {
+        std::uint32_t far = none, run = none;
+    };
+    const auto way = [&](const std::uint32_t v, const int k) {
+        const auto& n = w.nodes[v];
+        if (n.kind != Node::Kind::switch_ || n.ports[0] == none || n.ports[k] == none) return Way{};
+        const auto r = w.edges[n.ports[k]].run;
+        if (r == none) return Way{};
+        const auto& R = w.runs[r];
+        const auto far = R.first == v ? R.last : R.first;
+        if (far == v || R.length > through_limit || w.nodes[far].kind != Node::Kind::switch_) return Way{};
+        if (port_of(w.nodes[far], R.first == v ? R.edges.back() : R.edges.front()) == 0) return Way{};
+        return Way{far, r};
+    };
+    std::vector<Scissors> out;
+    std::vector<char> done(w.nodes.size(), 0);
+    for (std::uint32_t v = 0; v < w.nodes.size(); ++v) {
+        if (done[v]) continue;
+        const auto a = way(v, 1), b = way(v, 2);
+        if (a.far == none || b.far == none || a.far == b.far || done[a.far] || done[b.far]) continue;
+        const auto other = [&](const std::uint32_t x) { // where the other branch of the switch there leads
+            const auto one = way(x, 1), two = way(x, 2);
+            return one.far == v ? two : two.far == v ? one : Way{};
+        };
+        const auto ua = other(a.far), ub = other(b.far);
+        const auto u = ua.far;
+        if (u == none || u != ub.far || u == v || done[u]) continue;
+        const auto cross_there = [&](const std::uint32_t p, const std::uint32_t q) { return lines_cross(run_line(w, w.runs[p]), run_line(w, w.runs[q])); };
+        const bool one = cross_there(a.run, ub.run);
+        if (one == cross_there(b.run, ua.run)) continue;
+        Scissors sc;
+        if (one) sc = {{v, b.far, a.far, u}, {b.run, ua.run}, {a.run, ub.run}};
+        else sc = {{v, a.far, b.far, u}, {a.run, ub.run}, {b.run, ua.run}};
+        // Straight on over the crossing at two of its switches or more: a line goes that way (Нижневолжск's 36-28), or
+        // it is a double slip (find_slips).
+        int over = 0;
+        for (const auto x : sc.at) {
+            const auto& n = w.nodes[x];
+            const auto stem = leaving(w, n.ports[0], x, 8.0);
+            const auto turn = [&](const int k) {
+                const auto d = leaving(w, n.ports[k], x, 8.0);
+                return stem[0] * d[0] + stem[1] * d[1]; // -1: straight on
+            };
+            const auto r = w.edges[n.ports[1]].run;
+            const int by = r == sc.across[0] || r == sc.across[1] ? 1 : 2;
+            if (turn(by) < turn(3 - by)) ++over;
+        }
+        if (over > 1) continue;
+        for (const auto x : sc.at) done[x] = 1;
+        out.push_back(sc);
+    }
+    return out;
+}
+
+std::vector<BentScissors> bent_scissors(const Work& w) {
+    std::vector<BentScissors> out;
+    for (const auto& sc : scissors(w))
+        for (const int k : {0, 1}) {
+            const auto a = sc.at[static_cast<std::size_t>(2 * k)], b = sc.at[static_cast<std::size_t>(2 * k + 1)];
+            if (w.nodes[a].row == w.nodes[b].row && !w.on_track.contains(a) && !w.on_track.contains(b)) continue;
+            const auto over = [&](const std::uint32_t v) {
+                const auto r = w.edges[w.nodes[v].ports[1]].run;
+                return r == sc.across[0] || r == sc.across[1];
+            };
+            if (over(a) == over(b)) continue;
+            const auto v = over(a) ? a : b;
+            if (main_port(w, v) != 0 || (v < w.street_side.size() && w.street_side[v] != 0)) continue;
+            out.push_back({v, over(a) ? b : a, {sc.along[static_cast<std::size_t>(k)], sc.across[0], sc.across[1]}});
+        }
+    return out;
 }
 
 void find_slips(Work& w) {
@@ -1008,6 +1086,7 @@ void name_unit(const Work& w, Unit& u) {
 }
 
 void assign_rows(Work& w) {
+    if (w.options.cancel && w.options.cancel->load(std::memory_order_relaxed)) throw Cancelled();
     // Units: bodies in line through a switch's plus (stem to plus, plus to
     // stem), through short runs up to 160 m, the line's curve kept.
     std::vector<std::uint32_t> parent(w.runs.size());
@@ -1659,13 +1738,76 @@ void apply_row_edits(Work& w) {
     }
 }
 
+std::vector<LowThroat> low_throats(const Work& w) {
+    constexpr double by_switch = 200.0; // metres from the switch the line comes from
+    constexpr int least_rows = 4;       // nearer to it by so many
+    std::vector<LowThroat> out;
+    for (std::uint32_t ri = 0; ri < w.runs.size(); ++ri) {
+        const auto& R = w.runs[ri];
+        if (R.unit < 0 || R.first == R.last || R.edges.size() < 2 || w.main_edges[R.edges.front()]) continue;
+        const int own = w.units[static_cast<std::size_t>(R.unit)].row;
+        for (const bool first_end : {true, false}) {
+            const auto v = first_end ? R.first : R.last;
+            const auto& n = w.nodes[v];
+            const auto stub_edge = n.kind == Node::Kind::switch_ ? w.trap_stub(v) : none;
+            if (stub_edge == none || n.row != own || main_port(w, v) != 0 || (v < w.street_side.size() && w.street_side[v] != 0)) continue;
+            LowThroat t;
+            t.throat = v;
+            t.stub = w.edges[stub_edge].run;
+            t.way = none;
+            const auto line = first_end ? R.edges.front() : R.edges.back();
+            for (const auto e : n.ports)
+                if (e != none && e != stub_edge && e != line) t.way = w.edges[e].run;
+            if (t.way == none || t.stub == none || t.way == ri || w.runs[t.stub].unit >= 0) continue;
+            const auto& W = w.runs[t.way];
+            if (W.edges.size() != 1 || W.track >= 0 || W.first == W.last || w.main_edges[W.edges.front()]) continue;
+            t.from = W.first == v ? W.last : W.first;
+            const auto& from = w.nodes[t.from];
+            const int up = own > from.row ? 1 : -1;
+            if (from.kind != Node::Kind::switch_) continue;
+            // The line's signals so near the switch.
+            double metres = W.length;
+            std::uint32_t at = v;
+            for (std::size_t k = 0; k + 1 < R.edges.size(); ++k) {
+                const auto e = first_end ? R.edges[k] : R.edges[R.edges.size() - 1 - k];
+                metres += w.edges[e].length;
+                at = w.other(w.edges[e], at);
+                if (metres > by_switch) break;
+                t.signals.push_back(at);
+            }
+            if (t.signals.empty()) continue;
+            // Past the lines and the switches that lie between the rows by it.
+            const double last = w.nodes[t.signals.back()].s;
+            const double lo = std::min(from.s, last), hi = std::max(from.s, last);
+            t.row = from.row + up;
+            const auto past = [&](const int row) {
+                if ((row - from.row) * up > 0 && (own - row) * up > 0 && (row - t.row) * up >= 0) t.row = row + up;
+            };
+            for (std::size_t u = 0; u < w.units.size(); ++u)
+                if (const auto& U = w.units[u]; static_cast<int>(u) != R.unit && std::any_of(U.runs.begin(), U.runs.end(), [&](const auto r) { return r != t.way; }) && U.s_lo <= hi && U.s_hi >= lo) past(U.row);
+            for (std::uint32_t o = 0; o < w.nodes.size(); ++o)
+                if (o != t.from && w.nodes[o].s >= lo && w.nodes[o].s <= hi) past(w.nodes[o].row);
+            if ((own - t.row) * up >= least_rows) out.push_back(std::move(t));
+        }
+    }
+    return out;
+}
+
 void place_free_nodes(Work& w) {
     const std::size_t N = w.nodes.size();
     w.placed.assign(N, false);
     for (auto& n : w.nodes) {
         n.unit = -1;
-        n.between = false;
+        n.between = n.low = false;
     }
+    const auto bent = w.on_track.empty() ? std::vector<BentScissors>{} : bent_scissors(w);
+    for (const auto& b : bent)
+        if (w.on_track.contains(b.node))
+            for (const auto r : b.runs)
+                if (auto& R = w.runs[r]; R.unit >= 0 && w.units[static_cast<std::size_t>(R.unit)].runs.size() > 1) {
+                    std::erase(w.units[static_cast<std::size_t>(R.unit)].runs, r);
+                    R.unit = -1;
+                }
     // The units' own nodes: inside a body run all of them; at its ends the
     // switch takes the row of its stem's line, else its plus', else its minus'.
     std::vector<std::tuple<int, double, int>> best(N, {9, 0.0, 0}); // priority, length, row
@@ -1828,6 +1970,14 @@ void place_free_nodes(Work& w) {
             w.placed[v] = true;
         }
     }
+    // The scissors' tracks straight through them (BentScissors).
+    for (const auto& b : bent)
+        if (w.on_track.contains(b.node) && w.placed[b.to]) {
+            w.nodes[b.node].row = w.nodes[b.to].row;
+            w.nodes[b.node].unit = -1;
+            w.placed[b.node] = true;
+            by_street[b.node] = 1; // as a ladder's: nothing below takes it off that row
+        }
     // The double slips: the level line's two switches on its row, the
     // crossing line's a row over it at one end and a row under it at the
     // other, so that its two through pieces cross as an X.
@@ -2119,6 +2269,74 @@ void place_free_nodes(Work& w) {
             w.nodes[a].unit = -1;
         }
     }
+    // A line that comes to a switch by a slant goes on from it the same way or level: the switch stands on the row
+    // of the way nearer to where the line comes from, the farther one climbs on from there. On the farther one's row
+    // the nearer way went back down beside the slant (testers 2026-12-28, Околицы's 78 and 76: «сделай везде как на
+    // первом»; 2026-12-30, Коромыслово's 71-77-18: «что за треугольник?»). A main line's switch stays on its row.
+    constexpr double longest_slant = 200.0; // metres
+    for (int round = 0; w.slants != Work::Slants::none && round < 4; ++round) {
+        bool changed = false;
+        for (std::uint32_t v = 0; v < N; ++v) {
+            auto& n = w.nodes[v];
+            if (n.kind != Node::Kind::switch_ || slip_node[v] || by_street[v] || main_port(w, v) != 0) continue;
+            int at[3] = {0, 0, 0};
+            bool known = true;
+            std::uint32_t link = none; // the way it is come to by, where that is a short one of a line's own row
+            for (int k = 0; k < 3 && known; ++k) {
+                const auto e = n.ports[k];
+                const auto r = e == none ? none : w.edges[e].run;
+                if (r == none || w.runs[r].first == w.runs[r].last) {
+                    known = false;
+                    break;
+                }
+                const auto& R = w.runs[r];
+                const auto far = R.first == v ? R.last : R.first;
+                if (R.unit < 0 && !w.placed[far]) known = false;
+                at[k] = R.unit >= 0 ? w.units[static_cast<std::size_t>(R.unit)].row : w.nodes[far].row;
+                // A short way from another switch, with no number, is a slant itself where that switch lies on another row.
+                if (w.slants == Work::Slants::links && k == 0 && R.unit >= 0 && R.track < 0 && R.length <= longest_slant && w.placed[far] && w.nodes[far].row != at[0] &&
+                    w.nodes[far].kind == Node::Kind::switch_ && !slip_node[far] && !w.main_edges[e]) {
+                    link = r;
+                    at[0] = w.nodes[far].row;
+                }
+            }
+            const int came = n.row - at[0];
+            if (!known || came == 0 || ((at[1] - n.row) * came >= 0 && (at[2] - n.row) * came >= 0)) continue;
+            // On both sides of the line: level with it. On one side: on the nearer way's row.
+            const int one = at[1] - at[0], two = at[2] - at[0];
+            const int to = one * two <= 0 ? at[0] : at[0] + (std::abs(one) < std::abs(two) ? one : two);
+            if (to == n.row || occupied(to, n.s, v)) continue;
+            // Level with a main line's switch it is a side way of, it would have that line turn there (Околицы's 100 and 96).
+            const bool beside_main = std::any_of(std::begin(n.ports), std::end(n.ports), [&](const std::uint32_t e) {
+                const auto& R = w.runs[w.edges[e].run];
+                const auto far = R.first == v ? R.last : R.first;
+                return main_port(w, far) != 0 && w.nodes[far].row == to && !w.main_edges[R.first == v ? R.edges.back() : R.edges.front()];
+            });
+            if (beside_main) continue;
+            if (link != none) {
+                auto& R = w.runs[link];
+                std::erase(w.units[static_cast<std::size_t>(R.unit)].runs, link);
+                R.unit = -1;
+            }
+            // The signals on its short ways that stand on its row go with it.
+            for (const auto e : w.adjacent[v]) {
+                const auto r = w.edges[e].run;
+                if (r == none || w.runs[r].unit >= 0 || w.main_edges[e]) continue;
+                const auto& R = w.runs[r];
+                auto at_node = v;
+                for (std::size_t k = 0; k + 1 < R.edges.size(); ++k) {
+                    at_node = w.other(w.edges[R.first == v ? R.edges[k] : R.edges[R.edges.size() - 1 - k]], at_node);
+                    if (w.nodes[at_node].kind != Node::Kind::joint || w.nodes[at_node].row != n.row) break;
+                    w.nodes[at_node].row = to;
+                    w.nodes[at_node].unit = -1;
+                }
+            }
+            n.row = to;
+            n.unit = -1;
+            changed = true;
+        }
+        if (!changed) break;
+    }
     // A switch whose two branches would both leave it level (both go on on
     // its row): the one ending at a free node (else at a body's end, not
     // inside one) moves a row off, to its side.
@@ -2156,6 +2374,24 @@ void place_free_nodes(Work& w) {
         if (!occupied(n.row + side, mv.s, far[k])) w.nodes[far[k]].row = n.row + side;
         else if (!occupied(n.row - side, mv.s, far[k])) w.nodes[far[k]].row = n.row - side;
     }
+    // The ends of lines by the switch they come from (LowThroat).
+    if (!w.low_throats.empty())
+        for (const auto& t : low_throats(w)) {
+            if (!w.low_throats.contains(t.throat)) continue;
+            auto& way = w.runs[t.way];
+            if (way.unit >= 0) std::erase(w.units[static_cast<std::size_t>(way.unit)].runs, t.way);
+            way.unit = -1; // a slant from the one to the other
+            const int down = t.row - w.nodes[t.throat].row;
+            const auto& stub = w.runs[t.stub];
+            w.nodes[stub.first == t.throat ? stub.last : stub.first].row += down;
+            const auto lower = [&](const std::uint32_t v) {
+                w.nodes[v].row = t.row;
+                w.nodes[v].unit = -1;
+                w.nodes[v].low = true;
+            };
+            lower(t.throat);
+            for (const auto v : t.signals) lower(v);
+        }
     // From row 0 up.
     int lo = 1 << 30, hi = -(1 << 30);
     for (const auto& n : w.nodes) {
@@ -2176,8 +2412,9 @@ void choose_drawing(Work& w, const bool level_branches) {
     const auto target = [&](const std::uint32_t v, const std::uint32_t e) {
         const auto& E = w.edges[e];
         const int unit = E.run != none ? w.runs[E.run].unit : -1;
-        if (unit >= 0) return w.units[static_cast<std::size_t>(unit)].row;
         const auto o = w.other(E, v);
+        if (w.nodes[v].low && w.nodes[o].low) return w.nodes[o].row; // its line's end by the switch it came from
+        if (unit >= 0) return w.units[static_cast<std::size_t>(unit)].row;
         if (w.nodes[o].between && E.run != none) {
             const auto& R = w.runs[E.run];
             if (R.first == v || R.last == v) return w.nodes[R.first == v ? R.last : R.first].row;
@@ -2305,10 +2542,17 @@ void choose_drawing(Work& w, const bool level_branches) {
             }
         }
         if (run_unit >= 0) {
-            const int u = w.units[static_cast<std::size_t>(run_unit)].row;
+            const int u = w.nodes[L].low && w.nodes[H].low ? rl : w.units[static_cast<std::size_t>(run_unit)].row;
             e.home = u;
+            // Past a scissors' switch on its track's row: on by it level, then off to its line's own.
+            const auto on_track = [&](const std::uint32_t v) { return w.on_track.contains(v) && w.nodes[v].ports[0] == ei && w.nodes[v].row != u; };
+            if (on_track(L) && rh == u) add_bend(e, w.nodes[L].s + 1.0, 1, 0);
+            else if (on_track(H) && rl == u) add_bend(e, w.nodes[H].s - 1.0, 0, 1);
+            else
+            // Past the last signal of a line's end by the switch it came from: level by the signal's name, then up.
+            if (w.nodes[L].low != w.nodes[H].low && rl != rh) add_bend(e, w.nodes[L].low ? w.nodes[L].s + 1.0 : w.nodes[H].s - 1.0, 1, 1);
             // A body's branch that must leave its switch level first: a bend.
-            if (ll && rh == u && rl != u) add_bend(e, (w.nodes[L].s + w.nodes[H].s) / 2, 1, 0);
+            else if (ll && rh == u && rl != u) add_bend(e, (w.nodes[L].s + w.nodes[H].s) / 2, 1, 0);
             else if (lh && rl == u && rh != u) add_bend(e, (w.nodes[L].s + w.nodes[H].s) / 2, 0, 1);
             continue;
         }

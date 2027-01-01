@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "graphics_quality.hpp"
 
 #include <algorithm>
@@ -54,14 +58,15 @@ const RowText rows[quality_row_count] = {
     {"Lamps",
      true,
      {"Low", "Medium", "High", "Ultra", "Max."},
-     {"Up to 8 lamps light one place, no shadows.", "Up to 16 lamps, the nearest one's shadow.", "Up to 24 lamps, shadows of the 3 nearest.",
+     {"Up to 8 lamps light one place, no shadows, the signals do not light the track.", "Up to 16 lamps, the nearest one's shadow.", "Up to 24 lamps, shadows of the 3 nearest.",
       "Up to 32 lamps, shadows of 8.", "Up to 64 lamps, shadows of 8: big stations at night."},
      5},
     {"Effects",
      true,
-     {"Low", "Medium", "High"},
-     {"No cloud shadows.", "Cloud shadows run over the ground.", "And the sun's rays through the clouds."},
-     3},
+     {"Low", "Medium", "High", "Max."},
+     {"No cloud shadows, no mist.", "Cloud shadows run over the ground; mist by night and in damp weather.", "And the sun's rays through the clouds.",
+      "And the lamps' light in the misty air."},
+     4},
     {"Draw distance",
      false,
      {"1200 m", "1500 m", "1800 m", "2500 m", "4000 m"},
@@ -74,6 +79,17 @@ const RowText rows[quality_row_count] = {
      {"No grass.", "Sparse grass up to 60 m.", "Sparse grass up to 90 m.", "Grass up to 120 m.", "Thicker, up to 160 m.",
       "Thicker, up to 200 m."},
      6},
+    {"People on the platforms",
+     false,
+     {"No people", "Few", "Many"},
+     {"Empty platforms.", "A few people waiting at each platform.", "Crowded platforms."},
+     3},
+    {"Side mirrors",
+     false,
+     {"Off", "Ordinary", "Detailed"},
+     {"The trains' mirrors reflect nothing.", "The mirrors near you reflect the train and the track.",
+      "Sharper, farther to see, and from farther off."},
+     3},
     {"Ray tracing",
      true,
      {"Off", "Shadows", "Shadows and light", "Everything"},
@@ -133,9 +149,11 @@ int quality_level(const GraphicsSettings& s, const QualityRow row) noexcept {
     case QualityRow::occlusion: return !e.ambient_occlusion ? 0 : e.occlusion_low ? 1 : 2;
     case QualityRow::lamps:
         return e.lamps_per_cluster <= 12 ? 0 : e.lamps_per_cluster <= 20 ? 1 : e.lamps_per_cluster <= 28 ? 2 : e.lamps_per_cluster <= 48 ? 3 : 4;
-    case QualityRow::effects: return !s.cloud_shadows ? 0 : e.light_shafts ? 2 : 1;
+    case QualityRow::effects: return !s.cloud_shadows ? 0 : !e.light_shafts ? 1 : e.lamp_air ? 3 : 2;
     case QualityRow::draw_distance: return nearest(s.world_draw_distance, draw_distances);
     case QualityRow::grass: return s.grass ? 1 + nearest(s.grass_reach, grass_reaches) : 0;
+    case QualityRow::people: return platform_people_shown(s.platform_people, s.experimental);
+    case QualityRow::mirrors: return side_mirrors_shown(s.side_mirrors, s.experimental);
     case QualityRow::rays:
         if (e.ray_reflections) return 3;
         if (e.ray_sky > 0 || e.ray_bounce) return 2;
@@ -178,11 +196,17 @@ void set_quality_level(GraphicsSettings& s, const QualityRow row, int level) {
         static constexpr std::uint32_t shadows[] = {0, 1, 3, renderer::SceneEffects::max_lamp_shadows, renderer::SceneEffects::max_lamp_shadows};
         e.lamps_per_cluster = lamps[level];
         e.lamp_shadows = shadows[level];
+        e.signal_lamps = level > 0;
         break;
     }
     case QualityRow::effects:
         s.cloud_shadows = level > 0;
         e.light_shafts = level > 1;
+        e.lamp_air = level > 2;
+        if (level == 0) e.mist = 0.0f;
+        else if (e.mist <= 0.0f) e.mist = 1.0f;
+        // The first level is Medium's (dry) and High's (wet) alike: as chosen.
+        if (level != 1) e.wet_surfaces = e.puddles = level > 1;
         break;
     case QualityRow::draw_distance: s.world_draw_distance = draw_distances[static_cast<std::size_t>(level)]; break;
     case QualityRow::grass:
@@ -192,6 +216,11 @@ void set_quality_level(GraphicsSettings& s, const QualityRow row, int level) {
             s.grass_reach = grass_reaches[static_cast<std::size_t>(level - 1)];
         }
         break;
+    case QualityRow::people:
+        // The renderer's own choice stays a default, and goes with the renderer.
+        s.platform_people = level == platform_people_shown(-1, s.experimental) ? -1 : level;
+        break;
+    case QualityRow::mirrors: s.side_mirrors = level == side_mirrors_shown(-1, s.experimental) ? -1 : level; break;
     case QualityRow::rays:
         e.ray_shadows = level >= 1;
         e.ray_sky = level >= 2 ? 2u : 0u;

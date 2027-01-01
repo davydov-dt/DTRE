@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -505,6 +509,11 @@ int run_window(std::string_view mode, std::string_view path, const std::vector<s
         if (flags[i] == "--editor-play" && has_value) {
             // The map editor opened again on its new track goes on into Play.
             options.editor_play = std::string(flags[++i]);
+            continue;
+        }
+        if (flags[i] == "--editor-consist") {
+            // The map editor with its consist editor in front.
+            options.editor_consist = true;
             continue;
         }
         if (flags[i] == "--view" && has_value) {
@@ -1257,7 +1266,7 @@ void start_editor_again(const openrts::viewer::EditorRestart& again, const std::
             ++i;
             continue;
         }
-        if (flags[i] == "--editor") continue; // given first
+        if (flags[i] == "--editor" || flags[i] == "--editor-consist") continue; // given first; the track is worked on now
         args.emplace_back(flags[i]);
     }
     args.insert(args.end(), {"--project", again.project});

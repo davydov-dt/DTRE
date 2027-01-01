@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Ray-traced sun shadows (docs/ray-tracing.md): with openRTS's wgpu-native
@@ -113,7 +117,11 @@ public:
     // in the next build.
     // `custom`: its first entry in the cut-outs' table (0: every geometry
     // opaque, the table's first entry).
-    void add(WGPUBlas blas, const glm::mat4& transform, std::uint32_t custom = 0, std::uint32_t owner = 0);
+    // `mask`: which rays see it (effects/ray_common): bit 0 the shadows' and
+    // the sky's light's; without it the reflections' and the light thrown
+    // back's alone.
+    static constexpr std::uint32_t seen_by_all = 0xFF, not_by_shadows = 0xFE;
+    void add(WGPUBlas blas, const glm::mat4& transform, std::uint32_t custom = 0, std::uint32_t owner = 0, std::uint32_t mask = seen_by_all);
     // Each instance's owner (ModelRenderer::set_owner, 0 none) by its index,
     // written at each build: a lamp's ray lets its own model by
     // (lamp_skips_own_model, as its shadow map draws it without).

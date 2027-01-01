@@ -670,6 +670,10 @@ says. To its own bodies, without the tail, the server adds the one it keeps
 for the car (`net::with_own_cargo`), so another's word of the loads does not
 put the cargo back.
 
+Since 2026-12-30 the last tail names the pickup the car was worked at, for the
+works (`cargo.md`, "Works"): `u8 'p'`, `u8` 1, `i32` and `i32` its tile's x and
+z, `u32` its UiD. A program from before does not read it.
+
 ## Car menu items (openRTS's own `0x45FE`)
 
 A car menu item done on any train (a chock, the handbrake, a valve, a
@@ -1004,7 +1008,8 @@ answer has the chat always and the voice while it relays it (its setting
   aloud, not on the radio, bit 3 heard directly: the place follows, bit 4
   a dispatcher's console on the selector, not on the radio: relayed to the
   consoles in the same talk alone, native-signalling-implementation.md,
-  "The selector's voice"),
+  "The selector's voice", bit 5 on the station radio's channel, "The
+  station radio's channel" below),
   text_u16 the speaker's nick, u8 gain and u8 signal (0..255 for 0..1, the
   server's for this listener), u32 the speaker's distance from this
   listener in metres (the server's, between two players' places;
@@ -1280,6 +1285,71 @@ What stays lost is three and more in a row. With no way back from the
 server the listener heard nothing before and hears every frame now, by TCP.
 Not measured yet: a real poor link, and a dispatcher's voice before by TCP.
 
+### The station radio's channel (2026-12-31, testers)
+
+On one channel a shunting locomotive and the station's dispatcher waited
+for their turn behind every train's reports, and a train's driver heard
+shunting 10 km off. So the radio has two channels (`net::RadioChannel`): the
+**train** one, all there was, everyone's at first, and the **station** one,
+for shunting. A talk and a radio call go on the one their speaker chose.
+
+- **The choice.** The button beside "On the radio" in the chat's window
+  ("Channel: train (Shift+Del)", "Channel: STATION (Shift+Del)"), or
+  Shift+Delete with the game in front and no line being written. Remembered
+  (`viewer_state.ini`'s `voice_channel`); a game begun on the station
+  channel names it for 10 s over a folded or hidden chat, a switch for 5 s.
+  Switched while talking, the talk ends and another begins on the new one.
+  "ON THE AIR: the station channel" while talking; the lines of those heard
+  on it begin with "[station]", and with both heard the others' with "[train]".
+- **Heard.** A player hears the channel chosen, or both with "Hear both
+  radio channels" (off at first, `voice_hear_both`). A console hears both,
+  each with a switch and a volume of its own, 0..200 % (the voice settings;
+  `voice_hear_train`, `voice_hear_station`, `voice_train_volume`,
+  `voice_station_volume`); a console choosing a channel it had switched off
+  has it on again.
+- **Who hears a talk on it** (`GameServer::how_heard`): two players within
+  4 km (`net::voice_station_reach`; full near, a fifth at the edge); a
+  dispatcher everyone in the station radio's zone and they the dispatcher,
+  at 0.7; two dispatchers where their zones of it have a place in common
+  (`net::radio_zones_touch`; one with no zone meets every other), and as on
+  the train channel only with "Hear the other dispatchers". Next to the
+  speaker (15 m), or aloud, a voice is heard directly whatever channel each
+  is on. The dispatchers' selector is not the radio and has none.
+- **Its zone** is a second set of circles and rectangles: the map's right
+  click, "Station radio zone", with the same means as "Radio zone" (drawn
+  blue, the train radio's green, the others' in a bluish grey with "(station
+  radio)" after the nick; a new circle 2 km, a new rectangle 4 x 1 km). None
+  drawn, it is as the train radio's zone. Kept for the route
+  (`console_station_zone`, in `console_radio_zone`'s form, which stays as
+  it was). On the wire it goes after the rectangles' part, whose readers up
+  to v0.81.0 leave what follows: u8 1 (this part's version), then in
+  `0x45DB` u8 how many circles, them, u8 how many rectangles, them; in
+  `0x45DA` the same per dispatcher in the list's order. With none drawn
+  there is no such part and the bytes are as before.
+- **On the wire**, protocol v2's revision 8 (`station_channel_revision`):
+  bit 5 of `openrts_voice`'s flags is the station channel, only between
+  peers of that revision; the client says which channels it hears
+  (`radio_channels`, 82: 1 a bit each, 1 the train's, 2 the station's), when
+  that changes; until it does, and for every older client, the train's
+  alone. The server sends nobody a talk or a call of a channel not heard, so
+  the five talks at once are of those heard.
+- **With an older openRTS** (v0.81.0, revision 7) and RTS: such a client is
+  on the train channel, hears nothing of the station's but a speaker next to
+  it (without the bit), and its bit 5, if any, is not taken. A server of an
+  older revision has no such channel: the button is off and says "Channel:
+  train (old server)" (of protocol 1, "(protocol 1)"), the voice settings
+  that there is the train channel alone, a remembered choice is said once
+  in the chat and kept for another server, talks and calls go on the train
+  channel, no station zone is sent.
+- **Kept and logged.** The records (`server.md`, "Voice records"): "by the
+  station radio" in `talks.csv` and the tag `OPENRTS_CHANNEL`; the server's
+  journal: "voice: Alice talked 2.1 s, heard by 1, the station channel", a
+  call's line likewise, "station radio zone of dispatcher D: 1 circles, 0
+  rectangles". The game's: "net: the radio: the station channel heard".
+
+For a hump's console the channel needs nothing more: it is a console's
+choice like any other. openrts-arm has the selector alone, no radio.
+
 ### The radio call (2026-12-13, testers)
 
 A call on the train radio is an action of its own, not a tone at every
@@ -1310,8 +1380,11 @@ window); its message carries the channel and an addressee for that.
   setting: a call is no voice. One call in 4 s a caller
   (`net::v2::radio_call_interval`), the rest dropped without an answer; the
   client offers the next one a second later still. A call with `to` goes
-  to that nick alone (nobody's client sends one yet); a channel other than
-  the train radio's (0) is dropped. The server's journal: "radio call:
+  to that nick alone (nobody's client sends one yet). It goes on the
+  channel its caller chose (0 the train radio's, 1 the station radio's,
+  2026-12-31, above), to those who hear that one, next to the caller too; a
+  channel not known is dropped. With such a server the lines name it:
+  "Calling: Alice, train 2104 (station channel)". The server's journal: "radio call:
   Alice from train 3 (No. 2104), heard by 2". A server of protocol 1 has no
   call: there is no message to carry it (the button says so); an older
   openRTS server of protocol 2 drops it unread. After 3 s without the echo
@@ -1416,7 +1489,7 @@ skipped, so a newer peer's additions do not break an older one.
 | 17 | train_gone (server) | 1 train, 2 its last version |
 | 18 | structure_digest (server, every 5 s) | 1 trains (packed), 2 their versions (packed) |
 | 19 | structure_ask (client) | 1 trains (packed) |
-| 20 | radio_call (either way; "The radio call") | 1 caller, 2 nick, 3 dispatcher, 4 train, 5 its number, 6 its name, 7 channel (0 the train radio), 8 to (a nick), 9 gain and 10 signal (f32, absent 1), 11 distance (m, absent none), 12 echo, 13 heard |
+| 20 | radio_call (either way; "The radio call") | 1 caller, 2 nick, 3 dispatcher, 4 train, 5 its number, 6 its name, 7 channel (0 the train radio, 1 the station radio, revision 8), 8 to (a nick), 9 gain and 10 signal (f32, absent 1), 11 distance (m, absent none), 12 echo, 13 heard |
 | 21 | coupling_ask (client, revision 2) | 1 train (the asker's), 2 the other, 3 its front met, 4 the other's front met, 5 and 6 the structure versions the asker saw (absent: not known) |
 | 22 | cut_ask (client, revision 2) | 1 train, 2 car (cut before it), 3 the part that leaves is the cars before the cut, 4 close the end cocks, 5 hold the couplers open, 6 the structure version seen |
 | 23 | structure_refused (server, revision 2) | 1 the ask's type, 2 train, 3 reason (0 other, 1 not his, 2 no such train, 3 changed since, 4 too far, 5 the same train, 6 no coupling there, 7 moving), 4 text |
@@ -1436,9 +1509,17 @@ skipped, so a newer peer's additions do not break an older one.
 | 37 | player_place (either way, revision 4) | 1 user (the server's; the client's own: absent), 2 train (absent: in no train), 3 car (its index in the train), 4 x, 5 y, 6 z (f32: the eye in the car's shape space, m), 7 heading (f32, rad about the car's up axis, 0 its front) |
 | 38 | junctions (server, revision 5) | 1 the switches' indexes (packed varints: the TDB node less one, as `0x460A` has it), 2 their branches (packed), 3 their locks (packed; absent: none locked) |
 | 39 | player_at (server, revision 5) | 1 user, 2 his place: the 40 bytes of the relayed `0x462D` after the user (the train he is in, the camera's tile, place and view) |
-| 40 | car_destinations (server, revision 5) | 1 all of it (what was told before forgotten), 2 a place each, with 1: 1 its number, 2 name, 3 its tracks, 4 purpose, 3 a car each: 1 car (its WagonId), 2 action (0 nowhere, 1 to be loaded, 2 to be unloaded), 3 by hand, 4 the place's number |
+| 40 | car_destinations (server, revision 5) | 1 all of it (what was told before forgotten), 2 a place each, with 1: 1 its number, 2 name, 3 its tracks, 4 purpose, 3 a car each: 1 car (its WagonId), 2 action (0 nowhere, 1 to be loaded, 2 to be unloaded, 3 off the map by an exit: an older peer reads it as 0), 3 by hand, 4 the place's number |
+| 41 | level_crossings (server, revision 7) | 1 all of them (what was told before forgotten), 2 a crossing each: 1 its number, 2 state (0 open, 1 closing, 2 closed), 3 with 1: its items of the track database (packed) |
+| 42 | tape_part (client, revision 8) | 1 tape (the client's number for it, from 1), 2 the zip's bytes in all, 3 offset, 4 data (32 KB at most); the next piece after the answer |
+| 43 | tape_answer (server, revision 8) | 1 tape, 2 state (0 go on, 1 all taken, being decoded, 2 decoded, 3 refused), 3 where to go on from, 4 text: with 2 what was found (a JSON5 object, `tape.md`, "Handed in for decoding"), with 3 why |
+| 44 | stores (server, revision 8) | 1 all of them (what was told before forgotten), 2 an open store each: 1, 2 its tile's x and z, 3 its transfer's UiD, 4 how full, 0..1000 (`cargo.md`, "Open stores"); whole to who comes in, then once a second what changed by 0.5 % or more |
+| 45 | works (server, revision 8) | 1 all of them as JSON, UTF-8 (`industry::WorksStocks::whole`; what was told before forgotten), 2 a stock each: 1 the works, 2 its cargo, by their places in that JSON, 3 kg (`cargo.md`, "Works"); whole to who comes in and after a change, then once a second what changed by 100 kg or came to nothing |
+| 80 | rail_codes (server, revision 8) | 1 all of them (what was told before forgotten), 2 a train each: 1 its id, 2 under its front, 3 under its rear, each: 1 the code (0 none, 1 КЖ, 2 Ж, 3 З), 2 metres to the block's border ahead that has no signal (absent: a signal ends it); an end left out: openRTS does not code the rails there, the cab reads the signals. Only from a server that lights zones (`signalling-file.md`), whole to who comes in, then the trains whose code changed; the metres again every 5 s |
+| 81 | player_body (either way, revision 8) | 1 user (the server's; the client's own: absent), 2 stance (absent: no figure, the free camera; 1 standing or walking, 2 seated), 3 train (absent: on the ground), 4 car (its index in the train), 5, 6 the tile's x and z (on the ground), 7 x, 8 y, 9 z (f32: the soles, seated: the seat; in the tile, in a car in its shape space, m), 10 heading (f32, rad about the up axis, 0 its +z). Told when the figure comes or goes, at most four times a second while it moves, every 5 s at rest; the server hands it to the players of revision 8 within 2 km, the end of a figure to all of them (`net-protocol-v2.md`) |
+| 82 | radio_channels (client, revision 8) | 1 the radio's channels it hears now, a bit each (1 the train radio, 2 the station radio; 0 or absent none); till said, the train radio alone ("The station radio's channel") |
 
-The revision is 5 (4 from 2026-12-20, 3 from 2026-12-18, 2 from 2026-12-14, 1 before). The hello offers a range;
+The revision is 8 (7 from 2026-12-28, 6 and 5 from 2026-12-25, 4 from 2026-12-20, 3 from 2026-12-18, 2 from 2026-12-14, 1 before). The hello offers a range;
 the server takes the newest both speak (`common_revision`) or refuses with
 its own range. Revision 2 adds the couplings and cuts asked of the server
 ("Couplings and cuts by the server" below); with revision 1 they go as
@@ -2203,6 +2284,12 @@ Headless players over the real protocol and sockets
   set to back goes. With no active cab told, the last head and its car
   stay. A cab change clears the dispatcher's head; the consoles and the
   journal get one line for it, and none for the same cab told again.
+- `openrts.server` `station_channel()`: who hears a talk and a call on each
+  of the radio's channels, by what each client hears, the distance and the
+  dispatchers' zones of each; clients of revision 7 among them (no bit, no
+  call, their own bit not taken); a server of revision 7; the records'
+  channel. `openrts.net`: the bit alone in the frame's bytes, the station
+  zone after the bytes an older reader takes, zones that meet.
 - `openrts.server` `radio_call()`: a call filled in by the server (not as
   the client wrote it), its train's number and name, to a player 4 km off
   at the voice's level with the distance, to none 16 km off, to the

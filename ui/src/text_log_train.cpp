@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The game's log in Russian: the train, its DLLs, sounds (viewer/src/train_view.cpp, trainplugin/src, audio/src). The key is the English text as the
 // code writes it (tr, trf), printf conversions kept in their order.
 
@@ -216,9 +220,9 @@ constexpr TextPair texts[] = {
     {"activity: train %u %u cut: %zu cars keep it, %zu are unnamed",
      "сценарий: поезд %u %u расцеплен: осталось вагонов — %zu, отцеплено %zu, без имени"},
     {"activity: \"%s\": %zu trains to put on the track, %zu without a consist or a place; %zu traffic trains to start at their times, "
-     "%zu other services (the player's later ones)",
+     "%zu others that come later",
      "сценарий: «%s»: поездов на путь: %zu, без состава или места: %zu; поездов трафика к выходу в своё время: %zu, "
-     "прочих служб (более поздние у игрока): %zu"},
+     "прочих, которые появятся позже: %zu"},
     {"not given, ", "не задан, "},
     {"activity: the player's train starts cold (TrainState %s%d)", "сценарий: поезд игрока начинает холодным (TrainState %s%d)"},
     {"activity: the player's train starts on (TrainState %s%d)", "сценарий: поезд игрока начинает включённым (TrainState %s%d)"},
@@ -248,7 +252,19 @@ constexpr TextPair texts[] = {
     {"activity: traffic %s (%s, %zu cars) on its path", "сценарий: трафик %s (%s, вагонов: %zu) на маршруте"},
     {"activity: traffic %u %u (%s) removed at its remove time", "сценарий: трафик %u %u (%s) убран по времени удаления"},
     {"activity: traffic %u %u (%s) removed at its path's end", "сценарий: трафик %u %u (%s) убран в конце маршрута"},
-    {"activity: spawn train %u %u: no traffic train waiting for it", "сценарий: выпуск поезда %u %u: такого поезда трафика в ожидании нет"},
+    {"activity: spawn train %u %u: no train waiting for it", "сценарий: выпуск поезда %u %u: такого поезда в ожидании нет"},
+    {"activity: %s (%s, %zu cars) at its place", "сценарий: %s (%s, вагонов: %zu) на своём месте"},
+    {"activity: %s (%s): %s", "сценарий: %s (%s): %s"},
+    {"activity: the player's train is %u %u now", "сценарий: поезд игрока теперь %u %u"},
+    {"activity: train %u %u is the player's, not removed", "сценарий: поезд %u %u ведёт игрок, он не убирается"},
+    {"activity: train %u %u: no such cars to uncouple", "сценарий: поезд %u %u: таких вагонов для отцепки нет"},
+    {"no track at its place", "на его месте нет пути"},
+    {"the player is near its place", "рядом с его местом игрок"},
+    {"A signal at danger was passed.", "Проехан красный сигнал."},
+    {"A stop signal was passed.", "Проехан запрещающий сигнал."},
+    {"A junction set against the train was forced.", "Проехана стрелка, занятая маршрутом другого поезда."},
+    {"A coupling broke.", "Оборвана сцепка."},
+    {"The train derailed.", "Поезд сошёл с рельсов."},
     {"no track at its path's start", "в начале маршрута нет пути"},
     {"consist: %s", "состав: %s"},
     {"its place is taken; waiting for it to clear", "его место занято; ждём, пока освободится"},
@@ -300,8 +316,8 @@ constexpr TextPair texts[] = {
     {"the file %s is not heard: the game has no sound output", "файл %s не звучит: у игры нет звукового выхода"},
     // openRTS's САВПЭ: its power, its ПУСК, the stations by the route's base (viewer/src/savpe_voice.cpp, train_view.cpp).
     {"САВПЭ: switched off (its «Сеть» in the cab): it says nothing", "САВПЭ: выключена (её «Сеть» в кабине): ничего не объявляет"},
-    {"САВПЭ: switched on; it waits for ПУСК: the first ПУСК the welcome and the way to the next stop, ТЕСТ the pause off, the next stop 15 s before the departure",
-     "САВПЭ: включена; ждёт ПУСК: первый ПУСК — приветствие и отсчёт до следующей остановки, ТЕСТ снимает паузу, следующая — за 15 с до отправления"},
+    {"САВПЭ: switched on: the train entered at a stop gives the welcome and the time to its departure (none entered: the first ПУСК the welcome), ПУСК the way to the next stop, ТЕСТ the pause off, the next stop 15 s before the departure",
+     "САВПЭ: включена: поезд, введённый на остановке, даёт приветствие и отсчёт до отправления (не введён — приветствие даёт первый ПУСК), ПУСК — путь до следующей, ТЕСТ снимает паузу, следующая — за 15 с до отправления"},
     {"САВПЭ: switched on", "САВПЭ: включена"},
     {"САВПЭ: the train's path has changed: its stops taken anew, it goes on from where it was",
      "САВПЭ: путь поезда изменился: остановки взяты заново, она продолжает с того же места"},
@@ -314,8 +330,8 @@ constexpr TextPair texts[] = {
     {"САВПЭ: %zu stations in the route's station base: the other platforms are halts (о.п.)",
      "САВПЭ: в базе станций маршрута станций: %zu; остальные платформы — о.п."},
     {"САВПЭ: ПУСК without its «Сеть» does nothing", "САВПЭ: ПУСК без «Сети» ничего не делает"},
-    {"The САВПЭ waits for ПУСК: it gives the welcome and counts the way to the next stop; then ТЕСТ takes the pause (the star) off, the next stop comes 15 s before the departure.",
-     "САВПЭ ждёт ПУСК: приветствие и отсчёт до следующей остановки; потом ТЕСТ снимает паузу (звёздочку), и следующая звучит за 15 с до отправления."},
+    {"The САВПЭ waits for a train: made here or entered on its keys at a stop, it gives the welcome and the time to the departure. ТЕСТ takes the pause (the star) off, the next stop comes 15 s before the departure; ПУСК counts the way to it.",
+     "САВПЭ ждёт поезд: составленный здесь или введённый на кнопках на остановке, он даёт приветствие и отсчёт до отправления. ТЕСТ снимает паузу (звёздочку), следующая звучит за 15 с до отправления; ПУСК считает путь до неё."},
     {"САВПЭ: ТЕСТ: the pause on, the next stop waits", "САВПЭ: ТЕСТ: пауза включена, следующая ждёт"},
     {"САВПЭ: ТЕСТ: the pause off, the next stop 15 s before the departure", "САВПЭ: ТЕСТ: пауза снята, следующая — за 15 с до отправления"},
     {"Hide the САВПЭ timetable (Ctrl+F11)", "Скрыть расписание САВПЭ (Ctrl+F11)"},

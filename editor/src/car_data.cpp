@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/editor/car_data.hpp>
 
 #include <openrts/assets/car_model.hpp>
@@ -625,6 +629,7 @@ void CarDataModel::put_over(const std::string& key, const formats::CarCompanion&
     }
     carry_lamps(car, was, wanted, now, true);
     carry_points(car, was, wanted, now, true);
+    carry_mirrors(was, wanted, now);
     put(key, now);
 }
 
@@ -746,6 +751,7 @@ std::string CarDataModel::reset(const std::span<const StockItem> items, const st
             else if (car.fields[i].path == lamps_field) companion.reset_lights(car.source);
             else companion.reset_attached(car.source);
         }
+        reset_mirrors(car, companion, {});
         settle(car, companion);
         return {};
     });
@@ -891,6 +897,53 @@ std::string CarDataModel::take_attach(const StockItem& item, const std::string_v
     });
 }
 
+// The marks of its mirrors
+
+void CarDataModel::carry_mirrors(const formats::WagonDefinition& was, const formats::WagonDefinition& is, formats::CarCompanion& companion) {
+    const auto among = [](const std::vector<formats::CarMirror>& all, const formats::CarMirror& one) {
+        return std::find_if(all.begin(), all.end(), [&](const formats::CarMirror& other) { return other.about(one); });
+    };
+    for (const auto& mark : was.mirrors)
+        if (among(is.mirrors, mark) == is.mirrors.end()) companion.drop_mirror(mark);
+    for (const auto& mark : is.mirrors)
+        if (const auto before = among(was.mirrors, mark); before == was.mirrors.end() || before->mirror != mark.mirror) companion.put_mirror(mark);
+}
+
+void CarDataModel::reset_mirrors(const Car& car, formats::CarCompanion& companion, const std::string_view node) {
+    const auto of_node = [&](const formats::CarMirror& mark) { return node.empty() || core::fold_case(mark.node) == core::fold_case(std::string(node)); };
+    for (const auto& mark : formats::parse_wagon(companion.text()).mirrors)
+        if (of_node(mark)) companion.drop_mirror(mark);
+    for (const auto& mark : formats::parse_wagon(car.content.text()).mirrors)
+        if (of_node(mark)) companion.put_mirror(mark);
+}
+
+std::string CarDataModel::mark_mirror(const StockItem& item, const formats::CarMirror& mark) {
+    const auto& now = car(item);
+    const auto says = [&](const formats::WagonDefinition& in) {
+        return std::any_of(in.mirrors.begin(), in.mirrors.end(), [&](const formats::CarMirror& one) { return one.about(mark) && one.mirror == mark.mirror; });
+    };
+    if (says(now)) return {};
+    if (now.mirrors.size() >= formats::most_mirror_marks) return trf("A car has %d marks of mirrors at most", static_cast<int>(formats::most_mirror_marks));
+    const auto step = mark.mirror ? trf("A mirror: %s", mark.node.c_str()) : trf("Not a mirror: %s", mark.node.c_str());
+    return edit(std::span(&item, 1), step, [&](Car& car, formats::CarCompanion& companion) -> std::string {
+        auto next = companion;
+        next.put_mirror(mark);
+        if (!says(load(car, next))) return trf("The game cannot read the node's name: %s", mark.node.c_str());
+        companion = std::move(next);
+        settle(car, companion);
+        return {};
+    });
+}
+
+std::string CarDataModel::unmark_mirrors(const StockItem& item, const std::string_view node) {
+    if (node.empty()) return {};
+    return edit(std::span(&item, 1), trf("A mirror as found: %s", std::string(node).c_str()), [&](Car& car, formats::CarCompanion& companion) -> std::string {
+        reset_mirrors(car, companion, node);
+        settle(car, companion);
+        return {};
+    });
+}
+
 void CarDataModel::files_moved(const std::vector<std::pair<std::string, std::string>>& moved) {
     // As a car's file names them: from Content, from its SHAPES.
     std::map<std::string, std::string> names;
@@ -980,6 +1033,7 @@ std::string CarDataModel::take_outside(const std::string& key) {
         }
         carry_lamps(car, was, is, now, false);
         carry_points(car, was, is, now, false);
+        carry_mirrors(was, is, now);
     }
     kept.now = std::move(now);
     kept.saved = std::move(*theirs);

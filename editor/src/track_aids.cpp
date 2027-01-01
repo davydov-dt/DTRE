@@ -1,7 +1,12 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "track_aids.hpp"
 
 #include "terrain_tools.hpp"
 #include "track_object_common.hpp"
+#include "track_parts.hpp"
 
 #include <openrts/core/json5.hpp>
 #include <openrts/track/items.hpp>
@@ -51,6 +56,8 @@ constexpr double beside_least_radius = 80.0;  // m: a break's turn sharper than 
 constexpr double beside_kept_within = 0.008;
 // A straight is followed this far past the corner for its end.
 constexpr double straight_past = 2000.0;
+// A track beside a straight is looked for this far from it.
+constexpr double beside_most = 15.0;
 // A line in the picture has this many points at most.
 constexpr std::size_t line_most = 1500;
 // A form's row: the label, then its field.
@@ -318,8 +325,9 @@ struct Station {
 // longer by the square root of the radii's ratio. That keeps the arc about
 // the laid one's centre and the straights the gap apart; along a
 // transition the spacing is off by millimetres. A curve of more than 120
-// degrees is several corners of one arc. None: the run is not such (it
-// starts or ends on a curve, a compound curve, a transition that is no
+// degrees is several corners of one arc. The run may start or end where a
+// curve does, or on its arc. None: the run is not such (it starts or ends
+// within a transition, a compound curve, a transition that is no
 // clothoid): it is fitted with arcs instead. `samples`: the offset's, one
 // for each station.
 [[nodiscard]] std::optional<std::vector<track::AlignmentPoint>> kept_curves(const std::vector<Station>& stations,
@@ -328,7 +336,6 @@ struct Station {
     const std::size_t n = stations.size();
     if (n < 2 || samples.size() != n) return std::nullopt;
     const auto bent = [&](const std::size_t i) { return std::abs(stations[i].ahead) >= 1e-7; };
-    if (bent(0) || bent(n - 2)) return std::nullopt;
     const auto origin = plan_of(samples.front().position);
     std::vector<track::AlignmentPoint> points(1);
     for (std::size_t i = 0; i + 1 < n;) {
@@ -510,7 +517,9 @@ struct Station {
     }
     end.use = use_of(object);
     const auto* alignment = object->get<track::TrackAlignment>();
-    if (alignment && !object->get<track::TrackBundle>() && end.connector < 2 && alignment->points.size() >= 2) {
+    const auto* bundle = object->get<track::TrackBundle>();
+    if (bundle) end.at_start = end.connector % 2 == 0;
+    if (alignment && !bundle && end.connector < 2 && alignment->points.size() >= 2) {
         end.alignment = true;
         end.at_start = end.connector == 0;
         const track::AlignmentShape shape(*alignment);
@@ -532,10 +541,82 @@ struct Station {
     return end;
 }
 
+// The end of a line of several tracks as the whole line's: its axis's
+// place, its gaps, how much of it can go (its last straight, to where its
+// tracks spread or a crossover lies). `like`: the axis the first line has,
+// as its tracks are numbered looking out of this end (none: this line's
+// own). False: a track of it is joined there (`error`), or it is no line.
+[[nodiscard]] bool line_end(const scene::Scene& scene, const track::PieceSource& pieces, StraightEnd& end, std::optional<track::BundleAxis>& like,
+                            const int number, std::string& error) {
+    const auto* object = scene.find(end.object);
+    const auto* bundle = object ? object->get<track::TrackBundle>() : nullptr;
+    const auto shape = bundle ? track::bundle_shape(*object, pieces) : nullptr;
+    if (!shape || !shape->ok()) return false;
+    const auto count = shape->tracks();
+    std::vector<track::Connector> ends; // from the left, looking out
+    for (const auto& c : track::object_connectors(*object, pieces)) {
+        if ((c.index % 2 == 0) != end.at_start) continue;
+        if (c.joint.joined()) {
+            error = trf("Straight %d: its end on the corner's side is joined to other track.", number);
+            return false;
+        }
+        ends.push_back(c.connector);
+    }
+    if (ends.size() != count || count < 2) return false;
+    if (end.at_start) std::reverse(ends.begin(), ends.end());
+    for (std::size_t i = 0; i + 1 < count; ++i) end.gaps.push_back(plan_distance(ends[i].position, ends[i + 1].position));
+    const auto turned = [&](const track::BundleAxis axis) {
+        const auto n = static_cast<std::size_t>(axis);
+        return axis == track::BundleAxis::middle || n >= count ? track::BundleAxis::middle : static_cast<track::BundleAxis>(count - 1 - n);
+    };
+    if (!like) like = end.at_start ? turned(bundle->axis) : bundle->axis;
+    const auto n = static_cast<std::size_t>(*like);
+    if (*like != track::BundleAxis::middle && n < count) {
+        end.end = ends[n];
+    } else {
+        end.end = ends.front();
+        end.end.position = 0.5 * (ends.front().position + ends.back().position);
+    }
+    // What it can be shortened by.
+    const auto* alignment = object->get<track::TrackAlignment>();
+    end.alignment = false;
+    end.room = 0.0;
+    if (!alignment || alignment->points.size() < 2) return true;
+    const track::AlignmentShape axis(*alignment);
+    if (axis.plan.elements.empty()) return true;
+    end.alignment = true;
+    const auto& element = end.at_start ? axis.plan.elements.front() : axis.plan.elements.back();
+    if (element.element.kind != track::ElementKind::straight) return true;
+    const double length = axis.plan.length;
+    double room = axis.plan.elements.size() == 1 ? length - 1.0 : element.element.length;
+    const auto& points = alignment->points;
+    const double leg = end.at_start ? glm::length(points[1].position - points[0].position)
+                                    : glm::length(points[points.size() - 1].position - points[points.size() - 2].position);
+    room = (std::min)(room, leg - 0.01);
+    for (std::size_t i = 1; i < bundle->spacing.size(); ++i) {
+        const auto& point = bundle->spacing[i];
+        room = (std::min)(room, end.at_start ? point.chainage - point.length : length - point.chainage);
+    }
+    for (const auto& crossover : shape->crossovers()) room = (std::min)(room, (end.at_start ? crossover.from : length - crossover.to) - 0.5);
+    end.room = (std::max)(0.0, room);
+    return true;
+}
+
 // The straight's end `cut` metres back from where it is: its place and
 // its grade going on toward the corner.
 [[nodiscard]] std::optional<track::Connector> cut_end(const scene::Scene& scene, const track::PieceSource& pieces, const StraightEnd& end, const double cut) {
     const auto* object = scene.find(end.object);
+    if (object && !end.gaps.empty()) {
+        // A line's: its axis's heights, its own place.
+        const auto axis = track::bundle_axis(*object);
+        if (!axis || !axis->pose) return std::nullopt;
+        const auto was = axis->pose(end.at_start ? 0.0 : axis->length), now = axis->pose(end.at_start ? cut : axis->length - cut);
+        track::Connector out = end.end;
+        const auto back = track::ahead(end.end.heading) * cut;
+        out.position += glm::dvec3{-back.x, now.position.y - was.position.y, -back.y};
+        out.grade = end.at_start ? -now.grade : now.grade;
+        return out;
+    }
     const auto line = object ? track::track_path(*object, 0, pieces) : std::nullopt;
     if (!line || !line->pose) return std::nullopt;
     const auto pose = line->pose(end.at_start ? cut : line->length - cut);
@@ -564,6 +645,10 @@ bool shorten(World& world, const StraightEnd& end, const double cut) {
         for (auto& point : alignment->profile) point.chainage -= cut;
         // The points before the new start but the two the start's heights follow from.
         while (alignment->profile.size() > 2 && alignment->profile[2].chainage <= 0.0) alignment->profile.erase(alignment->profile.begin());
+        if (auto* bundle = object->get<track::TrackBundle>()) {
+            for (std::size_t i = 1; i < bundle->spacing.size(); ++i) bundle->spacing[i].chainage -= cut;
+            for (auto& crossover : bundle->crossovers) crossover.chainage -= cut;
+        }
     } else {
         points[n - 1].position -= leg / length * cut;
     }
@@ -761,12 +846,11 @@ BesidePlan plan_beside(const scene::Scene& track_scene, const track::PieceSource
 
 // A curve between two straights
 
-CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& pieces, const track::TrackPlaceFound& first,
-                     const track::TrackPlaceFound& second, const CurveSettings& settings) {
-    CurvePlan plan;
-    const double radius = std::clamp(settings.radius, curve_least_radius, curve_most_radius);
-    const double in_length = std::clamp(settings.transition, 0.0, curve_most_transition);
-    const double out_length = std::clamp(settings.transition_out.value_or(in_length), 0.0, curve_most_transition);
+namespace {
+
+// The straights' ends toward the corner of the two places' lines.
+[[nodiscard]] bool find_ends(const scene::Scene& track_scene, const track::PieceSource& pieces, const track::TrackPlaceFound& first,
+                             const track::TrackPlaceFound& second, CurvePlan& plan) {
     const auto parallel = [] { return std::string(tr("The straights are parallel: there is no corner between them.")); };
     // The corner by the places' lines, then by the ends' own.
     const auto roughly = crossing(plan_of(first.pose.position), first.pose.heading, plan_of(second.pose.position), second.pose.heading);
@@ -774,23 +858,59 @@ CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& 
         plan.error = std::abs(first.pose.curvature) > 1e-9 || std::abs(second.pose.curvature) > 1e-9
                          ? std::string(tr("Both places must be on straight track."))
                          : parallel();
-        return plan;
+        return false;
     }
     const auto end_first = straight_end(track_scene, pieces, first, *roughly, 1, plan.error);
-    if (!end_first) return plan;
+    if (!end_first) return false;
     const auto end_second = straight_end(track_scene, pieces, second, *roughly, 2, plan.error);
-    if (!end_second) return plan;
+    if (!end_second) return false;
     plan.first = *end_first;
     plan.second = *end_second;
     if (plan.first.object == plan.second.object && plan.first.connector == plan.second.connector) {
         plan.error = tr("Both places are on one straight: click the other one.");
-        return plan;
+        return false;
     }
+    // Two lines of as many tracks, as far apart: a line between them.
+    const auto* one = track_scene.find(plan.first.object);
+    const auto* other = track_scene.find(plan.second.object);
+    if (one && other && one != other && one->get<track::TrackBundle>() && other->get<track::TrackBundle>()) {
+        auto from = plan.first, to = plan.second;
+        std::optional<track::BundleAxis> axis;
+        if (!line_end(track_scene, pieces, from, axis, 1, plan.error)) return plan.error.empty();
+        // (The second looks the other way: its tracks are numbered back.)
+        const auto count = from.gaps.size() + 1;
+        const auto n = static_cast<std::size_t>(*axis);
+        std::optional<track::BundleAxis> back = n < count ? static_cast<track::BundleAxis>(count - 1 - n) : track::BundleAxis::middle;
+        if (!line_end(track_scene, pieces, to, back, 2, plan.error)) return plan.error.empty();
+        bool same = from.gaps.size() == to.gaps.size();
+        for (std::size_t i = 0; i < from.gaps.size() && same; ++i) same = std::abs(from.gaps[i] - to.gaps[to.gaps.size() - 1 - i]) < 2e-3;
+        if (!same) {
+            plan.error = tr("The lines have a different number of tracks or other gaps between them.");
+            return false;
+        }
+        track::BundleFields fields;
+        fields.axis = *axis;
+        fields.tracks.resize(count);
+        for (auto& t : fields.tracks) t.use = plan.first.use;
+        track::BundleSpacing gaps;
+        double* const own[] = {&gaps.gap_1, &gaps.gap_2, &gaps.gap_3};
+        for (std::size_t i = 0; i < from.gaps.size() && i < std::size(own); ++i) *own[i] = std::round(from.gaps[i] * 1e4) / 1e4;
+        fields.spacing.push_back(gaps);
+        plan.first = std::move(from);
+        plan.second = std::move(to);
+        plan.made.tracks = std::move(fields);
+    }
+    return true;
+}
+
+// The curve between the ends found.
+void fit_curve(const scene::Scene& track_scene, const track::PieceSource& pieces, CurvePlan& plan, const double radius, const double in_length,
+               const double out_length, const CurveSettings& settings) {
     const auto e1 = plan_of(plan.first.end.position), e2 = plan_of(plan.second.end.position);
     const auto corner = crossing(e1, plan.first.end.heading, e2, plan.second.end.heading);
     if (!corner) {
-        plan.error = parallel();
-        return plan;
+        plan.error = tr("The straights are parallel: there is no corner between them.");
+        return;
     }
     const auto u1 = track::ahead(plan.first.end.heading), u2 = track::ahead(plan.second.end.heading);
     // Each end's metres short of the corner (past it: negative).
@@ -798,11 +918,11 @@ CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& 
     const double turn = track::wrap_angle(plan.second.end.heading + pi - plan.first.end.heading);
     if (std::abs(turn) < 1e-3) {
         plan.error = tr("The straights lie on one line: no curve is needed.");
-        return plan;
+        return;
     }
     if (std::abs(turn) > pi - 0.02) {
         plan.error = tr("The straights turn back on each other: no curve fits.");
-        return plan;
+        return;
     }
     // The curve at the corner between two long legs: its tangents.
     const double far = 2.0 * (radius * std::tan(std::abs(turn) * 0.5) + in_length + out_length) + 10.0;
@@ -818,7 +938,7 @@ CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& 
                          ? trf("The transitions are too long for a turn of %.2f degrees at this radius: %.0f m in all at most.", std::abs(turn) / degrees,
                                2.0 * radius * std::abs(turn))
                          : std::string(tr("No curve of this radius fits between the straights."));
-        return plan;
+        return;
     }
     std::optional<glm::dvec2> starts, ends;
     for (const auto& element : shape.elements) {
@@ -830,7 +950,7 @@ CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& 
     }
     if (!starts || !ends) {
         plan.error = tr("No curve of this radius fits between the straights.");
-        return plan;
+        return;
     }
     plan.tangent_in = glm::length(*starts);
     plan.tangent_out = glm::length(*ends);
@@ -849,28 +969,28 @@ CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& 
         const double cut = -change;
         if (!end->alignment) {
             plan.error = trf("Straight %d is %.2f m too long for this curve, and only a drawn straight (an alignment) can be shortened.", i + 1, cut);
-            return plan;
+            return;
         }
         if (cut > end->room) {
             plan.error = trf("Straight %d would be shortened by %.2f m, but only %.2f m of it can go.", i + 1, cut, end->room);
-            return plan;
+            return;
         }
         if (end->at_start && stands_on(track_scene, end->object)) {
             plan.error = trf("Straight %d would be shortened at its start, and objects stand on it: move them off it first.", i + 1);
-            return plan;
+            return;
         }
         if (!end->at_start) {
             const auto* object = track_scene.find(end->object);
             const auto line = object ? track::track_path(*object, 0, pieces) : std::nullopt;
             if (line && stands_past(track_scene, end->object, line->length - cut)) {
                 plan.error = trf("Straight %d would be shortened by %.2f m, and objects stand on that part: move them off it first.", i + 1, cut);
-                return plan;
+                return;
             }
         }
         const auto moved = cut_end(track_scene, pieces, *end, cut);
         if (!moved) {
             plan.error = trf("Straight %d: the track could not be followed there.", i + 1);
-            return plan;
+            return;
         }
         (i == 0 ? from : to) = *moved;
     }
@@ -881,27 +1001,163 @@ CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& 
     plan.made.points[1].radius = radius;
     plan.made.points[1].transition_in = in_length;
     plan.made.points[1].transition_out = out_length;
+    plan.made.points[1].cant = static_cast<float>(settings.cant);
     plan.made.points[2].position = plan_of(to.position) - plan_of(from.position);
     plan.made.use = plan.first.use;
     const auto made = track::plan_alignment(plan.made.points);
     if (!made.issues.empty()) {
         plan.made.points.clear();
         plan.error = tr("No curve of this radius fits between the straights.");
-        return plan;
+        return;
     }
     plan.made.profile = profile_between(from.grade, to.grade, to.position.y - from.position.y, made.length, settings.vertical_radius);
     plan.corner = {corner->x, from.position.y + from.grade * glm::length(corner_from), corner->y};
     plan.line = line_of(plan.made);
+    if (plan.made.tracks) {
+        // Its tracks as they will lie.
+        scene::Scene scratch;
+        auto& object = scratch.create("preview");
+        object.transform().position = plan.made.origin;
+        auto& axis = object.add<track::TrackAlignment>();
+        axis.points = plan.made.points;
+        axis.profile = plan.made.profile;
+        track::set_bundle_fields(object.add<track::TrackBundle>(), *plan.made.tracks);
+        const auto shape = track::bundle_shape(object, pieces);
+        if (!shape || !shape->ok() || !shape->issues().empty()) {
+            plan.made.points.clear();
+            plan.error = shape && !shape->issues().empty() ? track::bundle_issue_message(shape->issues().front())
+                                                            : std::string(tr("No curve of this radius fits between the straights."));
+            return;
+        }
+        for (const auto& run : shape->runs()) {
+            std::vector<glm::dvec3> line;
+            for (const auto& sample : run.samples) line.push_back(sample.position);
+            plan.more_lines.push_back(std::move(line));
+        }
+    }
+    const double shortest = in_length > 0.0 && out_length > 0.0 ? (std::min)(in_length, out_length) : 0.0;
+    plan.run_out = settings.cant > 0.0 && shortest > 0.0 ? settings.cant / shortest : 0.0;
+}
+
+// How far an arc of `radius` moves in from the straights' tangent curve
+// for a transition of `length` before it.
+[[nodiscard]] double transition_shift(const double length, const double radius) {
+    if (!(length > 0.0)) return 0.0;
+    const auto end = track::advance({}, track::Element::clothoid(length, 0.0, 1.0 / radius), length);
+    return end.position.x - radius * (1.0 - std::cos(length / (2.0 * radius)));
+}
+// The transition that moves it so; none: no such.
+[[nodiscard]] std::optional<double> transition_for(const double shift, const double radius) {
+    if (shift < -1e-6) return std::nullopt;
+    if (shift <= 1e-6) return 0.0;
+    double low = 0.0, high = (std::min)(curve_most_transition, radius * pi * 0.5);
+    if (transition_shift(high, radius) < shift) return std::nullopt;
+    for (int i = 0; i < 80; ++i) {
+        const double middle = 0.5 * (low + high);
+        (transition_shift(middle, radius) < shift ? low : high) = middle;
+    }
+    return 0.5 * (low + high);
+}
+
+// The nearest track beside a straight's place, on the left or the right of
+// `heading`: straight there and parallel; its place and how far it is.
+struct BesideStraight {
+    track::TrackPlaceFound place;
+    double gap = 0.0;
+};
+[[nodiscard]] std::optional<BesideStraight> beside_straight(const track::TrackPathIndex& index, const track::TrackPlaceFound& at, const double heading,
+                                                            const bool right) {
+    std::optional<BesideStraight> best;
+    for (const auto& found : track::track_places_within(index, at.pose.position, beside_most)) {
+        if (found.track == at.track && found.path == at.path) continue;
+        if (std::abs(found.pose.curvature) > 1e-9 || std::abs(std::sin(found.pose.heading - heading)) > 2e-4) continue;
+        const auto away = right3(heading);
+        const double aside = (found.pose.position.x - at.pose.position.x) * away.x + (found.pose.position.z - at.pose.position.z) * away.z;
+        if ((right ? aside : -aside) < beside_least_gap || (best && std::abs(aside) >= best->gap)) continue;
+        best = BesideStraight{found, std::abs(aside)};
+    }
+    return best;
+}
+
+} // namespace
+
+CurvePlan plan_curve(const scene::Scene& track_scene, const track::PieceSource& pieces, const track::TrackPlaceFound& first,
+                     const track::TrackPlaceFound& second, const CurveSettings& settings, const track::TrackPathIndex* const index) {
+    CurvePlan plan;
+    const double radius = std::clamp(settings.radius, curve_least_radius, curve_most_radius);
+    const double in_length = std::clamp(settings.transition, 0.0, curve_most_transition);
+    const double out_length = std::clamp(settings.transition_out.value_or(in_length), 0.0, curve_most_transition);
+    if (!find_ends(track_scene, pieces, first, second, plan)) return plan;
+    fit_curve(track_scene, pieces, plan, radius, in_length, out_length, settings);
+    plan.in_parts = settings.in_parts && !plan.made.tracks;
+    if (plan.made.tracks || !index) return plan;
+    // The tracks beside them, the way from the first to the second.
+    const double going_in = plan.first.end.heading, going_out = plan.second.end.heading + pi;
+    std::optional<std::pair<BesideStraight, BesideStraight>> found[2];
+    for (const bool right : {false, true}) {
+        const auto a = beside_straight(*index, first, going_in, right), b = beside_straight(*index, second, going_out, right);
+        if (!a || !b) continue;
+        found[right ? 1 : 0] = std::pair{*a, *b};
+        (right ? plan.beside_right : plan.beside_left) = a->gap;
+    }
+    if (settings.second == SecondTrack::none || !plan.ok()) return plan;
+    const auto refuse = [&](const std::string& why) {
+        plan.error = why;
+        return plan;
+    };
+    const bool right = settings.second == SecondTrack::right;
+    const auto& pair = found[right ? 1 : 0];
+    if (!pair) return refuse(right ? tr("There is no track beside both straights on the right.") : tr("There is no track beside both straights on the left."));
+    // About one centre: nearer to it by the gap or farther, its transitions
+    // such that it meets its own straights.
+    const double gap = settings.second_gap > 0.0 ? settings.second_gap : pair->first.gap;
+    const bool inner = right == (plan.turn > 0.0);
+    const double its_radius = inner ? radius - gap : radius + gap;
+    if (its_radius < curve_least_radius) return refuse(trf("The second track's radius would be %.0f m.", its_radius));
+    const auto its_transition = [&](const double own, const double beside) {
+        return transition_for(transition_shift(own, radius) + (inner ? gap - beside : beside - gap), its_radius);
+    };
+    const auto its_in = its_transition(in_length, pair->first.gap), its_out = its_transition(out_length, pair->second.gap);
+    if (!its_in || !its_out)
+        return refuse(inner ? trf("%.2f m between the tracks in the curve is too little beside these straights.", gap)
+                            : trf("%.2f m between the tracks in the curve needs longer transitions.", gap));
+    CurvePlan beside;
+    if (find_ends(track_scene, pieces, pair->first.place, pair->second.place, beside)) {
+        if (beside.made.tracks) beside.error = tr("The track beside is a line of several tracks.");
+        else fit_curve(track_scene, pieces, beside, its_radius, *its_in, *its_out, settings);
+    }
+    if (!beside.ok()) return refuse(trf("The second track: %s", beside.error.c_str()));
+    beside.in_parts = plan.in_parts;
+    plan.more_lines.push_back(beside.line);
+    plan.run_out = (std::max)(plan.run_out, beside.run_out);
+    plan.beside.push_back(std::move(beside));
     return plan;
 }
 
 // The tool
 
 TrackAids::TrackAids(TrackTools& tools) : tools_(tools) {
-    tools_.more_ui = [this] { ui(); };
+    tools_.more_ui = [this] {
+        ui();
+        return aid_ != TrackAid::none;
+    };
+    tools_.put_aid_down = [this] { arm(TrackAid::none); };
 }
 
-TrackAids::~TrackAids() { tools_.more_ui = nullptr; }
+TrackAids::~TrackAids() {
+    tools_.more_ui = nullptr;
+    tools_.put_aid_down = nullptr;
+}
+
+std::string TrackAids::status() const {
+    if (frame_.tool != Tool::track) return {};
+    switch (aid_) {
+    case TrackAid::ruler: return !ruler_a_ ? tr("Click the first point: it lands on the track's ends, curves and corners.") : tr("Click the second point.");
+    case TrackAid::beside: return !beside_start_ ? tr("Click the start on the track.") : !beside_end_ ? tr("Click the end on the track.") : tr("Enter: place it, Esc: start over");
+    case TrackAid::curve: return !curve_first_ ? tr("Click the first straight.") : !curve_second_ ? tr("Click the second straight.") : tr("Enter: place it, Esc: start over");
+    default: return {};
+    }
+}
 
 const scene::Scene* TrackAids::track_scene() const {
     return frame_.world && frame_.world->active() ? frame_.world->scene(SceneKey::track_scene()) : nullptr;
@@ -910,7 +1166,32 @@ const scene::Scene* TrackAids::track_scene() const {
 void TrackAids::update(const TrackAidsFrame& frame) {
     frame_ = frame;
     // Another tool or tab, or no live world: the aid is put down.
-    if (aid_ != TrackAid::none && (frame_.tool != Tool::track || frame_.tab != Tab::edit || !frame_.world || !frame_.world->active())) arm(TrackAid::none);
+    const bool ready = frame_.tool == Tool::track && frame_.tab == Tab::edit && frame_.world && frame_.world->active();
+    if (aid_ != TrackAid::none && !ready) arm(TrackAid::none);
+    if (!wanted_beside_.empty() && ready) take_beside_of(std::exchange(wanted_beside_, {}));
+}
+
+void TrackAids::take_beside_of(const std::vector<ObjectKey>& tracks) {
+    if (!track_scene()) return;
+    std::optional<track::ObjectLine> along;
+    if (tracks.size() == 1) {
+        if (auto curve = curve_parts(*frame_.world, tracks.front())) along = std::move(curve->laid);
+    } else {
+        std::vector<scene::ObjectId> ids;
+        for (const auto& key : tracks) ids.push_back(key.id);
+        along = track::objects_line(*track_scene(), ids);
+    }
+    if (!along || along->objects.empty()) return;
+    refresh();
+    arm(TrackAid::beside);
+    // Along it whole: another start or end is a click away.
+    const auto& line = along->line;
+    const auto& last = line.pieces.back();
+    const auto end = track::advance(last.start, last.element, last.element.length).position;
+    const auto& first = along->objects.front();
+    beside_start_ = track::TrackSpot{first.object, 0, first.against ? first.to - first.from : 0.0};
+    beside_run_ = track_run(*track_scene(), frame_.world->track_pieces(), *beside_start_, (std::max)(row_track_run, line.length + 100.0));
+    if (const auto at_end = beside_run_.nearest({end.x, end.y}); at_end && at_end->second <= 0.05) beside_end_ = at_end->first;
 }
 
 void TrackAids::refresh() {
@@ -1089,7 +1370,7 @@ CurvePlan TrackAids::curve(const glm::dvec3& first, const glm::dvec3& second, co
         plan.error = trf("Straight %d: no track within 30 m of the place.", a ? 2 : 1);
         return plan;
     }
-    return plan_curve(*scene, frame_.world->track_pieces(), *a, *b, settings);
+    return plan_curve(*scene, frame_.world->track_pieces(), *a, *b, settings, &index_);
 }
 
 TrackLaid TrackAids::lay(const NewAlignment& made, const std::string& name, const bool commit) {
@@ -1107,6 +1388,7 @@ TrackLaid TrackAids::lay(const NewAlignment& made, const std::string& name, cons
     alignment.points = made.points;
     alignment.profile = made.profile;
     alignment.use = made.use;
+    if (made.tracks) track::set_bundle_fields(object->add<track::TrackBundle>(), *made.tracks);
     world->changed(track_key);
     // Joined to the free ends it meets.
     if (const auto* scene = world->scene(track_key)) {
@@ -1152,7 +1434,13 @@ TrackLaid TrackAids::lay_curve(const CurvePlan& plan, const std::string& name) {
     else if (world->stepping()) laid.error = tr("a gesture is under way in the editor: try again");
     else if (!plan.ok()) laid.error = plan.error.empty() ? std::string(tr("No curve of this radius fits between the straights.")) : plan.error;
     if (!laid.error.empty()) return laid;
-    const std::pair<const StraightEnd*, double> changes[] = {{&plan.first, plan.change_first}, {&plan.second, plan.change_second}};
+    std::vector<const CurvePlan*> curves{&plan};
+    for (const auto& beside : plan.beside) curves.push_back(&beside);
+    std::vector<std::pair<const StraightEnd*, double>> changes;
+    for (const auto* curve : curves) {
+        changes.emplace_back(&curve->first, curve->change_first);
+        changes.emplace_back(&curve->second, curve->change_second);
+    }
     // The straights as the plan found them: there, their ends free.
     for (const auto& [end, change] : changes) {
         const auto* object = world->find({SceneKey::track_scene(), end->object});
@@ -1170,13 +1458,34 @@ TrackLaid TrackAids::lay_curve(const CurvePlan& plan, const std::string& name) {
             return laid;
         }
     }
-    laid = lay(plan.made, name, false);
-    if (!laid.error.empty() || !laid.object) {
-        world->cancel();
-        return laid;
+    std::size_t joints = 0;
+    std::vector<ObjectKey> made;
+    std::size_t own = 0; // the first curve's
+    for (const auto* curve : curves) {
+        laid = lay(curve->made, name, false);
+        joints += laid.joints;
+        if (!laid.error.empty() || !laid.object) {
+            world->cancel();
+            return laid;
+        }
+        const auto key = *laid.object;
+        made.push_back(key);
+        if (!curve->in_parts || track::alignment_parts(track::plan_alignment(curve->made.points)).size() < 2) continue;
+        auto parts = take_apart(*world, key);
+        if (!parts.error.empty()) {
+            world->cancel();
+            laid.error = parts.error;
+            return laid;
+        }
+        made.insert(made.end(), parts.objects.begin() + 1, parts.objects.end());
+        if (own == 0) own = made.size();
     }
+    laid.object = made.front();
+    laid.joints = joints;
+    laid.more.assign(made.begin() + 1, made.end());
     world->commit(name);
-    world->choose(std::span(&*laid.object, 1));
+    curve_laid_.assign(made.begin(), made.begin() + static_cast<std::ptrdiff_t>((std::max)(own, std::size_t{1})));
+    world->choose(made);
     return laid;
 }
 
@@ -1211,15 +1520,16 @@ const BesidePlan& TrackAids::beside_plan(const double to) {
 const CurvePlan& TrackAids::curve_plan(const track::TrackPlaceFound& second) {
     const auto settings = curve_now();
     char text[256];
-    std::snprintf(text, sizeof text, "%u %u %lld %u %u %lld %.3f %.3f %.3f %.1f %llu", static_cast<unsigned>(curve_first_ ? curve_first_->track : 0),
+    std::snprintf(text, sizeof text, "%u %u %lld %u %u %lld %.3f %.3f %.3f %.1f %.2f %d %d %.4f %llu", static_cast<unsigned>(curve_first_ ? curve_first_->track : 0),
                   static_cast<unsigned>(curve_first_ ? curve_first_->path : 0),
                   static_cast<long long>(std::llround((curve_first_ ? curve_first_->distance : 0.0) * 100.0)), static_cast<unsigned>(second.track),
                   static_cast<unsigned>(second.path), static_cast<long long>(std::llround(second.distance * 100.0)), settings.radius, settings.transition,
-                  settings.transition_out.value_or(-1.0), settings.vertical_radius, static_cast<unsigned long long>(seen_));
+                  settings.transition_out.value_or(-1.0), settings.vertical_radius, settings.cant, settings.in_parts ? 1 : 0, static_cast<int>(settings.second),
+                  settings.second_gap, static_cast<unsigned long long>(seen_));
     if (curve_key_ != text) {
         curve_key_ = text;
         const auto* scene = track_scene();
-        curve_shown_ = scene && curve_first_ ? plan_curve(*scene, frame_.world->track_pieces(), *curve_first_, second, settings) : CurvePlan{};
+        curve_shown_ = scene && curve_first_ ? plan_curve(*scene, frame_.world->track_pieces(), *curve_first_, second, settings, &index_) : CurvePlan{};
     }
     return curve_shown_;
 }
@@ -1282,24 +1592,71 @@ void TrackAids::ui() {
             buttons(plan.ok());
         }
     } else {
-        double_row(tr("Radius, m"), "##curve_radius", curve_settings.radius, 10.0, 100.0, "%.0f");
-        if (double_row(tr("Transition curves, m"), "##curve_transition", curve_settings.transition, 5.0, 20.0, "%.0f")) curve_settings.transition_out.reset();
-        curve_settings.radius = std::clamp(curve_settings.radius, curve_least_radius, curve_most_radius);
-        curve_settings.transition = std::clamp(curve_settings.transition, 0.0, curve_most_transition);
-        if (!curve_first_) ui::wrapped_hint(tr("Click the first straight."));
-        else if (!curve_second_) ui::wrapped_hint(tr("Click the second straight."));
-        if (curve_first_ && curve_second_) {
-            const auto& plan = curve_plan(*curve_second_);
-            if (!plan.ok()) {
-                ui::wrapped_text(plan.error.c_str());
-            } else {
-                ui::wrapped_text(trf("Turn %.2f degrees, curve %.1f m", std::abs(plan.turn), plan.length).c_str());
-                ui::wrapped_text(trf("Straight 1: %+.2f m, straight 2: %+.2f m", plan.change_first, plan.change_second).c_str());
-            }
-            buttons(plan.ok());
+        curve_ui();
+        if (curve_first_ && curve_second_) buttons(curve_plan(*curve_second_).ok());
+        else if (!curve_laid_.empty() && std::all_of(curve_laid_.begin(), curve_laid_.end(), [&](const ObjectKey& key) { return frame_.world->find(key); })) {
+            if (ImGui::Button(tr("A track beside this curve"))) beside_of(curve_laid_);
         }
     }
     if (!last_result_.empty()) ui::wrapped_hint(last_result_.c_str());
+}
+
+void TrackAids::curve_ui() {
+    auto& set = curve_settings;
+    double_row(tr("Radius, m"), "##curve_radius", set.radius, 10.0, 100.0, "%.0f");
+    if (double_row(tr("Transition curves, m"), "##curve_transition", set.transition, 5.0, 20.0, "%.0f")) set.transition_out.reset();
+    double_row(tr("Cant, mm"), "##curve_cant", set.cant, 5.0, 20.0, "%.0f");
+    set.radius = std::clamp(set.radius, curve_least_radius, curve_most_radius);
+    set.transition = std::clamp(set.transition, 0.0, curve_most_transition);
+    set.cant = std::clamp(set.cant, 0.0, curve_most_cant);
+    // What the project's checks would say of the cant.
+    if (set.cant > 0.0) {
+        const auto* project = frame_.world->project();
+        const project::TrackLimits limits = project ? project->track_limits : project::TrackLimits{};
+        const double shortest = (std::min)(set.transition, set.transition_out.value_or(set.transition));
+        const double run_out = shortest > 0.0 ? set.cant / shortest : 0.0;
+        if (set.cant > limits.max_cant + 1e-9) ui::look::note(ui::look::Icon::warning, trf("Over the project's limit, %.0f mm", limits.max_cant).c_str());
+        if (!(run_out > 0.0)) ui::look::note(ui::look::Icon::warning, tr("Without transitions the cant jumps"));
+        else if (run_out > limits.max_cant_ramp + 1e-9)
+            ui::look::note(ui::look::Icon::warning,
+                           trf("Runs out at %.1f mm per metre: transitions from %.0f m are needed", run_out, std::ceil(set.cant / limits.max_cant_ramp)).c_str());
+        else ui::look::hint(trf("Runs out at %.2f mm per metre", run_out).c_str());
+    }
+    ui::wrapped_checkbox(tr("Lay it in parts: straight, transition, arc"), &set.in_parts);
+    if (!curve_first_) ui::wrapped_hint(tr("Click the first straight."));
+    else if (!curve_second_) ui::wrapped_hint(tr("Click the second straight."));
+    if (!curve_first_ || !curve_second_) return;
+    const auto plan = curve_plan(*curve_second_);
+    // The tracks beside both straights, when there are.
+    if (plan.beside_left || plan.beside_right || (set.second != SecondTrack::none && !plan.made.tracks)) {
+        ui::look::form_wide(tr("The second track"));
+        const std::pair<const char*, SecondTrack> choices[] = {{tr("Not laid"), SecondTrack::none}, {tr("On the left"), SecondTrack::left}, {tr("On the right"), SecondTrack::right}};
+        bool first = true;
+        for (const auto& [label, which] : choices) {
+            const auto& there = which == SecondTrack::left ? plan.beside_left : plan.beside_right;
+            if (which != SecondTrack::none && !there && set.second != which) continue;
+            if (!first) ui::same_line_for(label);
+            first = false;
+            if (ui::look::button(ui::look::Icon::none, label, {.selected = set.second == which})) set.second = which;
+        }
+        const auto& there = set.second == SecondTrack::left ? plan.beside_left : plan.beside_right;
+        if (set.second != SecondTrack::none && there) {
+            double gap = set.second_gap > 0.0 ? set.second_gap : *there;
+            if (double_row(tr("Between the tracks in the curve, m"), "##curve_gap", gap, 0.1, 0.5, "%.2f"))
+                set.second_gap = std::abs(gap - *there) < 5e-3 ? 0.0 : std::clamp(gap, beside_least_gap, beside_most_gap);
+        }
+    }
+    if (!plan.ok()) {
+        ui::look::note(ui::look::Icon::warning, plan.error.c_str());
+        return;
+    }
+    if (plan.made.tracks) ui::wrapped_text(trf("A line of tracks: %zu", plan.made.tracks->tracks.size()).c_str());
+    ui::wrapped_text(trf("Turn %.2f degrees, curve %.1f m", std::abs(plan.turn), plan.length).c_str());
+    ui::wrapped_text(trf("Straight 1: %+.2f m, straight 2: %+.2f m", plan.change_first, plan.change_second).c_str());
+    if (!plan.beside.empty()) {
+        const auto& p = plan.beside.front().made.points[1];
+        ui::wrapped_text(trf("The second track: radius %.1f m, transitions %.1f and %.1f m", p.radius, p.transition_in, p.transition_out).c_str());
+    }
 }
 
 // The Edit picture's part
@@ -1467,7 +1824,8 @@ void TrackAids::curve_in_picture(const ImVec2 pos, const ImVec2 size, const bool
     if (curve_first_ && second) {
         const auto& plan = curve_plan(*second);
         if (plan.ok()) {
-            line_in_picture(plan.line, pos, size, colour_new, 3.0f);
+            line_in_picture(plan.line, pos, size, colour_new, plan.made.tracks ? 1.0f : 3.0f);
+            for (const auto& line : plan.more_lines) line_in_picture(line, pos, size, colour_new, 3.0f);
             // Its tangents to the corner.
             const auto corner = on_screen(plan.corner, pos, size);
             if (corner && !plan.line.empty()) {
@@ -1498,7 +1856,9 @@ json5::Value TrackAids::settings_json() const {
     return mcp::object_value({{"gap", mcp::number_value(beside_settings.gap)},
                               {"left", mcp::boolean_value(beside_settings.left)},
                               {"radius", mcp::number_value(curve_settings.radius)},
-                              {"transition", mcp::number_value(curve_settings.transition)}});
+                              {"transition", mcp::number_value(curve_settings.transition)},
+                              {"cant", mcp::number_value(curve_settings.cant)},
+                              {"in_parts", mcp::boolean_value(curve_settings.in_parts)}});
 }
 
 void TrackAids::load_settings(const json5::Value& value) {
@@ -1507,6 +1867,8 @@ void TrackAids::load_settings(const json5::Value& value) {
     beside_settings.left = bool_of(value.find("left"), beside_settings.left);
     curve_settings.radius = std::clamp(number_of(value.find("radius"), curve_settings.radius), curve_least_radius, curve_most_radius);
     curve_settings.transition = std::clamp(number_of(value.find("transition"), curve_settings.transition), 0.0, curve_most_transition);
+    curve_settings.cant = std::clamp(number_of(value.find("cant"), curve_settings.cant), 0.0, curve_most_cant);
+    curve_settings.in_parts = bool_of(value.find("in_parts"), curve_settings.in_parts);
 }
 
 void TrackAids::add_tools(mcp::Endpoint& endpoint) {
@@ -1656,7 +2018,11 @@ void TrackAids::add_tools(mcp::Endpoint& endpoint) {
                        "the corner's side: an end short of the curve is reached by the new track's own straight, a straight too "
                        "long is shortened to the curve's start (a drawn one, an alignment; a library piece or a formula cannot be). "
                        "The new track is one alignment, joined to both straights; its heights run from the one's end to the "
-                       "other's. preview true: nothing is laid; with the Track tool chosen the curve is shown in the Edit picture "
+                       "other's. `cant`: the arc's outer rail, mm, run out along the transitions (run_out: mm a metre). in_parts true: "
+                       "laid as a track for each part (objects; track_parts tells them). Two lines of as many tracks as far apart get "
+                       "one line of tracks between them. beside_left, beside_right: how far the tracks beside both straights are, the "
+                       "way from the first to the second; `beside` left or right: they are joined too in the same step, about the same "
+                       "centre, `beside_gap` m apart in the curve (as beside the first straight unless given). preview true: nothing is laid; with the Track tool chosen the curve is shown in the Edit picture "
                        "as after the clicks (Enter there lays it; the radius and transitions given become the window's). Answers "
                        "the corner, the turn (degrees, to the right positive), the "
                        "tangents, the curve's and its arc's lengths, each straight's change (m: + lengthened, - shortened), the "
@@ -1666,6 +2032,10 @@ void TrackAids::add_tools(mcp::Endpoint& endpoint) {
                                        {"radius", typed_schema("number", "The arc's radius, m (default: the window's).")},
                                        {"transition", typed_schema("number", "The transitions, m (default: the window's).")},
                                        {"transition_out", typed_schema("number", "The transition out of the arc, m (default: as into it).")},
+                                       {"cant", typed_schema("number", "mm (default: the window's).")},
+                                       {"in_parts", typed_schema("boolean", "A track for each part (default: the window's).")},
+                                       {"beside", mcp::enum_schema({"none", "left", "right"}, "The tracks beside both straights joined too (default: none).")},
+                                       {"beside_gap", typed_schema("number", "m between them in the curve.")},
                                        {"preview", typed_schema("boolean", "Only tell what would be laid.")}},
                                       {"first", "second"}),
         .changes = true,
@@ -1683,6 +2053,15 @@ void TrackAids::add_tools(mcp::Endpoint& endpoint) {
                 if (settings.transition < 0.0 || settings.transition > curve_most_transition || settings.transition_out.value_or(0.0) < 0.0
                     || settings.transition_out.value_or(0.0) > curve_most_transition)
                     return reply(mcp::text_result("transition, transition_out: 0 to 1000 m", true));
+                settings.cant = number_of(args.find("cant"), settings.cant);
+                if (settings.cant < 0.0 || settings.cant > curve_most_cant) return reply(mcp::text_result("cant: 0 to 300 mm", true));
+                settings.in_parts = bool_of(args.find("in_parts"), settings.in_parts);
+                const auto side = string_of(args.find("beside"), "none");
+                if (side != "none" && side != "left" && side != "right") return reply(mcp::text_result("beside: none, left or right", true));
+                settings.second = side == "left" ? SecondTrack::left : side == "right" ? SecondTrack::right : SecondTrack::none;
+                settings.second_gap = number_of(args.find("beside_gap"), 0.0);
+                if (settings.second_gap != 0.0 && (settings.second_gap < beside_least_gap || settings.second_gap > beside_most_gap))
+                    return reply(mcp::text_result("beside_gap: 1 to 100 m", true));
                 const auto plan = curve(*first, *second, settings);
                 if (!plan.ok()) return reply(mcp::text_result(plan.error, true));
                 auto value = mcp::object_value({{"corner", place_value(plan.corner)},
@@ -1692,12 +2071,22 @@ void TrackAids::add_tools(mcp::Endpoint& endpoint) {
                                                 {"length", mcp::number_value(plan.length)},
                                                 {"arc", mcp::number_value(plan.arc)},
                                                 {"first_change", mcp::number_value(plan.change_first)},
-                                                {"second_change", mcp::number_value(plan.change_second)}});
+                                                {"second_change", mcp::number_value(plan.change_second)},
+                                                {"cant", mcp::number_value(settings.cant)},
+                                                {"run_out", mcp::number_value(plan.run_out)}});
+                if (plan.made.tracks) mcp::set_member(value, "tracks", mcp::number_value(static_cast<double>(plan.made.tracks->tracks.size())));
+                if (plan.beside_left) mcp::set_member(value, "beside_left", mcp::number_value(*plan.beside_left));
+                if (plan.beside_right) mcp::set_member(value, "beside_right", mcp::number_value(*plan.beside_right));
+                for (const auto& beside : plan.beside)
+                    mcp::set_member(value, "beside",
+                                    mcp::object_value({{"radius", mcp::number_value(beside.made.points[1].radius)},
+                                                       {"transition", mcp::number_value(beside.made.points[1].transition_in)},
+                                                       {"transition_out", mcp::number_value(beside.made.points[1].transition_out)},
+                                                       {"first_change", mcp::number_value(beside.change_first)},
+                                                       {"second_change", mcp::number_value(beside.change_second)}}));
                 if (preview) {
                     mcp::set_member(value, "preview", mcp::boolean_value(true));
-                    curve_settings.radius = settings.radius;
-                    curve_settings.transition = settings.transition;
-                    curve_settings.transition_out = settings.transition_out;
+                    curve_settings = settings;
                     show(TrackAid::curve, *first, *second);
                     return reply(mcp::text_result(json5::write(value, {.strict = true})));
                 }
@@ -1706,6 +2095,11 @@ void TrackAids::add_tools(mcp::Endpoint& endpoint) {
                 frame_.world->set_step_prefix({});
                 if (!laid.error.empty() || !laid.object) return reply(mcp::text_result(laid.error, true));
                 mcp::set_member(value, "object", key_value(laid.object->id));
+                if (!laid.more.empty()) {
+                    std::vector<json5::Value> objects{key_value(laid.object->id)};
+                    for (const auto& key : laid.more) objects.push_back(key_value(key.id));
+                    mcp::set_member(value, "objects", mcp::array_value(std::move(objects)));
+                }
                 mcp::set_member(value, "joints", mcp::number_value(static_cast<double>(laid.joints)));
                 reply(mcp::text_result(json5::write(value, {.strict = true})));
             },

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/trainplugin/dll_world.hpp>
 
 #include <algorithm>
@@ -79,6 +83,9 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
     // The next speed post ahead (RTS train +120 / +116, ALSN's two integers).
     world.next_limit = limit.ahead >= 0.0f ? limit.ahead : -1.0f;
     world.next_limit_distance = limit.ahead >= 0.0f ? static_cast<float>(limit.ahead_distance) : -1.0f;
+    world.strictest_limit = limit.strictest >= 0.0f ? limit.strictest : world.next_limit;
+    world.strictest_distance = limit.strictest >= 0.0f ? static_cast<float>(limit.strictest_distance) : world.next_limit_distance;
+    world.rails = place.rails;
     const auto* signals = route.signals;
     if (!signals) return;
     // The route database's entry of a signal object: its first head's TDB
@@ -149,9 +156,22 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
         if (front) {
             world.electronic_map = [map, network = train.network(), node = front->node(), offset = front->offset(),
                                     forward = front->forward(), passed = std::move(passed), unit_of,
-                                    limits = route.limits, category = place.category,
+                                    limits = route.limits, category = place.category, from_rear, length = train.length(),
+                                    moved = std::abs(train.speed()) * simulation::train_step,
                                     objects = world.klub_objects](const std::uint32_t number, simulation::EkState& state) {
                 auto target = map->update(state, *network, node, offset, forward, number, passed);
+                // Past a fork's exit on the ЭК's own line: its kilometres
+                // there (testers 2026-12-31), as the train's from the rear.
+                if (state.beside && target.matched) {
+                    simulation::update_milepost(state.milepost, *network, state.beside->node, state.beside->offset, state.beside->forward, moved);
+                    if (auto at = state.milepost; at.base >= 0.0f) {
+                        if (from_rear) at.decreasing = !at.decreasing;
+                        else at.base += static_cast<float>(at.decreasing ? length : -length) * 0.001f;
+                        target.milepost = at;
+                    }
+                } else {
+                    state.milepost = {};
+                }
                 // In the ЭК mode the limits ahead are the entered track's
                 // way's (testers 2026-11-26): its speed posts, and 40 km/h
                 // at each switch it takes off the straight. So the objects of
@@ -198,6 +218,8 @@ void DllWorldFeed::feed(LegacyWorld& world, const DllRoute& route, const DllTrai
             std::cout << " [" << world.alsn_ahead[k].distance << " f" << world.alsn_ahead[k].flags << " a" << world.alsn_ahead[k].aspect[0] << "]";
         std::cout << " passing";
         for (const auto& s : world.alsn_passing) std::cout << " [" << s.distance << " f" << s.flags << " a" << s.aspect[0] << "]";
+        if (const auto& rail = world.rails.from(from_rear); rail.given)
+            std::cout << " rails " << static_cast<int>(rail.code) << " border " << rail.border;
         std::cout << std::endl;
     }
     // The DLLs' Cabin::Signal from the driver's cab end, not from the end the

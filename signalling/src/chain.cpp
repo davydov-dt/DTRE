@@ -1,7 +1,12 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Compound train routes (include/openrts/signalling/chain.hpp).
 
 #include <openrts/signalling/chain.hpp>
 
+#include <openrts/signalling/flanks.hpp>
 #include <openrts/signalling/variants.hpp>
 
 #include <openrts/ui/text.hpp>
@@ -62,22 +67,9 @@ SignalId goes_on(const Infrastructure& in, const Route& r) {
     return s.station == r.station && (s.kind == SignalKind::exit || s.kind == SignalKind::route) ? r.next_signal : SignalId::none;
 }
 
-// May `id` stand together with the routes before it: no section of theirs, no switch the other way, no
-// other side of a diamond crossing?
+// May `id` stand together with the routes before it?
 bool fits(const Infrastructure& in, const std::span<const RouteId> before, const RouteId id) {
-    const auto& r = in.at(id);
-    for (const auto other : before) {
-        const auto& o = in.at(other);
-        for (const auto sec : r.sections)
-            if (std::find(o.sections.begin(), o.sections.end(), sec) != o.sections.end()) return false;
-        for (const auto& w : r.switches)
-            for (const auto& v : o.switches)
-                if (v.sw == w.sw && v.minus != w.minus) return false;
-        for (const auto& p : in.crossings_of(id))
-            for (const auto& q : in.crossings_of(other))
-                if (p.crossing == q.crossing && p.side != q.side) return false;
-    }
-    return true;
+    return std::all_of(before.begin(), before.end(), [&](const RouteId other) { return stand_together(in, id, other); });
 }
 
 } // namespace
@@ -94,7 +86,7 @@ std::vector<RouteChain> find_chains(const Infrastructure& in, const SignalId sta
         std::vector<SignalId> reached;
         for (const auto id : table) {
             const auto& r = in.at(id);
-            if (r.kind != RouteKind::train || left.contains(r.start)) continue;
+            if (r.kind != RouteKind::train || left.contains(r.start) || in.switched_off(id)) continue;
             const auto at = n == 1 ? left.end() : left.find(goes_on(in, r));
             if (n == 1 ? r.ends_at(end_signal, end_section) : at != left.end() && at->second == n - 1) reached.push_back(r.start);
         }
@@ -135,7 +127,7 @@ bool is_chain(const Infrastructure& in, const std::span<const RouteId> chain, co
     if (chain.size() < 2 || chain.size() > chain_limit) return false;
     auto from = start;
     for (std::size_t i = 0; i < chain.size(); ++i) {
-        if (chain[i] == RouteId::none || ix(chain[i]) >= in.table_routes()) return false;
+        if (chain[i] == RouteId::none || ix(chain[i]) >= in.table_routes() || in.switched_off(chain[i])) return false;
         const auto& r = in.at(chain[i]);
         if (r.kind != RouteKind::train || from == SignalId::none || r.start != from || !fits(in, chain.first(i), chain[i])) return false;
         from = goes_on(in, r);

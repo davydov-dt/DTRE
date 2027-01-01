@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-ace: ACE textures (MSTS / RTS) to PNG and back.
 //
 //   openrts-ace <file.ace>                     PNG beside it, opened in the image viewer

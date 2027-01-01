@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The route table of a finished track graph (include/openrts/signalling/routes.hpp).
 
 #include <openrts/signalling/routes.hpp>
@@ -231,6 +235,7 @@ struct Finder {
         std::uint32_t received = no_edge; // the last edge of the open-ended track it has come onto (open_ended)
         int dir = +1;        // the way it runs over its last edge
         bool turned = false; // it has come over a turn of the direction (Node::turns)
+        bool met = false;    // it has passed a signal for trains that faces it: trains leave by it, from beyond
     };
 
     // A way that has turned can come back to where it has been: round a wye or a loop to a piece or a section
@@ -249,8 +254,11 @@ struct Finder {
     // The track the walk comes onto by the edge e, from the node `at`: one trains leave the other way only.
     // A signal for trains stands at its near end, facing the walk, and none the walk's way at its far end, where
     // the train stops at a shunting signal's red light or a buffer, or the route's database says that it does.
+    // One further on, over the switches behind such a signal the walk has `met`, only as the database says: from
+    // which of the tracks there trains leave by that signal the track itself does not show (Pavlovsk's Боровицкая,
+    // «ЧМ2 => 8 путь», with НМ8 three switches before track 8; a dispatcher among the testers, 2026-12-30).
     // Its edges to that far end; empty: not such a track.
-    std::vector<std::uint32_t> open_ended(std::uint32_t at, std::uint32_t e, int d) const {
+    std::vector<std::uint32_t> open_ended(std::uint32_t at, std::uint32_t e, int d, bool met) const {
         const auto for_train = [&](SignalId id) {
             return id != SignalId::none && (in.signals[ix(id)].kind == SignalKind::exit || in.signals[ix(id)].kind == SignalKind::route);
         };
@@ -263,13 +271,14 @@ struct Finder {
         };
         std::vector<std::uint32_t> run;
         std::size_t stop = 0; // the run's edges up to the first red light, or to the end of the database's track
-        if (!for_train(signal_at(at, -d))) return run;
+        const bool own_signal = for_train(signal_at(at, -d));
+        if (!own_signal && !met) return run;
         const auto station = in.sections[ix(in.edges[e].section)].station;
         for (std::size_t step = 0; step < limits.max_edges; ++step) {
             run.push_back(e);
             at = in.far_node(e, d);
             if (for_train(signal_at(at, d))) return {};
-            const bool red = stop == 0 && red_light(at), last = stop == 0 && by_database(e);
+            const bool red = own_signal && stop == 0 && red_light(at), last = stop == 0 && by_database(e);
             const auto out = in.ways(at, d, e);
             const bool ends = out[0] == no_edge || in.edges[out[0]].section != in.edges[e].section;
             if (stop == 0 && (red || (ends && last))) stop = run.size();
@@ -282,7 +291,7 @@ struct Finder {
                 }
             }
             if (stop != 0) run.resize(stop);
-            else if (out[0] != no_edge) return {}; // none of the two, nor a buffer
+            else if (!own_signal || out[0] != no_edge) return {}; // none of the two, nor a buffer
             // A piece with no number is no track of the station: the rails' end past an entry signal.
             if (in.sections[ix(in.edges[run.back()].section)].track.empty()) return {};
             return run;
@@ -476,6 +485,10 @@ struct Finder {
                 Walk next = walk;
                 next.dir = d;
                 next.turned = turned;
+                if (kind == RouteKind::train && !walk.path.empty() && !next.met) {
+                    const auto facing = signal_at(at, -d);
+                    next.met = facing != SignalId::none && (in.signals[ix(facing)].kind == SignalKind::exit || in.signals[ix(facing)].kind == SignalKind::route);
+                }
                 if (const auto sw = in.nodes[at].sw; sw != SwitchId::none) {
                     const bool minus = takes_minus(at, count, walk.path.empty() ? no_edge : walk.path.back(), e);
                     next.switches.push_back(SwitchSetting{sw, minus, false});
@@ -519,7 +532,7 @@ struct Finder {
                     continue;
                 }
                 if (limits.open_ends && kind == RouteKind::train && next.received == no_edge && section.kind == SectionKind::track)
-                    if (const auto track = open_ended(at, e, d); !track.empty()) {
+                    if (const auto track = open_ended(at, e, d, next.met); !track.empty()) {
                         Walk upto = next;
                         upto.path.insert(upto.path.end(), track.begin(), track.end());
                         const auto last = in.edges[track.back()].section;

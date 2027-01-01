@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // What holds the memory at its peak (OPENRTS_ALLOC_TRACE=<file>; Windows,
 // docs/profiling.md). Every allocation of 64 KB or more made through
 // operator new is kept with the stack that made it. A thread sums them by

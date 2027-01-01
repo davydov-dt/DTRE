@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The editor's Materials window (docs/editor.md 3.1, "Materials of their
@@ -72,6 +76,21 @@ public:
     [[nodiscard]] bool take_shown() noexcept { return std::exchange(show_, false); }
     void add_tools(mcp::Endpoint& endpoint);
 
+    // A place for a shared material in another window (a figure's faces): its
+    // ball and its name, a click shows them all, one dragged there is taken.
+    // `same` false: those chosen have several. True when `source` changed.
+    bool field(const char* id, std::string& source, bool same);
+    // What takes a material in the picture beside a model's parts: a figure
+    // (block_tools.hpp). Which face of it is there (x, y 0..1) and, when
+    // `drop`, the material laid on it (`whole`: on all of them).
+    using OntoFigure = std::function<std::optional<std::string>(const ObjectKey& key, float x, float y, bool whole, const std::string& material, bool drop)>;
+    void set_onto_figure(OntoFigure onto) { onto_figure_ = std::move(onto); }
+    // A material's file renamed with every reference to it, when others than
+    // models name it (the scenes' figures, roads, fences): `then` some frames
+    // later, with whether that was done, or why it could not be.
+    using CarryUsers = std::function<void(const std::string& from, const std::string& to, std::function<void(bool carried, const std::string& problem)> then)>;
+    void set_carry_users(CarryUsers carry) { carry_users_ = std::move(carry); }
+
 private:
     // ---- The list, read on a worker when the project's files change.
     void close_project();
@@ -87,7 +106,9 @@ private:
     void commit_draft(MaterialItem& item);
     bool lay(const std::string& model, const formats::PrimitiveSelector& part, const std::string& material);
     void take_off(const MaterialUse& use);
-    void rename(MaterialItem& item, const std::string& name);
+    // `then` when it is done, or was not (say() has why).
+    void rename(const std::string& from, const std::string& name, const std::function<void()>& then = {});
+    void rename_here(MaterialItem& item, const std::string& name); // the file and the models' materials
     void copy(const MaterialItem& item);
     void remove(const MaterialItem& item);
     void say(std::string text, bool error = false);
@@ -103,6 +124,8 @@ private:
     void main_fields();
     void more_fields();
     void where_used(MaterialItem& item);
+    // The figures with it on a face, on the tiles read.
+    [[nodiscard]] std::size_t figures_with(const std::string& source);
     [[nodiscard]] ImTextureID ball(const std::string& slot, const std::string& source, const formats::MaterialPatch& patch, std::uint64_t key,
                                    const std::string& picture, float side, bool first);
     // The picture `key`, or the slot's last one till it is made.
@@ -135,6 +158,9 @@ private:
         std::string why;        // it cannot take a material: why ("" it can)
         std::optional<std::uint32_t> part;
         formats::PrimitiveSelector selector;
+        bool figure = false;             // it is one, not a model
+        std::optional<std::string> face; // and what of it is there
+        [[nodiscard]] bool found() const noexcept { return figure ? face.has_value() : part.has_value(); }
     };
     struct Seen { // the part's picture
         std::uint32_t x = 0, y = 0, width = 0, height = 0; // of whole_width x whole_height
@@ -158,6 +184,13 @@ private:
 
     MaterialsFrame frame_;
     bool window_open_ = false, show_ = false;
+    OntoFigure onto_figure_;
+    CarryUsers carry_users_;
+    std::string figures_of_; // figures_with's last answer, of which material and when
+    std::uint64_t figures_seen_ = ~0ull;
+    std::size_t figures_ = 0;
+    int field_frame_ = -100; // the last frame a field() was drawn: the list is wanted
+    char field_search_[96]{};
     float picker_tall_ = 0.0f; // the images of the list open at a map, by the room round it
     bool by_tool_ = false; // a tool's call runs: its steps say so
     std::string project_;  // the open project's folder

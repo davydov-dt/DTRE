@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "chat_window.hpp"
 
 #ifdef OPENRTS_HAS_IMGUI
@@ -94,6 +98,12 @@ void ChatWindow::load_settings() {
     keys_background_ = remembered("voice_keys_background").value_or("1") == "1";
     radio_ = remembered("voice_radio").value_or("1") == "1";
     hear_dispatchers_ = remembered("voice_hear_dispatchers").value_or("0") == "1";
+    channel_ = remembered("voice_channel").value_or("") == "station" ? net::RadioChannel::station : net::RadioChannel::train;
+    hear_both_ = remembered("voice_hear_both").value_or("0") == "1";
+    hear_train_ = remembered("voice_hear_train").value_or("1") == "1";
+    hear_station_ = remembered("voice_hear_station").value_or("1") == "1";
+    train_volume_ = number_or(remembered("voice_train_volume"), 100, 0, 200);
+    station_volume_ = number_or(remembered("voice_station_volume"), 100, 0, 200);
     hidden_ = remembered("chat_hidden").value_or("0") == "1";
 }
 
@@ -124,11 +134,11 @@ void ChatWindow::frame(NetSession& net, audio::AudioEngine* sound, const std::op
     calls_seen_.clear();
     const double now = ImGui::GetTime();
     for (auto& message : net.take_chat()) {
-        // A console with circles: a player's line from inside them marked
-        // (his place as his player_pos last had it, as the server's zone
-        // has it for the voice).
+        // A console with a zone (circles, rectangles): a player's line from
+        // inside it marked (his place as his player_pos last had it, as the
+        // server's zone has it for the voice).
         bool in_zone = false;
-        if (console_ && !message.dispatcher && message.kind != net::ChatKind::server && !net.radio_zone().circles.empty()) {
+        if (console_ && !message.dispatcher && message.kind != net::ChatKind::server && !net.radio_zone().empty()) {
             const auto from = net::to_utf8(message.from);
             for (const auto& p : net.players()) {
                 if (p.nick != from) continue;
@@ -138,6 +148,16 @@ void ChatWindow::frame(NetSession& net, audio::AudioEngine* sound, const std::op
         }
         add_line(std::move(message), now, in_zone);
     }
+    if (!channel_said_ && channel_ == net::RadioChannel::station) {
+        // Kept from another game: said, not found out by nobody answering.
+        if (net.station_channel()) channel_shown_until_ = now + 10.0;
+        else note(tr("This server has no station channel: you are on the train channel."), now);
+    }
+    channel_said_ = true;
+    if (net.station_channel() && platform::app_in_front() && !ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyShift &&
+        ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+        switch_channel(net, now);
+    net.hear_radio(channels_heard(net));
     hear(net, sound, now);
     talk(net, sound, now);
     heard_calls(net, sound, now);
@@ -217,23 +237,62 @@ void ChatWindow::hear_myself(audio::AudioEngine* sound, const float* fresh, cons
     sound->set_stream_volume(self_stream_, (level ? level->gain : 1.0f) * voice_gain());
 }
 
-std::vector<std::string> ChatWindow::talkers(const double now) const {
-    std::vector<std::string> out;
+// --- The radio's channel.
+
+net::RadioChannel ChatWindow::channel(const NetSession& net) const {
+    return net.station_channel() ? channel_ : net::RadioChannel::train;
+}
+
+std::uint32_t ChatWindow::channels_heard(const NetSession& net) const {
+    constexpr auto train = net::radio_channel_bit(net::RadioChannel::train), station = net::radio_channel_bit(net::RadioChannel::station);
+    if (!net.station_channel()) return train;
+    if (net.console()) return (hear_train_ ? train : 0u) | (hear_station_ ? station : 0u);
+    return hear_both_ ? net::radio_channel_all : net::radio_channel_bit(channel_);
+}
+
+void ChatWindow::switch_channel(const NetSession& net, const double now) {
+    if (!net.station_channel()) return;
+    channel_ = channel_ == net::RadioChannel::station ? net::RadioChannel::train : net::RadioChannel::station;
+    const bool station = channel_ == net::RadioChannel::station;
+    remember("voice_channel", station ? "station" : "train");
+    channel_shown_until_ = now + 5.0;
+    // A console on a channel it had switched off would talk and hear no answer.
+    if (net.console() && !(station ? hear_station_ : hear_train_)) {
+        (station ? hear_station_ : hear_train_) = true;
+        remember(station ? "voice_hear_station" : "voice_hear_train", "1");
+    }
+}
+
+const char* ChatWindow::channel_label(const NetSession& net, const net::RadioChannel channel) {
+    // Short: beside "On the radio" in the window's first size.
+    if (!net.radio_calls()) return tr("Channel: train (protocol 1)");
+    if (!net.station_channel()) return tr("Channel: train (old server)");
+    return channel == net::RadioChannel::station ? tr("Channel: STATION (Shift+Del)") : tr("Channel: train (Shift+Del)");
+}
+
+std::vector<ChatWindow::Talker> ChatWindow::talkers(const NetSession& net, const double now) const {
+    std::vector<Talker> out;
+    const bool both = channels_heard(net) == net::radio_channel_all;
     for (const auto& [_, t] : talks_) {
         if (!t.playout->going() || now - t.heard > 0.4) continue;
+        const bool station = t.channel == net::RadioChannel::station;
+        const auto say = [&](const std::string& text) {
+            const char* const on = t.aloud ? "" : station ? tr("[station] ") : both ? tr("[train] ") : "";
+            out.push_back({.text = on + text, .station = station});
+        };
         const int signal = static_cast<int>(std::lround(t.signal * 100.0f));
         if (t.dispatcher) {
-            out.push_back(trf("Dispatcher \"%s\" is talking", t.nick.c_str()));
+            say(trf("Dispatcher \"%s\" is talking", t.nick.c_str()));
         } else if (t.place) {
             // Heard directly: aloud, or on the radio next to us.
             const auto away = trf("%u m", static_cast<unsigned>(t.distance == net::voice_no_distance ? 0u : t.distance));
-            out.push_back(t.aloud ? trf("Player \"%s\" is talking aloud, %s away", t.nick.c_str(), away.c_str())
-                                  : trf("Player \"%s\" is talking on the radio next to you, %s away", t.nick.c_str(), away.c_str()));
+            say(t.aloud ? trf("Player \"%s\" is talking aloud, %s away", t.nick.c_str(), away.c_str())
+                        : trf("Player \"%s\" is talking on the radio next to you, %s away", t.nick.c_str(), away.c_str()));
         } else if (t.distance == net::voice_no_distance) {
-            out.push_back(trf("Player \"%s\" is talking, signal %d%%", t.nick.c_str(), signal));
+            say(trf("Player \"%s\" is talking, signal %d%%", t.nick.c_str(), signal));
         } else {
             const auto away = t.distance >= 1000 ? trf("%.2f km", t.distance / 1000.0) : trf("%u m", static_cast<unsigned>(t.distance));
-            out.push_back(trf("Player \"%s\" is talking, %s away, signal %d%%", t.nick.c_str(), away.c_str(), signal));
+            say(trf("Player \"%s\" is talking, %s away, signal %d%%", t.nick.c_str(), away.c_str(), signal));
         }
     }
     return out;
@@ -248,6 +307,11 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
     // A console: the other dispatchers not heard unless asked for (a talk
     // going on when it is switched off plays out what came).
     if (console_ && !hear_dispatchers_) std::erase_if(frames, [](const net::VoiceFrame& f) { return f.dispatcher; });
+    // A channel just left: what of it was on the way (one heard directly is
+    // heard whatever its channel; a talk's end ends it).
+    std::erase_if(frames, [heard = channels_heard(net)](const net::VoiceFrame& f) {
+        return !f.place && !f.last && !f.aloud && (heard & net::radio_channel_bit(f.channel)) == 0;
+    });
     if (!sound || !voice_on_) {
         close_talks(sound);
         return;
@@ -290,6 +354,7 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
             line = trf("voice: %s talked %.1f s (%u frames lost), at %d%%, signal %d%%", t.nick.c_str(), seconds, static_cast<unsigned>(count.lost),
                        static_cast<int>(std::lround(t.gain * 100.0f)), static_cast<int>(std::lround(t.signal * 100.0f)));
         }
+        if (t.channel == net::RadioChannel::station) line += tr(", the station channel");
         std::cout << line << trf("; %u frames restored, reserve %d ms", static_cast<unsigned>(count.restored), t.playout->reserve_ms()) << std::endl;
     };
     for (auto& f : frames) {
@@ -330,6 +395,7 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
         t.signal = h.signal;
         t.distance = h.distance;
         t.aloud = h.aloud;
+        t.channel = h.channel;
         if (!h.last || h.place) t.place = h.place; // the end frame alone carries none
         t.heard = now;
         if (came.front().begins) t.playout->begin(now);
@@ -356,7 +422,10 @@ void ChatWindow::hear(NetSession& net, audio::AudioEngine* sound, const double n
         sound->set_stream_category(t.stream, t.dispatcher ? audio::SoundCategory::voice_dispatcher
                                              : t.place    ? audio::SoundCategory::voice_nearby
                                                           : audio::SoundCategory::voice_general);
-        sound->set_stream_volume(t.stream, t.gain * direct * voice_gain());
+        // A console's own volume of the channel.
+        const float of_channel =
+            !console_ || t.place ? 1.0f : static_cast<float>(t.channel == net::RadioChannel::station ? station_volume_ : train_volume_) / 100.0f;
+        sound->set_stream_volume(t.stream, t.gain * direct * voice_gain() * of_channel);
         std::optional<glm::vec3> at;
         if (t.place && origin_) {
             constexpr double tile = 2048.0;
@@ -445,6 +514,7 @@ void ChatWindow::talk(NetSession& net, audio::AudioEngine* sound, const double n
     const bool aloud_held = !net.console() && (tone_ ? tone_on && tone_aloud_ : key_held(aloud_key()) || aloud_button_held_);
     const bool want = can && (radio_held || aloud_held);
     const bool aloud = !radio_held;
+    const auto on = channel(net);
     // The microphone opens at the first talk (or for the settings' meter)
     // and stays open for the game: nothing is sent but while talking.
     if (!tone_ && (want || (settings_open_ && voice_on_))) open_microphone();
@@ -463,14 +533,16 @@ void ChatWindow::talk(NetSession& net, audio::AudioEngine* sound, const double n
     }
     hear_myself(sound, captured_.data() + fresh, captured_.size() - fresh);
     if (want && (mic_.opened() || tone_)) {
-        // From the radio to aloud or back: a talk of its own.
-        if (talking_ && talking_aloud_ != aloud) {
-            net.send_voice({.sequence = sequence_++, .last = true, .aloud = talking_aloud_});
+        // From the radio to aloud or back, or to the other channel: a talk
+        // of its own.
+        if (talking_ && (talking_aloud_ != aloud || (!aloud && talking_channel_ != on))) {
+            net.send_voice({.sequence = sequence_++, .last = true, .aloud = talking_aloud_, .channel = talking_channel_});
             talking_ = false;
         }
         if (!talking_) {
             talking_ = true;
             talking_aloud_ = aloud;
+            talking_channel_ = aloud ? net::RadioChannel::train : on;
             sequence_ = 0;
             encoder_.reset();
         }
@@ -489,11 +561,11 @@ void ChatWindow::talk(NetSession& net, audio::AudioEngine* sound, const double n
         used += audio::voice_frame;
         auto opus = encoder_.encode(samples);
         if (opus.empty()) continue;
-        net.send_voice({.sequence = sequence_++, .aloud = talking_aloud_, .opus = std::move(opus)});
+        net.send_voice({.sequence = sequence_++, .aloud = talking_aloud_, .channel = talking_channel_, .opus = std::move(opus)});
     }
     captured_.erase(captured_.begin(), captured_.begin() + static_cast<std::ptrdiff_t>(used));
     if (!want && now >= hold_until_) {
-        net.send_voice({.sequence = sequence_++, .last = true, .aloud = talking_aloud_});
+        net.send_voice({.sequence = sequence_++, .last = true, .aloud = talking_aloud_, .channel = talking_channel_});
         talking_ = false;
     }
 }
@@ -506,6 +578,8 @@ bool ChatWindow::call_key_pressed() const {
     // background), nor while a line is written here.
     if (call_key_ == 2 || !platform::app_in_front()) return false;
     if (ImGui::GetIO().WantTextInput) return false;
+    // Delete with Shift is the channel's key.
+    if (call_key_ == 0 && ImGui::GetIO().KeyShift) return false;
     return ImGui::IsKeyPressed(call_key_ == 1 ? ImGuiKey_Insert : ImGuiKey_Delete, false);
 }
 
@@ -530,7 +604,8 @@ void ChatWindow::place_call(NetSession& net, audio::AudioEngine* sound, const do
     // The server takes one in radio_call_interval s; a second more here.
     call_ready_at_ = now + net::v2::radio_call_interval + 1.0;
     call_answer_due_ = now + 3.0;
-    net.send_radio_call();
+    call_late_ = false;
+    net.send_radio_call(channel(net));
     // Ours at once, as the radio's own sound.
     if (voice_on_) ring(sound, call_volume, net.console());
 }
@@ -554,15 +629,18 @@ void ChatWindow::heard_calls(NetSession& net, audio::AudioEngine* sound, const d
         if (c.echo) {
             // Ours back: how many it reached.
             call_answer_due_ = -1.0;
-            add_call_line(c.heard == 0 ? std::string(tr("Your radio call: nobody heard it (nobody within reach).")) :
-                                         trf("Your radio call was heard by %u.", static_cast<unsigned>(c.heard)),
-                          now);
+            calls_answered_ = true;
+            auto line = c.heard == 0 ? std::string(tr("Your radio call: nobody heard it (nobody within reach).")) :
+                                       trf("Your radio call was heard by %u.", static_cast<unsigned>(c.heard));
+            if (net.station_channel()) line += std::string(" ") + (c.channel == net::RadioChannel::station ? tr("(station channel)") : tr("(train channel)"));
+            if (std::exchange(call_late_, false)) line += std::string(" ") + tr("(the answer came late)");
+            add_call_line(std::move(line), now);
             continue;
         }
         // A console: the other dispatchers' calls as their talks ("Hear the
         // other dispatchers").
         if (console_ && c.dispatcher && !hear_dispatchers_) continue;
-        auto text = radio_caller_text(c);
+        auto text = radio_caller_text(c, net.station_channel());
         callers_.push_back({.text = text, .until = now + call_shown});
         if (callers_.size() > 4) callers_.erase(callers_.begin());
         add_call_line(std::move(text), now);
@@ -620,7 +698,17 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
     if (hidden_ && hidden_since_ < 0.0) hidden_since_ = now;
 
     const auto view = ui::game_view();
-    const auto speaking = talkers(now);
+    const auto speaking = talkers(net, now);
+    // A talker's line in its channel's shade of the HUD palette.
+    const auto say_talker = [](const Talker& t, const auto& write) {
+        ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(t.station ? hud::label_colour : hud::text_colour));
+        write(t.text.c_str());
+        ImGui::PopStyleColor();
+    };
+    const auto on_the_air = [&] {
+        return !net.station_channel() ? tr("ON THE AIR")
+             : talking_channel_ == net::RadioChannel::station ? tr("ON THE AIR: the station channel") : tr("ON THE AIR: the train channel");
+    };
     bool open = false;
     ImVec2 window_pos = view.offset(12.0f, view.size.y - 12.0f);
     // Its cross hides it while it is drawn: ended by whether it was begun, never by hidden_.
@@ -663,7 +751,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
             ImGui::PopStyleColor();
         } else if (talking_) {
             ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::red_colour));
-            ui::wrapped_text(tr("ON THE AIR"));
+            ui::wrapped_text(on_the_air());
             ImGui::PopStyleColor();
             if (!speaking.empty()) ui::wrapped_hint(tr("While you talk on the radio, the radio is not heard (as on a train radio); those next to you are."));
         } else if (net.console()) {
@@ -692,16 +780,15 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
             if (speaking.empty()) {
                 if (callers_.empty()) ImGui::TextDisabled("%s", tr("Nobody is talking."));
             } else {
-                ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::text_colour));
-                for (const auto& line : speaking) ui::wrapped_text(line.c_str());
-                ImGui::PopStyleColor();
+                for (const auto& t : speaking) say_talker(t, [](const char* text) { ui::wrapped_text(text); });
             }
             ImGui::EndChild();
         }
         // A console with circles: the players in the game now inside them
         // (connected, not a console, their last place in a circle;
-        // 2026-12-12, the organiser).
-        if (net.console() && !net.radio_zone().circles.empty()) {
+        // 2026-12-12, the organiser); and those in the station radio's, when
+        // it has shapes of its own.
+        const auto say_inside = [&](const net::RadioZone& zone, const bool station) {
             std::vector<std::string> inside;
             if (const auto& state = net.console_state()) {
                 const auto places = net.players();
@@ -710,7 +797,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
                     const auto nick = net::to_utf8(u.nick);
                     for (const auto& p : places) {
                         if (p.nick != nick) continue;
-                        if (net::in_radio_zone(net.radio_zone(), p.at.tile_x, p.at.tile_z, p.at.x, p.at.z)) inside.push_back(nick);
+                        if (net::in_radio_zone(zone, p.at.tile_x, p.at.tile_z, p.at.x, p.at.z)) inside.push_back(nick);
                         break;
                     }
                 }
@@ -718,18 +805,26 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
             std::sort(inside.begin(), inside.end());
             std::string names;
             for (const auto& n : inside) names += (names.empty() ? "" : ", ") + n;
-            ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::text_colour));
-            ui::wrapped_text(inside.empty() ? tr("Nobody in your circle now.")
-                                            : trf("In your circle (%zu): %s", inside.size(), names.c_str()).c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(station ? hud::label_colour : hud::text_colour));
+            if (station)
+                ui::wrapped_text(inside.empty() ? tr("Nobody in your station radio zone now.")
+                                                : trf("In your station radio zone (%zu): %s", inside.size(), names.c_str()).c_str());
+            else
+                ui::wrapped_text(inside.empty() ? tr("Nobody in your radio zone now.")
+                                                : trf("In your radio zone (%zu): %s", inside.size(), names.c_str()).c_str());
             ImGui::PopStyleColor();
-        }
+        };
+        if (net.console() && !net.radio_zone().empty()) say_inside(net.radio_zone(), false);
+        if (net.console() && net.station_channel() && !net.station_zone().empty()) say_inside(net.station_zone(), true);
 
         // The lines, over the footer: the line to write, its hint, the
         // buttons in as many rows as they take (same_line_for's).
         const auto call_text = call_label(net, now) + "###radio_call";
+        const auto channel_text = std::string(channel_label(net, channel_)) + "###radio_channel";
         const auto& style = ImGui::GetStyle();
         const auto button_width = [&](const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + style.FramePadding.x * 2.0f; };
         std::vector<float> buttons{button_width(tr("On the radio (hold)"))};
+        buttons.push_back(button_width(channel_text.c_str()));
         if (!net.console()) buttons.push_back(button_width(tr("Aloud (hold)")));
         buttons.push_back(button_width(call_text.c_str()));
         buttons.push_back(button_width(tr("Voice settings")));
@@ -815,6 +910,16 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         ImGui::BeginDisabled(!can_talk);
         ImGui::Button(tr("On the radio (hold)"));
         button_held_ = can_talk && ImGui::IsItemActive();
+        ImGui::EndDisabled();
+        // The channel it goes on, and the radio call too.
+        ui::same_line_for(channel_text.c_str());
+        ImGui::BeginDisabled(!net.station_channel());
+        const bool on_station = channel(net) == net::RadioChannel::station;
+        if (on_station) ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::label_colour));
+        if (ImGui::Button(channel_text.c_str())) switch_channel(net, now);
+        if (on_station) ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!can_talk);
         if (!net.console()) {
             ui::same_line_for(tr("Aloud (hold)"));
             ImGui::Button(tr("Aloud (hold)"));
@@ -850,7 +955,10 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
         for (const auto& line : lines_)
             if (now - line.at < 15.0) recent.push_back(&line);
         const bool just_hidden = hidden_ && now - hidden_since_ < 10.0;
-        if (!recent.empty() || !speaking.empty() || just_hidden) {
+        // The channel: on the air, and a while after a switch.
+        const bool on_air = talking_ && !talking_aloud_ && net.station_channel();
+        const bool named = net.station_channel() && now < channel_shown_until_;
+        if (!recent.empty() || !speaking.empty() || just_hidden || on_air || named) {
             ImGui::SetNextWindowPos(at, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
             ImGui::SetNextWindowSizeConstraints(ImVec2(200.0f, 0.0f), ImVec2(view.size.x * 0.4f, view.size.y * 0.4f));
             hud::push_window_style(12.0f, 10.0f, true);
@@ -870,9 +978,14 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
                     const auto from = line->message.kind == net::ChatKind::server ? std::string(tr("Server")) : net::to_utf8(line->message.from);
                     ImGui::TextWrapped("%s", trf("%s: %s", from.c_str(), net::to_utf8(line->message.text).c_str()).c_str());
                 }
-                ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::text_colour));
-                for (const auto& line : speaking) ImGui::TextWrapped("%s", line.c_str());
-                ImGui::PopStyleColor();
+                for (const auto& t : speaking) say_talker(t, [](const char* text) { ImGui::TextWrapped("%s", text); });
+                if (on_air) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, hud_rgb(hud::red_colour));
+                    ImGui::TextWrapped("%s", on_the_air());
+                    ImGui::PopStyleColor();
+                } else if (named) {
+                    ImGui::TextWrapped("%s", channel_label(net, channel_));
+                }
                 if (hidden_) ImGui::TextDisabled("%s", tr("Tab: the chat"));
                 ImGui::PopTextWrapPos();
                 hud::pop_window_font();
@@ -881,7 +994,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
             hud::pop_window_style();
         }
     }
-    if (settings_open_) draw_settings(now, sound);
+    if (settings_open_) draw_settings(net, now, sound);
     if (!server_message_.empty()) {
         const auto view = ui::game_view();
         ImGui::SetNextWindowPos(view.offset(view.size.x * 0.5f, view.size.y * 0.3f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -901,7 +1014,7 @@ void ChatWindow::draw(NetSession& net, audio::AudioEngine* sound, const double n
     }
 }
 
-void ChatWindow::draw_settings(const double now, audio::AudioEngine* sound) {
+void ChatWindow::draw_settings(const NetSession& net, const double now, audio::AudioEngine* sound) {
     (void)now;
     ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_FirstUseEver);
     const std::string title = std::string(tr("Voice settings")) + "###voice_settings";
@@ -918,6 +1031,23 @@ void ChatWindow::draw_settings(const double now, audio::AudioEngine* sound) {
             remember("voice_hear_dispatchers", hear_dispatchers_ ? "1" : "0");
         ui::wrapped_hint(hear_dispatchers_ ? tr("The other dispatchers' talks are heard, as the players'.")
                                            : tr("Only the players are heard; the other dispatchers' talks are not (they hear you as they choose)."));
+    }
+    // The radio's channels: a console's each on its own, a player's the one
+    // chosen or both.
+    if (!net.station_channel()) {
+        ui::wrapped_hint(tr("This server has no station channel: the train channel alone."));
+    } else if (console_) {
+        const auto one = [](const char* label, const char* id, bool& on, const char* key, int& volume, const char* volume_key) {
+            if (ui::wrapped_checkbox(label, &on)) remember(key, on ? "1" : "0");
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::BeginDisabled(!on);
+            if (ImGui::SliderInt(id, &volume, 0, 200, tr("volume %d%%"))) remember(volume_key, std::to_string(volume));
+            ImGui::EndDisabled();
+        };
+        one(tr("Hear the train channel"), "##voice_train_volume", hear_train_, "voice_hear_train", train_volume_, "voice_train_volume");
+        one(tr("Hear the station channel"), "##voice_station_volume", hear_station_, "voice_hear_station", station_volume_, "voice_station_volume");
+    } else if (ui::wrapped_checkbox(tr("Hear both radio channels, the train and the station one"), &hear_both_)) {
+        remember("voice_hear_both", hear_both_ ? "1" : "0");
     }
 
     if (!mics_listed_) {
@@ -992,7 +1122,7 @@ void ChatWindow::draw_settings(const double now, audio::AudioEngine* sound) {
     ui::wrapped_hint(tr("Your microphone as the others hear it, at once and without the server, while this window is open. In headphones: "
                         "through the speakers the microphone hears itself and howls."));
     ImGui::Separator();
-    ui::wrapped_hint(tr("Players hear each other within 10 km: full near, a fifth at 10 km, with more hiss farther off. The dispatcher is heard "
+    ui::wrapped_hint(tr("Players hear each other within 10 km, on the station channel within 4 km: full near, a fifth at the edge, with more hiss farther off. The dispatcher is heard "
                         "everywhere at 70 percent and hears so. At most 5 talks at once. The microphone opens at the first talk; nothing is sent "
                         "but while a key is held."));
     hud::pop_window_font();

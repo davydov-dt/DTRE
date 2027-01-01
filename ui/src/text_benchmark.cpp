@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The benchmark in Russian (docs/benchmark.md): the launcher's Benchmark tab
 // (game/src/launcher.cpp), the game's measure and its log
 // (viewer/src/window_viewer.cpp, main.cpp), the result's message for Discord

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A station diagram's layout: its geometry (pieces, joints, directions) and
 // its file (include/openrts/diagram/layout.hpp).
 
@@ -73,6 +77,16 @@ const SwitchGlyph* Layout::slip_partner(const SwitchGlyph& sw) const noexcept {
 Point Layout::number_away_from(const SwitchGlyph& sw) const noexcept {
     const auto* other = slip_partner(sw);
     return other ? other->at : sw.minus;
+}
+
+double SwitchGlyph::clear_of_minus(const Point u, const Point m, const double off, const Point half) noexcept {
+    // The normals: of the plus to the minus's side, of the minus to the plus's.
+    Point n{-u.y, u.x}, q{-m.y, m.x};
+    if (n.x * m.x + n.y * m.y < 0.0) n = {-n.x, -n.y};
+    if (q.x * u.x + q.y * u.y < 0.0) q = {-q.x, -q.y};
+    const double along = std::max(0.05, q.x * u.x + q.y * u.y);
+    const double box = std::abs(q.x) * half.x + std::abs(q.y) * half.y;
+    return std::max(0.0, (box - off * (q.x * n.x + q.y * n.y)) / along);
 }
 
 Branch Layout::branch_of(const SwitchGlyph& sw, const Point from, const Point to) noexcept {
@@ -318,6 +332,7 @@ LoadResult parse_layout(const std::string_view text) {
             s.stroke_from = static_cast<float>(v->items[0].number);
             s.stroke_to = static_cast<float>(v->items[1].number);
         }
+        s.between = Reader::flag(o, "between");
         s.other_side = Reader::flag(o, "other_side");
         s.trap = Reader::flag(o, "trap");
         layout.switches.push_back(std::move(s));

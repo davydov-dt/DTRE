@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The camera's depth pre-pass taken to another size (SceneEffects::
 // camera_depth_at): each pixel the depth of the source pixel it lies in.
 // DLSS's upscaling: the rain and snow drawn over its output, at the

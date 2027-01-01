@@ -1,7 +1,12 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The consoles' panels as data: blocks and the items of their rows drawn by
 // ImGui (include/openrts/dispatch/blocks.hpp).
 
 #include "blocks_internal.hpp"
+#include "hump_look.hpp"
 
 #include <openrts/dispatch/client.hpp>
 #include <openrts/ui/layout.hpp>
@@ -922,6 +927,8 @@ void table_block(Block& b, Context& context) {
     ImGui::EndTable();
 }
 
+void tree_nodes(std::vector<Node>& nodes, Context& context, int depth);
+
 void tree_node(Node& n, Context& context, const int depth) {
     auto* list = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -935,19 +942,24 @@ void tree_node(Node& n, Context& context, const int depth) {
     if (n.selected)
         list->AddRectFilled(p, {p.x + avail, p.y + row}, diagram::mix(ImGui::GetColorU32(ImGuiCol_ButtonActive), ImGui::GetColorU32(ImGuiCol_WindowBg), 0.62f));
     const float cy = p.y + ImGui::GetTextLineHeight() / 2 + 3.0f;
-    ImGui::PushID(&n);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     if (!n.children.empty()) {
-        if (ImGui::InvisibleButton("##node", {avail, row})) n.open = !n.open;
+        if (ImGui::InvisibleButton("##node", {avail, row})) {
+            if (n.action.empty()) n.open = !n.open;
+            else context.actions.push_back(n.action);
+        }
         const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
         if (n.open) list->AddTriangleFilled({x + 2, cy - 3}, {x + 12, cy - 3}, {x + 7, cy + 4}, col);
         else list->AddTriangleFilled({x + 4, cy - 5}, {x + 11, cy}, {x + 4, cy + 5}, col);
     } else {
-        ImGui::Dummy({avail, row});
+        if (n.action.empty()) ImGui::Dummy({avail, row});
+        else {
+            if (ImGui::InvisibleButton("##node", {avail, row})) context.actions.push_back(n.action);
+            if (ImGui::IsItemHovered()) list->AddRectFilled(p, {p.x + avail, p.y + row}, ImGui::GetColorU32(ImGuiCol_HeaderHovered, 0.35f));
+        }
         list->AddCircleFilled({x + 7, cy}, 2.2f, ImGui::GetColorU32(ImGuiCol_TextDisabled), 8);
     }
     ImGui::PopStyleVar();
-    ImGui::PopID();
     float tx = x + 18.0f;
     if (!n.icon.empty()) {
         const Tone tone = n.icon == "ok" ? Tone::ok : n.icon == "fail" ? Tone::error : n.icon == "warn" ? Tone::warn : Tone::info;
@@ -955,8 +967,16 @@ void tree_node(Node& n, Context& context, const int depth) {
         tx += 20.0f;
     }
     text_at(list, f, {tx, p.y + 3.0f}, tone_colour(n.tone), n.text, wrap);
-    if (n.open)
-        for (auto& child : n.children) tree_node(child, context, depth + 1);
+    if (n.open) tree_nodes(n.children, context, depth + 1);
+}
+
+// By its place: a live window makes its nodes anew each frame, the one pressed is the one let go.
+void tree_nodes(std::vector<Node>& nodes, Context& context, const int depth) {
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        tree_node(nodes[i], context, depth);
+        ImGui::PopID();
+    }
 }
 
 void card_block(Block& b, Context& context) {
@@ -1255,7 +1275,7 @@ void draw_blocks(std::vector<Block>& blocks, Context& context) {
             }
             draw_train_schedule(rows);
         } else if (k == "tree") {
-            for (auto& n : b.nodes) tree_node(n, context, 0);
+            tree_nodes(b.nodes, context, 0);
         } else if (k == "card") {
             card_block(b, context);
         } else if (k == "child") {
@@ -1375,6 +1395,10 @@ void legend_symbol(ImDrawList* list, const LegendItem& item, const ImRect& box, 
     const std::string& k = item.symbol;
     if (k == "line") {
         list->AddLine({x0, cy}, {x1, cy}, col, lw);
+    } else if (k == "code") { // draw_codes
+        list->AddLine({x0, cy - 2.0f}, {x1, cy - 2.0f}, track, lw);
+        list->AddLine({x0, cy + 3.5f}, {x1, cy + 3.5f}, diagram::colour(item.colours.empty() ? first : item.colours.back()), 3.0f);
+        if (item.colours.size() > 1) dashes(list, {x0, cy + 3.5f}, {x1, cy + 3.5f}, col, 3.0f, 6.0f, 6.0f);
     } else if (k == "release") {
         list->AddLine({x0, cy}, {x1, cy}, diagram::colour("route"), lw);
         for (float x = x0 + 4; x < x1; x += 8) list->AddLine({x, cy - lw * 0.8f}, {x, cy + lw * 0.8f}, diagram::colour("release"), 2.4f);
@@ -1480,6 +1504,14 @@ void legend_symbol(ImDrawList* list, const LegendItem& item, const ImRect& box, 
     } else if (k == "bare") { // a track with no overhead wire: the diagram's strokes beside its line
         for (float x = x0 + 4; x < x1; x += 7) list->AddLine({x + 1.9f, cy + lw / 2 + 2.4f}, {x - 1.9f, cy + lw / 2 + 7.8f}, col, 1.6f);
         list->AddLine({x0, cy}, {x1, cy}, track, lw);
+    } else if (k == "slot" || k == "slotflash" || k == "beams") { // a cell of a block console: a free track, its lit slot; a raised retarder's beams
+        list->AddRectFilled({x0, y0}, {x1, y1}, hump_look::tile, 2.0f);
+        const float half = item.colours.empty() || k == "beams" ? 1.5f : 3.5f;
+        list->AddRectFilled({x0 + 2, cy - half}, {x1 - 2, cy + half}, half < 2.0f ? hump_look::way : hump_look::slot);
+        const bool lit = k == "slotflash" ? context.still || std::fmod(context.time, 1.0) < 0.55 : k == "slot" && !item.colours.empty();
+        if (lit) list->AddRectFilled({x0 + 4, cy - 1.5f}, {x1 - 4, cy + 1.5f}, col);
+        if (k == "beams")
+            for (const float s : {-1.0f, 1.0f}) list->AddRectFilled({x0 + 4, cy + s * 5.0f - 1.5f}, {x1 - 4, cy + s * 5.0f + 1.5f}, col, 1.0f);
     } else if (k == "crossing") { // a level crossing closed: the diagram's road across the track
         const float mid = (x0 + x1) / 2;
         list->AddLine({x0, cy}, {x1, cy}, track, lw);
@@ -1596,8 +1628,24 @@ CellColumns cell_columns(const StretchCells& cells, ImFont* bold) {
         c.word_w = std::max(c.word_w, ImGui::CalcTextSize(w).x);
     c.word_w += 12.0f;
     const float confirm_w = ImGui::CalcTextSize(tr("Confirm")).x;
-    c.b1 = std::max(ImGui::CalcTextSize(tr("Change the stretch's direction")).x, confirm_w) + 2 * style.FramePadding.x;
-    c.b2 = std::max(ImGui::CalcTextSize(tr("Give consent")).x, confirm_w) + 2 * style.FramePadding.x;
+    if (cells.buttons) {
+        c.b1 = c.b2 = confirm_w;
+        const auto widest = [](float& w, const std::initializer_list<const char*> texts) {
+            for (const char* t : texts) w = std::max(w, ImGui::CalcTextSize(t).x);
+        };
+        // The widest of what a track's lamp and buttons may read, so that they do not move as it changes.
+        if (std::any_of(cells.tracks.begin(), cells.tracks.end(), [](const StretchTrack& t) { return t.semi; })) {
+            c.word_w -= 12.0f;
+            widest(c.word_w, {tr("on the way here"), tr("on the way from here"), tr("consent given"), tr("consent received"), tr("consent is asked")});
+            c.word_w += 12.0f;
+            widest(c.b1, {tr("Ask for the consent"), tr("Ask no more")});
+            widest(c.b2, {tr("Take the consent back"), tr("Give the arrival")});
+        }
+        if (std::any_of(cells.tracks.begin(), cells.tracks.end(), [](const StretchTrack& t) { return !t.semi; })) widest(c.b1, {tr("Change the stretch's direction")});
+        widest(c.b2, {tr("Give consent")});
+        c.b1 += 2 * style.FramePadding.x;
+        c.b2 += 2 * style.FramePadding.x;
+    }
     c.width = std::max(c.label_w + control_w + c.word_w + c.b1 + 6 + c.b2, ImGui::CalcTextSize(cells.title.c_str()).x);
     for (const auto& k : cells.keys) {
         const float bw = k.button.empty() ? 0.0f : ImGui::CalcTextSize(k.button.c_str()).x + 2 * style.FramePadding.x + 8.0f;
@@ -1610,8 +1658,8 @@ float cell_height(const StretchCells& cells) {
     return ImGui::GetTextLineHeight() + 5.0f + static_cast<float>(cells.tracks.size() + cells.keys.size()) * 28.0f + 6.0f;
 }
 
-// Where draw_cells lays the cells in `width`: side by side (the left ones from the left edge, the
-// right ones from the right edge), or one under another where they do not fit across.
+// Where draw_cells lays the cells in `width`: the left ones one under another from the left edge, the right ones
+// from the right edge beside them; all one under another where the two do not fit across.
 struct CellsPlan {
     bool stacked = false;
     float width = 0.0f;  // the widest row of them
@@ -1620,18 +1668,15 @@ struct CellsPlan {
 
 CellsPlan cells_plan(const std::vector<StretchCells>& cells, const float width, ImFont* bold) {
     CellsPlan plan;
-    float left = 0.0f, right = 0.0f, tallest = 0.0f, total = 0.0f;
+    float left = 0.0f, right = 0.0f, left_h = 0.0f, right_h = 0.0f;
     for (const auto& c : cells) {
         const float w = cell_columns(c, bold).width;
         (c.right ? right : left) = std::max(c.right ? right : left, w);
-        tallest = std::max(tallest, cell_height(c));
-        total += cell_height(c);
+        (c.right ? right_h : left_h) += cell_height(c);
         plan.width = std::max(plan.width, w + 24.0f);
     }
-    std::size_t lefts = 0, rights = 0;
-    for (const auto& c : cells) ++(c.right ? rights : lefts);
-    plan.stacked = lefts > 1 || rights > 1 || (lefts > 0 && rights > 0 && left + right + 24.0f + 32.0f > width);
-    plan.height = plan.stacked ? total : tallest;
+    plan.stacked = left > 0.0f && right > 0.0f && left + right + 24.0f + 32.0f > width;
+    plan.height = plan.stacked ? left_h + right_h : std::max(left_h, right_h);
     if (!plan.stacked) plan.width = left + right + 24.0f + 32.0f;
     return plan;
 }
@@ -1666,13 +1711,18 @@ void stretch_cells(StretchCells& cells, const float x, const float y, const bool
         // The control's arrow, the same as over the track on the diagram. It flashes while a change waits
         // for consent or runs (the dispatcher among the testers: «Мигают»).
         const bool wait = !t.pending.empty();
-        const diagram::StretchControl control{t.dir, t.receiving, t.busy, wait};
+        const diagram::StretchControl control{t.dir, t.receiving, t.busy, wait, t.idle};
         diagram::draw_control_arrow(list, {x0 + label_w + 15, cy}, 30.0f, t.dir, diagram::control_colour(control, phase));
         const float wx = x0 + label_w + control_w;
         const char* word = t.receiving ? tr("receiving") : tr("sending");
         if (t.pending == "changing") word = tr("direction changing");
         else if (wait) word = tr("waits for consent");
-        list->AddText({wx, cy - th / 2}, wait ? diagram::colour("lamp_yellow") : ImGui::GetColorU32(ImGuiCol_Text), word);
+        if (t.semi) word = t.word.c_str();
+        list->AddText({wx, cy - th / 2}, t.semi ? tone_colour(t.word_tone) : wait ? diagram::colour("lamp_yellow") : ImGui::GetColorU32(ImGuiCol_Text), word);
+        if (!cells.buttons) {
+            yy += rh;
+            continue;
+        }
         const float bx = wx + word_w;
         ImGui::PushID(place++);
         ImGui::SetCursorScreenPos({bx, cy - ImGui::GetFrameHeight() / 2});
@@ -1684,9 +1734,9 @@ void stretch_cells(StretchCells& cells, const float x, const float y, const bool
             if (lit || confirm) ImGui::PopStyleColor();
             ImGui::EndDisabled();
         };
-        two_step(change, "###change", b1, t.confirm_change, false, t.can_change, t.change_action);
+        two_step(t.semi ? t.first.c_str() : change, "###change", b1, t.confirm_change, false, t.can_change, t.change_action);
         ImGui::SetCursorScreenPos({bx + b1 + 6, cy - ImGui::GetFrameHeight() / 2});
-        two_step(consent, "###consent", columns.b2, t.confirm_consent, t.pending == "consent", t.can_consent, t.consent_action);
+        two_step(t.semi ? t.second.c_str() : consent, "###consent", columns.b2, t.confirm_consent, t.pending == "consent", t.can_consent, t.consent_action);
         ImGui::PopID();
         yy += rh;
     }
@@ -1731,10 +1781,11 @@ void draw_cells(std::vector<StretchCells>& cells, Context& context) {
     const auto plan = cells_plan(cells, width, bold);
     // Too narrow even for one cell: it scrolls sideways (with the window's scrollbar) rather than going past the edge.
     width = std::max(width, plan.width);
-    float y = start.y + 2.0f;
+    float left_y = start.y + 2.0f, right_y = left_y;
     for (auto& c : cells) {
+        auto& y = c.right && !plan.stacked ? right_y : left_y;
         stretch_cells(c, c.right ? start.x + width - 12.0f : start.x + 12.0f, y, c.right, bold, context);
-        if (plan.stacked) y += cell_height(c);
+        y += cell_height(c);
     }
     if (sans) ImGui::PopFont();
     ImGui::SetCursorScreenPos(start);
@@ -1761,10 +1812,13 @@ float cells_line(const std::vector<StretchCells>& cells, ImFont* bold, ImDrawLis
             if (list) list->AddText(bold, bold->FontSize, {x, cy - bold->FontSize / 2}, ImGui::GetColorU32(ImGuiCol_Text), t.track.c_str());
             x += bold->CalcTextSizeA(bold->FontSize, FLT_MAX, 0.0f, t.track.c_str()).x + 6.0f;
             const bool wait = !t.pending.empty();
-            const diagram::StretchControl control{t.dir, t.receiving, t.busy, wait};
+            const diagram::StretchControl control{t.dir, t.receiving, t.busy, wait, t.idle};
             if (list) diagram::draw_control_arrow(list, {x + 12.0f, cy}, 24.0f, t.dir, diagram::control_colour(control, phase));
             x += 30.0f;
-            if (wait) {
+            if (t.semi) {
+                if (list) list->AddText({x, cy - th / 2}, tone_colour(t.word_tone), t.word.c_str());
+                x += ImGui::CalcTextSize(t.word.c_str()).x + 4.0f;
+            } else if (wait) {
                 const char* word = t.pending == "changing" ? tr("direction changing") : tr("waits for consent");
                 if (list) list->AddText({x, cy - th / 2}, diagram::colour("lamp_yellow"), word);
                 x += ImGui::CalcTextSize(word).x + 4.0f;

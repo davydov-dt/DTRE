@@ -25,6 +25,7 @@ add_library(openrts_track STATIC
     src/magnet.cpp
     src/model.cpp
     src/network.cpp
+    src/parts.cpp
     src/piece.cpp
     src/placements.cpp
     src/fence.cpp

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -192,7 +196,8 @@ public:
     // The neutral inserts of alternating current along a train's way, for the
     // profile strip's signs (testers 2026-12-25): wire in no electrosection
     // with alternating current's on both sides, by the route's own files,
-    // whatever is switched off now. From `lead` (the leading end, facing the
+    // whatever is switched off now; and where the wire has no break, between
+    // the map's marks of one (a pair of sidings named "%1 ..."). From `lead` (the leading end, facing the
     // way it goes) `ahead` m forward and `behind` m back, through the
     // junctions as they are set; m from it, ahead +, by distance.
     struct NeutralInsert {

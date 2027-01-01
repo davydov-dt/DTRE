@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "graphics_settings.hpp"
 
 #include <algorithm>
@@ -89,6 +93,14 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"bloom_strength", text(e.bloom_strength)},
         {"bloom_textures", text(e.bloom_textures)},
         {"effect_shafts", text(e.light_shafts)},
+        {"signal_lamps", text(e.signal_lamps)},
+        {"gradual_signals", text(e.gradual_signals)},
+        {"mist", text(e.mist)},
+        {"ground_mist", text(e.ground_mist)},
+        {"wet_surfaces", text(e.wet_surfaces)},
+        {"puddles", text(e.puddles)},
+        {"lamp_air", text(e.lamp_air)},
+        {"lamp_air_strength", text(e.lamp_air_strength)},
         {"effect_taa", text(e.temporal_aa)},
         {"thin_wires", text(e.thin_wires)},
         {"shafts_strength", text(e.light_shafts_strength)},
@@ -144,6 +156,8 @@ using Lookup = std::function<std::optional<std::string>(std::string_view)>;
         {"grass_density", text(s.grass_density)},
         {"grass_reach", text(s.grass_reach)},
         {"world_draw_distance", text(s.world_draw_distance)},
+        {"platform_people", text(s.platform_people)},
+        {"side_mirrors", text(s.side_mirrors)},
         {"signal_lights_real_size", text(s.signal_lights_real_size)},
         {"night_textures", text(s.night_textures)},
         {"night_over_day", text(s.night_over_day)},
@@ -189,6 +203,14 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     e.temporal_aa = flag_one(value_of, "effect_taa", e.temporal_aa);
     e.thin_wires = flag_not_zero(value_of, "thin_wires", e.thin_wires);
     e.light_shafts_strength = number(value_of, "shafts_strength", e.light_shafts_strength, 0.0f, 4.0f);
+    e.signal_lamps = flag_one(value_of, "signal_lamps", e.signal_lamps);
+    e.gradual_signals = flag_one(value_of, "gradual_signals", e.gradual_signals);
+    e.mist = number(value_of, "mist", e.mist, 0.0f, 3.0f);
+    e.ground_mist = flag_one(value_of, "ground_mist", e.ground_mist);
+    e.wet_surfaces = flag_one(value_of, "wet_surfaces", e.wet_surfaces);
+    e.puddles = flag_one(value_of, "puddles", e.puddles);
+    e.lamp_air = flag_one(value_of, "lamp_air", e.lamp_air);
+    e.lamp_air_strength = number(value_of, "lamp_air_strength", e.lamp_air_strength, 0.0f, 4.0f);
     e.aerial_perspective = flag_one(value_of, "effect_aerial", e.aerial_perspective);
     e.shadow_distance = number(value_of, "shadow_distance", e.shadow_distance, 100.0f, 1000.0f);
     if (const auto value = value_of("shadow_quality")) {
@@ -252,6 +274,8 @@ void read_settings(GraphicsSettings& s, const Lookup& value_of) {
     s.grass_density = number(value_of, "grass_density", s.grass_density, 0.1f, 2.0f);
     s.grass_reach = number(value_of, "grass_reach", s.grass_reach, 20.0f, 200.0f);
     s.world_draw_distance = number(value_of, "world_draw_distance", s.world_draw_distance, 500.0f, 4000.0f);
+    s.platform_people = whole(value_of, "platform_people", s.platform_people, -1, 2);
+    s.side_mirrors = whole(value_of, "side_mirrors", s.side_mirrors, -1, 2);
     s.signal_lights_real_size = flag_not_zero(value_of, "signal_lights_real_size", s.signal_lights_real_size);
     s.night_textures = flag_not_zero(value_of, "night_textures", s.night_textures);
     s.night_over_day = flag_one(value_of, "night_over_day", s.night_over_day);
@@ -494,6 +518,18 @@ void apply_graphics_preset(GraphicsSettings& s, const GraphicsPreset preset) {
     e.ray_sky = 0;
     e.ray_bounce = false;
     e.ray_reflections = false;
+    // The signals' light on the track and the mist in all but Low (the mist
+    // as thick as chosen); the lamps' light in the air as the light shafts:
+    // off in Low and Medium, as chosen above.
+    e.signal_lamps = preset != GraphicsPreset::low;
+    if (preset == GraphicsPreset::low) e.mist = 0.0f;
+    else if (e.mist <= 0.0f) e.mist = 1.0f;
+    if (preset == GraphicsPreset::low || preset == GraphicsPreset::medium) e.lamp_air = false;
+    e.ground_mist = preset != GraphicsPreset::low && preset != GraphicsPreset::medium;
+    e.wet_surfaces = e.puddles = e.ground_mist;
+    // The trains' side mirrors: none in Low, detailed in the last, else as
+    // the renderer has them.
+    s.side_mirrors = preset == GraphicsPreset::low ? 0 : preset == GraphicsPreset::watt_burning ? 2 : -1;
     switch (preset) {
     case GraphicsPreset::low:
         e.shadow_distance = 150.0f;

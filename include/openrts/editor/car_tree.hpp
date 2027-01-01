@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A car as a tree of its parts (docs/car-editor.md, "One tree, not four
@@ -40,6 +44,7 @@ enum class CarPartKind : std::uint8_t {
     pantograph,
     door,
     lamp,
+    mirror,     // a side mirror's glass
     point,      // a place with a name (formats::CarAttach), a model on it or none
     coupler,
     fitting,    // a hose, an end cock, a cable, the wheel chocks: by its state
@@ -93,6 +98,7 @@ struct CarPart {
     // own has a small one round it.
     std::array<float, 3> low{1.0f, 1.0f, 1.0f}, high{-1.0f, -1.0f, -1.0f};
     bool inside = false; // of the cab's branch: seen from within
+    std::optional<std::array<float, 3>> glass; // a mirror's: the middle of its glass, in the car
     // What its files say of it, in words: a label and a value.
     std::vector<std::pair<std::string, std::string>> facts;
     // The car's data it stands for (CarDataField paths begin so).
@@ -143,6 +149,11 @@ struct CarHit {
 
 // A point's key: "attach:<its name>", in small letters.
 [[nodiscard]] std::string attach_key(std::string_view name);
+// A mirror's key, by the node of the body it is of: "mirror:12".
+[[nodiscard]] std::string mirror_key(std::int32_t node);
+// The middle of the flat face of a node of the body that is at `at` (the
+// car's space): what a mark of a mirror names it by. None: no face there.
+[[nodiscard]] std::optional<std::array<float, 3>> face_centre(const CarModel& model, std::int32_t node, const std::array<float, 3>& at);
 [[nodiscard]] const formats::CarAttach* attach_of(const formats::WagonDefinition& car, std::string_view key); // null: no such point
 
 // Where the part of this key stands by the car's own data, in the car's

@@ -636,4 +636,22 @@ sprites) draws its own (`renderer::WeatherParticleRenderer`):
   rain 1 /), dimmed by the air between. At night a blizzard shows as a
   bright haze in the headlights, the land past it gone; before, only the
   flakes shone and the air between them stayed black. The pass runs for it
-  with the sun's shafts off too (the sun's part then left out).
+  with the sun's shafts off too (the sun's part then left out). With «Свет
+  фонарей в воздухе» on every lamp and signal has its own light in the air
+  instead of these four
+  ([experimental-effects.md](experimental-effects.md#the-lamps-light-in-the-air)).
+- **The mist** (2026-12-31; the experimental path). By night, towards the
+  morning, under an overcast sky, in the rain and for two hours after it the
+  air is damp: a haze and a layer on the ground, on a clear morning low
+  patches over the grass, and dew
+  ([experimental-effects.md](experimental-effects.md#the-mist)). It goes by
+  the server's weather, hour and season (`WeatherCycle::lately`: what the
+  rain of the last two hours left), so it is the same for all players. It is
+  no fog: the "fog" weather and "Fog in rain and snow" stay as they were.
+- **Wet surfaces** (2026-12-31; the experimental path). The rain wets the
+  ground, the track, the platforms and the trains and leaves puddles
+  ([experimental-effects.md](experimental-effects.md#wet-surfaces)). How wet:
+  `WeatherCycle::rain_left` goes through the rain of the last four hours of
+  the server's weather, two minutes a step (wet through in three minutes of a
+  heavy rain, dry two hours after it, the puddles in four), so a player who
+  has just joined sees the same. Snow wets nothing.

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/formats/car_companion.hpp>
 
 #include <algorithm>
@@ -12,6 +16,7 @@
 #include <openrts/core/virtual_path.hpp>
 
 #include "block_text.hpp"
+#include "mirror_word.hpp"
 
 namespace openrts::formats {
 namespace {
@@ -1293,6 +1298,42 @@ void CarCompanion::reset_attached(const CarSource& source) {
         for (auto& one : attached_in(text))
             if (std::find(names.begin(), names.end(), one.name) == names.end()) names.push_back(std::move(one.name));
     for (const auto& name : names) reset_attach(source, name);
+}
+
+namespace {
+
+using detail::mirror_word;
+
+// The words of `text` about this one's node and point.
+std::optional<TextRange> mirror_block(const std::string_view lower, const CarMirror& mirror) {
+    const auto section = rts_find(lower, low(wagon));
+    for (std::size_t from = section ? section->begin : 0; section && from < section->end;) {
+        const auto block = rts_find(lower, low(mirror_word), {from, section->end});
+        if (!block) break;
+        if (const auto one = detail::read_mirror(lower, *block); one && one->about(mirror)) return *block;
+        from = block->end + 1;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+void CarCompanion::put_mirror(const CarMirror& mirror) {
+    const auto lower = searched(text_);
+    if (const auto there = mirror_block(lower, mirror)) {
+        const auto at = extent_of(lower, *there, mirror_word.size(), lower.size());
+        text_.replace(at.begin, at.end - at.begin, write_mirror(mirror));
+    } else {
+        add_to_section(text_, wagon, write_mirror(mirror));
+    }
+}
+
+void CarCompanion::drop_mirror(const CarMirror& mirror) {
+    for (std::size_t guard = 0; guard < most_mirror_marks; ++guard) {
+        const auto there = mirror_block(searched(text_), mirror);
+        if (!there) return;
+        erase_from_section(text_, wagon, *there, mirror_word.size());
+    }
 }
 
 bool CarCompanion::same_words(const CarCompanion& other) const {

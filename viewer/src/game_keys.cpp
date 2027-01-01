@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "game_keys.hpp"
 
 #include "key_layout.hpp"
@@ -80,7 +84,7 @@ std::vector<GameKey> own_game_keys() {
     // The network game: the chat, the voice, the radio call.
     any(GLFW_KEY_TAB, "the chat");
     any(GLFW_KEY_BACKSPACE, "talk on the radio (when it is the chosen key)");
-    any(GLFW_KEY_DELETE, "a call on the radio");
+    any(GLFW_KEY_DELETE, "a call on the radio; with Shift: the radio's channel");
     any(GLFW_KEY_INSERT, "a call on the radio; in VR: the view centred");
     // A locomotive without a DLL (and Track control's test trains).
     any(GLFW_KEY_HOME, "throttle");

@@ -52,8 +52,9 @@ why and leaves it out).
 ## A scenario's traffic
 
 - **Starting**: `ServiceStarts ( SINGLE )`: each train at its
-  `TrainStartTime` (none: when the scenario starts); `SERIAL` is started as
-  `SINGLE` for now; `NONE` is not started. The consist (the scenario's
+  `TrainStartTime`; one without it waits for a `SpawnTrain` (RTS `0x4245AA`);
+  `SERIAL` is started as `SINGLE` for now; `NONE` waits for a
+  `ChangeServiceStartupType` or a `SpawnTrain`. The consist (the scenario's
   folder first) at its path's start, the last car's rear there,
   `TrainStartOffset` m further on; `StartupSpeed` given. Its place taken by
   another train: with `CHECK_IF_BUSY` it waits for the place to clear (till
@@ -160,10 +161,9 @@ frozen yet.
   a TRAFFIC train as RTS's ДСП works it (the same `simulation` code, the
   way the junctions lie, no path; `server.md` "Traffic"); clients only
   show it.
-- `SERIAL` starts (`ServiceTrainStartupTime`, intervals), `SpawnTrain`,
-  `RemoveTrain`, `AlternatePath`, `CHECK_PLAYER_APPROACH`.
-- Timetables: stopping at platforms (`TrainSchedule`, `StopAtStation`,
-  `DepartFromStation`), the passengers' times.
+- `SERIAL` starts (`ServiceTrainStartupTime`, intervals), `AlternatePath`.
+- Timetables: stopping at platforms (`TrainSchedule`), the passengers'
+  times.
 - Conditions on block points (`ReachBlockPoint`, `ApproachBlockPoint`,
   `ReleasedBlockPoint`), `ReleaseManual` (Tab), `WaitAtLocation` as an
   order for traffic, the signal types a train obeys (`OBEY_SHUNTING`...),

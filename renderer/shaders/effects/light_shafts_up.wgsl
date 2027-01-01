@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Up to the frame's size, kept over frames (renderer/src/light_shafts.cpp).
 @group(0) @binding(3) var history_image: texture_2d<f32>;   // the last frame's result
 @group(0) @binding(4) var motion_image: texture_2d<f32>;    // MotionVectors: xy to where the pixel was (uv)

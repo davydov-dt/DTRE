@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-brake-stand: a brake distributor (ВР) on the test stand
 // (simulation::run_stand, docs/scripting.md): the built-in 292 / 483 / 305
 // or one in Luau, through the standard program; its figures and, with

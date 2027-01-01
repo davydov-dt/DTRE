@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "route_source.hpp"
 
 #include <openrts/assets/route_content.hpp>
@@ -10,9 +14,11 @@
 #include <openrts/formats/signal_config.hpp>
 #include <openrts/signalling/route_line.hpp>
 #include <openrts/signalling/route_profile.hpp>
+#include <openrts/signalling/signalling_file.hpp>
 #include <openrts/signalling/sim/simulator.hpp>
 #include <openrts/signalling/sim/timetable_line.hpp>
 #include <openrts/simulation/electrification.hpp>
+#include <openrts/simulation/retarders.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/timetables/rts_import.hpp>
 #include <openrts/ui/text.hpp>
@@ -64,14 +70,20 @@ sim::LineResult open_route(const fs::path& root, const std::string& route, std::
         out.error = trf("route «%s»: its track does not load: %s", route.c_str(), error.c_str());
         return out;
     }
+    (void)simulation::load_retarders(vfs, *path, *network); // a hump yard's (signalling/hump_data.hpp)
     const auto database = formats::load_route_database(vfs, *path);
     // The route's sigcfg for the masts' white lenses, as the server's line has them.
     const auto lamps = formats::load_signal_config(vfs, *path);
     const auto electrification = simulation::Electrification::load(vfs, *path, *network);
     const auto crossings = assets::level_crossing_objects(vfs, *path, network->database());
     const auto definition = formats::load_route_definition(vfs, *path);
+    // The map's author's edits, as the server takes them.
+    std::vector<std::string> wrong;
+    const auto file = sg::load_signalling_file(vfs, *path, wrong);
+    const auto edits = file ? file->edits : sg::AuthorEdits{};
+    const auto places = sg::signal_places(assets::signal_objects(vfs, *path, sg::signal_tiles(edits)));
     auto built = sg::build_route_line(*network, database, {}, {}, lamps.ok() ? &lamps : nullptr, electrification.get(), &crossings,
-                                      definition.ok() ? definition.speed_limit : 0.0f, sg::load_route_corrections(vfs, route));
+                                      definition.ok() ? definition.speed_limit : 0.0f, sg::load_route_corrections(vfs, route), {.author = &edits, .places = &places, .side_tracks = sg::side_tracks_coded(file ? &*file : nullptr)});
     if (!built.ok()) {
         out.error = trf("the interlocking on the route: %s", built.error.c_str());
         return out;

@@ -11,6 +11,7 @@ add_library(openrts_mods STATIC
     src/world_modules.cpp
     src/net_storage.cpp
     src/view_modules.cpp
+    src/anim_module.cpp
     src/shaders.cpp
     src/object_modules.cpp
     src/debugger.cpp

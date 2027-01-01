@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The rows between near neighbours (builder.hpp, SpacingGap): on a finished
 // layout, whoever drew it, the stretches where two tracks standing side by
 // side on the ground are drawn with a row between them and nothing on it.
@@ -9,7 +13,6 @@
 #include <map>
 #include <numeric>
 #include <tuple>
-#include <unordered_map>
 
 namespace openrts::diagram {
 
@@ -85,9 +88,7 @@ std::vector<SpacingGap> spacing_gaps(const Slice& slice, const Layout& layout, c
     };
     std::vector<Place> places;
     constexpr double cell = 10.0;
-    const auto key = [](const long long i, const long long k) { return (i + (1LL << 30)) * (1LL << 31) + (k + (1LL << 30)); };
     const auto cell_of = [](const double v) { return static_cast<long long>(std::floor(v / cell)); };
-    std::unordered_map<long long, std::vector<std::uint32_t>> squares;
     for (std::size_t i = 0; i < levels.size(); ++i) {
         const auto& l = levels[i];
         const auto& line = slice.edges[l.edge].line;
@@ -116,24 +117,63 @@ std::vector<SpacingGap> spacing_gaps(const Slice& slice, const Layout& layout, c
             p.z = line[seg - 1][1] + (line[seg][1] - line[seg - 1][1]) * f;
             p.metres = length / samples;
             p.column = l.x0 + (l.x1 - l.x0) * (d - l.from) / (l.to - l.from);
-            squares[key(cell_of(p.x), cell_of(p.z))].push_back(static_cast<std::uint32_t>(places.size()));
             places.push_back(p);
+        }
+    }
+    // The squares column by column, the filled ones only: by_column[a] .. by_column[a + 1] those of the column a, from the
+    // lowest; of[square] .. of[square + 1] its places, in their order.
+    struct Square {
+        long long at = 0;
+        std::uint32_t first = 0;
+    };
+    long long left = 0, right = -1;
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        const auto c = cell_of(places[i].x);
+        left = i == 0 ? c : std::min(left, c);
+        right = i == 0 ? c : std::max(right, c);
+    }
+    std::vector<std::uint32_t> by_column, in_squares(places.size());
+    std::vector<Square> squares;
+    {
+        struct At {
+            long long i, k;
+            std::uint32_t place;
+        };
+        std::vector<At> all;
+        all.reserve(places.size());
+        for (std::uint32_t q = 0; q < places.size(); ++q) all.push_back({cell_of(places[q].x), cell_of(places[q].z), q});
+        std::sort(all.begin(), all.end(), [](const At& a, const At& b) { return std::tie(a.i, a.k, a.place) < std::tie(b.i, b.k, b.place); });
+        by_column.assign(static_cast<std::size_t>(right - left + 2), 0);
+        for (std::size_t j = 0; j < all.size(); ++j) {
+            in_squares[j] = all[j].place;
+            if (j > 0 && all[j].i == all[j - 1].i && all[j].k == all[j - 1].k) continue;
+            squares.push_back({all[j].k, static_cast<std::uint32_t>(j)});
+            ++by_column[static_cast<std::size_t>(all[j].i - left + 1)];
+        }
+        squares.push_back({0, static_cast<std::uint32_t>(all.size())});
+        for (std::size_t c = 1; c < by_column.size(); ++c) by_column[c] += by_column[c - 1];
+    }
+    // The tracks over each row: between which columns.
+    struct Over {
+        double x0 = 0.0, x1 = 0.0;
+    };
+    std::map<int, std::vector<Over>> over_row;
+    for (const auto& t : layout.tracks) {
+        const double y0 = std::min(t.a.y, t.b.y), y1 = std::max(t.a.y, t.b.y);
+        for (int r = static_cast<int>(std::ceil(y0 - 1e-6)); r <= static_cast<int>(std::floor(y1 + 1e-6)); ++r) {
+            double a = t.a.x, b = t.b.x;
+            if (y1 - y0 > 1e-9) a = b = t.a.x + (t.b.x - t.a.x) * (r - t.a.y) / (t.b.y - t.a.y);
+            over_row[r].push_back({std::min(a, b), std::max(a, b)});
         }
     }
     // The empty rows between rows `low` and `high` over the columns x0..x1; 0 where a platform's bar stands there.
     const auto empty_rows = [&](const int low, const int high, const double x0, const double x1) {
         for (const auto& p : layout.platforms)
             if (std::max(p.a.x, p.b.x) > x0 - 0.5 && std::min(p.a.x, p.b.x) < x1 + 0.5 && std::max(p.a.y, p.b.y) > low && std::min(p.a.y, p.b.y) < high) return 0;
-        std::vector<char> taken(static_cast<std::size_t>(high - low - 1), 0);
-        for (const auto& t : layout.tracks) {
-            const double y0 = std::min(t.a.y, t.b.y), y1 = std::max(t.a.y, t.b.y);
-            for (int r = std::max(low + 1, static_cast<int>(std::ceil(y0 - 1e-6))); r <= std::min(high - 1, static_cast<int>(std::floor(y1 + 1e-6))); ++r) {
-                double a = t.a.x, b = t.b.x;
-                if (y1 - y0 > 1e-9) a = b = t.a.x + (t.b.x - t.a.x) * (r - t.a.y) / (t.b.y - t.a.y);
-                if (std::max(a, b) > x0 - 0.5 && std::min(a, b) < x1 + 0.5) taken[static_cast<std::size_t>(r - low - 1)] = 1;
-            }
-        }
-        return static_cast<int>(std::count(taken.begin(), taken.end(), 0));
+        int taken = 0;
+        for (auto it = over_row.upper_bound(low); it != over_row.end() && it->first < high; ++it)
+            if (std::any_of(it->second.begin(), it->second.end(), [&](const Over& o) { return o.x1 > x0 - 0.5 && o.x0 < x1 + 0.5; })) ++taken;
+        return high - low - 1 - taken;
     };
     struct Stretch {
         double metres = 0.0, x0 = 1e300, x1 = -1e300, across = 0.0;
@@ -142,29 +182,38 @@ std::vector<SpacingGap> spacing_gaps(const Slice& slice, const Layout& layout, c
         std::map<std::uint32_t, double> upper_edges, lower_edges;
     };
     std::map<std::tuple<std::size_t, std::size_t, int, int>, Stretch> stretches; // the two lines, their rows
-    std::map<std::size_t, std::pair<double, std::uint32_t>> beside;              // a level piece: the nearest place on it
+    struct Beside {
+        std::size_t level = 0; // a level piece
+        double along = 0.0;    // the nearest place on it
+        std::uint32_t place = 0;
+    };
+    std::vector<Beside> beside;
     for (std::uint32_t i = 0; i < places.size(); ++i) {
         const auto& p = places[i];
         const auto& L = levels[p.level];
         beside.clear();
         const auto ci = cell_of(p.x), ck = cell_of(p.z);
-        for (long long a = ci - 1; a <= ci + 1; ++a)
-            for (long long b = ck - 1; b <= ck + 1; ++b) {
-                const auto it = squares.find(key(a, b));
-                if (it == squares.end()) continue;
-                for (const auto q : it->second) {
+        for (long long a = std::max(left, ci - 1); a <= std::min(right, ci + 1); ++a) {
+            const auto end = squares.begin() + by_column[static_cast<std::size_t>(a - left + 1)];
+            auto square = std::lower_bound(squares.begin() + by_column[static_cast<std::size_t>(a - left)], end, ck - 1, [](const Square& s, const long long k) { return s.at < k; });
+            for (; square != end && square->at <= ck + 1; ++square) {
+                for (std::uint32_t j = square->first; j < (square + 1)->first; ++j) {
+                    const auto q = in_squares[j];
                     const auto& Q = places[q];
                     if (levels[Q.level].row < L.row + 2) continue; // each pair from its lower line
                     const double dx = Q.x - p.x, dz = Q.z - p.z;
                     const double along = std::abs(dx * p.tx + dz * p.tz), across = std::abs(p.tx * dz - p.tz * dx);
                     if (along > along_most || across < nearest || across > side) continue;
                     if (std::abs(p.tx * Q.tx + p.tz * Q.tz) < 0.94) continue; // within 20° of its way
-                    const auto [at, fresh] = beside.try_emplace(Q.level, along, q);
-                    if (!fresh && along < at->second.first) at->second = {along, q};
+                    const auto at = std::find_if(beside.begin(), beside.end(), [&](const Beside& b) { return b.level == Q.level; });
+                    if (at == beside.end()) beside.push_back({Q.level, along, q});
+                    else if (along < at->along) *at = {Q.level, along, q};
                 }
             }
-        for (const auto& [level, found] : beside) {
-            const auto& Q = places[found.second];
+        }
+        std::sort(beside.begin(), beside.end(), [](const Beside& a, const Beside& b) { return a.level < b.level; });
+        for (const auto& [level, along, place] : beside) {
+            const auto& Q = places[place];
             const auto& U = levels[level];
             const double x0 = std::min(p.column, Q.column), x1 = std::max(p.column, Q.column);
             const int rows = empty_rows(L.row, U.row, x0, x1);

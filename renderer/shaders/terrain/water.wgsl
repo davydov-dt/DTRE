@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The openRTS water (RTS had nothing of it): waves from three octaves of a
 // wave map, the sky reflected by Fresnel (Schlick, water's 0.02), the sun's
 // highlight (normalised Blinn-Phong, wider where the far map averages its

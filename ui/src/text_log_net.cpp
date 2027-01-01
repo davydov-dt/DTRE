@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The game's log in Russian: the network game (viewer/src/net_session.cpp, discord_status.cpp). The key is the English text as the
 // code writes it (tr, trf), printf conversions kept in their order.
 
@@ -55,6 +59,12 @@ constexpr TextPair texts[] = {
     {"net: protocol 2: the world as one message: %zu KB, %zu packages, %zu trains' structures, %zu looks",
      "сеть: протокол 2: мир одним сообщением: %zu КБ, пакетов %zu, структур поездов %zu, видов %zu"},
     {"net: protocol 2: the server's clock known to within %.1f ms", "сеть: протокол 2: часы сервера известны с точностью до %.1f мс"},
+    // The radio's channels (2026-12-31); the first after a talk's or a call's line.
+    {", the station channel", ", станционный канал"},
+    {"net: the radio: both channels heard", "сеть: радио: слышны оба канала"},
+    {"net: the radio: the station channel heard", "сеть: радио: слышен станционный канал"},
+    {"net: the radio: the train channel heard", "сеть: радио: слышен поездной канал"},
+    {"net: the radio: no channel heard", "сеть: радио: ни один канал не слышен"},
     {"net: radio call sent", "сеть: вызов по радио отправлен"},
     {"net: our train %u met train %u: the coupling asked of the server", "сеть: наш поезд %u встретил поезд %u: сцепка запрошена у сервера"},
     {"net: the cut of our train %u before car %u asked of the server", "сеть: расцепка нашего поезда %u перед вагоном %u запрошена у сервера"},

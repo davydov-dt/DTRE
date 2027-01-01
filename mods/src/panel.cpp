@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The script mods' panel (ImGui): the game's "Scripts (mods)" window and
 // the server window's «Моды» tab draw it (include/openrts/mods/panel.hpp).
 // A control's meaning is in its label or the text beside it, never only in

@@ -280,6 +280,40 @@ there is an object with a `Prefab` component, a copy of it:
 - Not yet: objects on the track (signals, posts, crossings) in a prefab;
   an override written for an older version of a component is not migrated.
 
+## Blocks (built 2026-12-31)
+
+A figure of the map editor (`editor.md`, "Figures" and "Blocks") is an
+object with a `Block` (`include/openrts/scene/block.hpp`): a convex body,
+what is inside all of its faces. A cube, a wedge, a cylinder and a block
+drawn by hand differ in their faces only.
+
+```json5
+{
+  type: "Block",
+  faces: [
+    { normal: [0, 1, 0], distance: 3, material: "Materials/brick.material.json5", step: [1, 1], shift: [0, 0], turn: 0 },
+    { normal: [0, -1, 0], distance: 0, material: "", step: [1, 1], shift: [0, 0], turn: 0 },
+  ],
+  rounds: [
+    { centre: [0, 0, 0], radius: [1, 0, 1], sides: 24, smooth: true, material: "", step: [1, 1], shift: [0, 0], turn: 0 },
+  ],
+  anchor: [-1, 0, -1],
+}
+```
+
+- **`faces`:** the flat ones: `normal` out of the block, `distance` from
+  the object's origin along it (metres). At most 128.
+- **`rounds`:** the round ones, one line a side: a zero in `radius` is the
+  way a cylinder goes (its ends are flat faces), none is a ball. `sides`
+  chords make it; `smooth` lights it as the curve.
+- **The look** of either: `material`, a shared material's file ("" none);
+  `step`, how many metres one picture covers across and up; `shift`,
+  metres; `turn`, degrees.
+- **`anchor`:** the place the pictures are measured from, so they stay where
+  they are when the block's size or its origin changes.
+- The origin is the middle of the bottom; the object's scale is not the
+  figure's size. Fields a newer build wrote, in a face too, are kept.
+
 ## The map editor (the first one; the user, 2026-12-04)
 
 - **In the game:** an edit mode of the game itself, the world already

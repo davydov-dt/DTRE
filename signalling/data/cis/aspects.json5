@@ -1,0 +1,167 @@
+// What a signal shows: the CIS profile (docs/native-signalling-implementation.md, "The aspect table").
+//
+// Three steps. `rules`: the first one whose conditions a signal's situation meets gives its meaning. `meanings`: the
+// aspect that says it on a mast with every lens the rules speak of. `masts`: the lights a mast has in place of those
+// it has not; a signal no replacement concerns shows the meaning's aspect as it is.
+//
+// A rule's name lasts: the comparison's journal and the consoles call a rule by it. A new rule gets a new name, a
+// changed one keeps its own. "{signal}" in a name stands for the signal the rule is used at: "entry.diverging.next_closed".
+//
+// The table is read strictly when a program starts: an unknown word, a situation no rule is for, a rule nothing comes
+// to, a rule that opens a signal the interlocking keeps closed are errors, and `openrts-signalling --aspects <file>`
+// names them. The conditions and their words are in signalling/rules/aspect_table.cpp.
+//
+// The pages are of РУ-56-2018, the instruction on the aspects of signals. "Rules N" are the versions the
+// interlocking's rules changed in (docs/signalling-recordings.md). This first table shows what the program's own code
+// showed before it, and nothing else: what looks odd here was so there.
+{
+  format: "openrts.signalling.aspects",
+  version: 1,
+  profile: "cis",
+
+  rules: [
+    // --- Block signals
+
+    { name: "block.no_stretch", when: { signal: "block", border: "no_stretch" }, means: "dark" },
+    // A barrier signal, a joint with no signal of the game's own: the block runs on past it (rules 20).
+    { name: "block.no_border", when: { signal: "block", border: "through" }, means: "dark" },
+    // Against the stretch's direction its signals are dark, and while it changes both ways' are.
+    { name: "block.direction_changes", when: { signal: "block", direction: "changing" }, means: "dark" },
+    { name: "block.against_direction", when: { signal: "block", direction: "against" }, means: "dark" },
+    { name: "block.occupied", when: { signal: "block", block: "occupied" }, means: "stop" },
+    { name: "block.unknown", when: { signal: "block", block: "unknown" }, means: "stop" },
+    { name: "block.lamp_out", when: { signal: "block", lamp_out: "permissive" }, means: "stop" },
+    // The next one's red lamp has burnt out: the red moves back to this one.
+    { name: "block.next_red_out", when: { signal: "block", next: "closed", next_red_out: true }, means: "stop" },
+    { name: "block.next_closed", when: { signal: "block", next: "closed" }, means: "full_next_closed" },
+    // Before an entry signal open onto a side track (p. 13).
+    { name: "block.next_reduced", when: { signal: "block", next: "open", next_reduced: true }, means: "full_next_reduced" },
+    // A four-aspect block (АБ-4): two blocks are free and no more. No mast is of one unless
+    // RouteBuildOptions::four_aspects is on (off: every such signal comes to the next rule).
+    { name: "block.four_aspect.next_last", when: { signal: "block", next: "open", four_aspect: true, next_last: true }, means: "full_two_free" },
+    { name: "block.next_open", when: { signal: "block", next: "open" }, means: "full_next_open" },
+    { name: "block.line_end", when: { signal: "block", next: "none" }, means: "full_next_open" },
+
+    // --- A green and red mast onto a depot's or a park's tracks (rules 21)
+
+    { name: "depot.open", when: { signal: "depot", move: true }, means: "onto_depot" },
+    { name: "depot.closed", when: { signal: "depot" }, means: "stop" },
+
+    // --- Shunting signals
+
+    { name: "shunt.open", when: { signal: "shunt", route: "shunting" }, means: "shunting" },
+    { name: "shunt.closed", when: { signal: "shunt" }, means: "no_shunting" },
+
+    // --- Entry, exit and route signals
+
+    { name: "{signal}.invitation", when: { signal: ["entry", "exit", "route"], invitation: true }, means: "invitation" },
+    { name: "{signal}.closed", when: { signal: ["entry", "exit", "route"], route: "closed" }, means: "stop" },
+    { name: "{signal}.shunting", when: { signal: ["exit", "route"], route: "shunting" }, means: "shunting" },
+
+    // A reception onto a part of a track, up to the closed signal that divides it: three yellows (rules 18).
+    { name: "{signal}.part_of_track.next_closed", means: "part_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", part: true, next: "closed" } },
+    { name: "{signal}.part_of_track.track_end", means: "part_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", part: true, way: "reception", next: "none" } },
+
+    // A departure onto the wrong track, where no block signal stands that way: by the cab signal, the lunar white
+    // beside the lights (3.2.4, p. 7; pp. 14, 21, 66). First over a switch's minus, but not from a side track.
+    { name: "{signal}.by_cab_signal_diverging.next_closed", means: "cab_reduced_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, diverging: true, side_track: false, next: "closed" } },
+    { name: "{signal}.by_cab_signal_diverging.next_open", means: "cab_reduced_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, diverging: true, side_track: false, next: "open" } },
+    { name: "{signal}.by_cab_signal_diverging.line_end", means: "cab_reduced_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, diverging: true, side_track: false, next: "none" } },
+    { name: "{signal}.by_cab_signal.next_closed", means: "cab_full_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, next: "closed" } },
+    { name: "{signal}.by_cab_signal.next_reduced", means: "cab_full_next_reduced",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, next: "open", next_reduced: true } },
+    { name: "{signal}.by_cab_signal.next_open", means: "cab_full_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, next: "open" } },
+    { name: "{signal}.by_cab_signal.line_end", means: "cab_full_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", cab: true, next: "none" } },
+
+    // A departure from a side track over a switch's minus: one yellow and the green, as straight (pp. 13, 21).
+    { name: "{signal}.from_side_track.next_closed", means: "full_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", diverging: true, side_track: true, next: "closed" } },
+    { name: "{signal}.from_side_track.next_reduced", means: "full_next_reduced",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", diverging: true, side_track: true, next: "open", next_reduced: true } },
+    { name: "{signal}.from_side_track.next_open", means: "full_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", diverging: true, side_track: true, next: "open" } },
+    { name: "{signal}.from_side_track.line_end", means: "full_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", diverging: true, side_track: true, next: "none" } },
+
+    // Over a switch's minus: two yellows, the upper one flashing when the next signal is open (p. 13). A reception
+    // onto a track with no signal at its end stops there; a departure with none ahead leaves the line.
+    { name: "{signal}.diverging.next_closed", means: "reduced_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", diverging: true, next: "closed" } },
+    { name: "{signal}.diverging.next_open", means: "reduced_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", diverging: true, next: "open" } },
+    { name: "{signal}.diverging.track_end", means: "reduced_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "reception", diverging: true, next: "none" } },
+    { name: "{signal}.diverging.line_end", means: "reduced_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", diverging: true, next: "none" } },
+
+    // Straight on: the yellow, the green, the yellow flashing when the next signal is open with two yellows (p. 13).
+    { name: "{signal}.straight.next_closed", means: "full_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", diverging: false, next: "closed" } },
+    { name: "{signal}.straight.next_reduced", means: "full_next_reduced",
+      when: { signal: ["entry", "exit", "route"], route: "train", diverging: false, next: "open", next_reduced: true } },
+    { name: "{signal}.straight.next_open", means: "full_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", diverging: false, next: "open" } },
+    { name: "{signal}.straight.track_end", means: "full_next_closed",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "reception", diverging: false, next: "none" } },
+    { name: "{signal}.straight.line_end", means: "full_next_open",
+      when: { signal: ["entry", "exit", "route"], route: "train", way: "departure", diverging: false, next: "none" } },
+  ],
+
+  // What each says: the permission, for a train its speed past the signal and what is known of the next one; the
+  // aspect; the code of the rails before the signal (АЛСН).
+  meanings: {
+    dark: { permit: "none", aspect: "off", code: "none" },
+    stop: { permit: "stop", aspect: "red", code: "red_yellow" },
+    no_shunting: { permit: "stop", aspect: "blue", code: "red_yellow" },
+    invitation: { permit: "invitation", aspect: "invitation", code: "red_yellow" },
+    shunting: { permit: "shunting", aspect: "white", code: "red_yellow" },
+    onto_depot: { permit: "shunting", aspect: "green", code: "green" },
+
+    full_next_closed: { permit: "train", speed: "full", next: "closed", aspect: "yellow", code: "yellow" },
+    full_next_reduced: { permit: "train", speed: "full", next: "reduced", aspect: "yellow_flashing", code: "green" },
+    full_next_open: { permit: "train", speed: "full", next: "open", aspect: "green", code: "green" },
+    full_two_free: { permit: "train", speed: "full", next: "open", aspect: "yellow_green", code: "green" },
+    reduced_next_closed: { permit: "train", speed: "reduced", next: "closed", aspect: "two_yellow", code: "yellow" },
+    reduced_next_open: { permit: "train", speed: "reduced", next: "open", aspect: "two_yellow_flashing", code: "yellow" },
+    part_next_closed: { permit: "train", speed: "reduced", next: "closed", aspect: "three_yellow", code: "yellow" },
+
+    cab_full_next_closed: { permit: "train", speed: "full", next: "closed", aspect: "yellow_white", code: "yellow" },
+    cab_full_next_reduced: { permit: "train", speed: "full", next: "reduced", aspect: "yellow_white", code: "yellow" },
+    cab_full_next_open: { permit: "train", speed: "full", next: "open", aspect: "green_white", code: "green" },
+    cab_reduced_next_closed: { permit: "train", speed: "reduced", next: "closed", aspect: "two_yellow_white", code: "yellow" },
+    cab_reduced_next_open: { permit: "train", speed: "reduced", next: "open", aspect: "two_yellow_flashing_white", code: "yellow" },
+  },
+
+  // The routes' authors stand masts with fewer lenses than the document's; such a one opens with what it has, as the
+  // game's own signal does (rules 19). Lenses not written count as none at all: nothing is replaced by a guess.
+  masts: [
+    { name: "mast.red_out", from: "red", when: { lamp_out: "red" }, show: "off" },
+
+    // A green and no yellow: the green, whatever is ahead.
+    { name: "mast.green_alone", from: ["yellow", "yellow_flashing", "two_yellow", "two_yellow_flashing"], show: "green",
+      when: { route: "train", yellow: "none", green: true } },
+    { name: "mast.green_alone_and_white", from: ["yellow_white", "two_yellow_white", "two_yellow_flashing_white"], show: "green_white",
+      when: { route: "train", yellow: "none", green: true } },
+
+    // Two yellows and no green (an additional entry signal «Ж К Ж», Краснодар-1's НII): the two whatever the way.
+    { name: "mast.two_yellows", from: "yellow", show: "two_yellow", when: { route: "train", yellow: "more", green: false } },
+    { name: "mast.two_yellows_flashing", from: ["yellow_flashing", "green"], show: "two_yellow_flashing",
+      when: { route: "train", yellow: "more", green: false } },
+    { name: "mast.white_without_green", from: "green_white", show: "yellow_white",
+      when: { route: "train", yellow: ["one", "more"], green: false } },
+
+    // One yellow and no green. The white beside it is a departure's alone: a route signal's on such a mast (Немцово's
+    // НМ2А onto its track II) is one yellow, and its white is its invitation and the shunting.
+    { name: "mast.yellow_with_white", from: ["yellow", "yellow_flashing", "green"], show: "yellow_white",
+      when: { route: "train", way: "departure", yellow: "one", green: false, blue: false, white: true } },
+    { name: "mast.yellow_alone", from: "green", show: "yellow_flashing", when: { route: "train", yellow: "one", green: false } },
+  ],
+}

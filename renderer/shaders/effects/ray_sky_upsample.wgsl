@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The sky seen and the light thrown back by rays from their grid at half the
 // frame's size (SceneEffectSettings::ray_sky_half, 2026-12-23) to the
 // frame's pixels, after the denoiser's passes there: in place of its last

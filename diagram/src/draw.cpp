@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Drawing a station's diagram into an ImGui draw list
 // (include/openrts/diagram/draw.hpp): the `arm` style of the consoles.
 
@@ -208,6 +212,7 @@ std::optional<Aspect> aspect_from(const std::string_view key) noexcept {
         {"INV", Aspect::invitation}, {"OFF", Aspect::off},            {"?", Aspect::unknown},
         {"YW", Aspect::yellow_white}, {"GW", Aspect::green_white},    {"YYW", Aspect::two_yellow_white},
         {"YfYW", Aspect::yellow_flashing_yellow_white}, {"YYY", Aspect::three_yellow},
+        {"YG", Aspect::yellow_green},
     };
     for (const auto& [k, a] : keys)
         if (k == key) return a;
@@ -255,6 +260,7 @@ void aspect_lenses(const Aspect aspect, const std::string_view lenses, std::set<
     case Aspect::two_yellow_white: lamps = {{"Ж", 0, false}, {"Ж", 1, false}, {"Б", 0, false}}; break;
     case Aspect::yellow_flashing_yellow_white: lamps = {{"Ж", 0, true}, {"Ж", 1, false}, {"Б", 0, false}}; break;
     case Aspect::three_yellow: lamps = {{"Ж", 0, false}, {"Ж", 1, false}, {"Ж", 2, false}}; break;
+    case Aspect::yellow_green: lamps = {{"Ж", 0, false}, {"З", 0, false}}; break;
     case Aspect::off:
     case Aspect::unknown: break;
     }
@@ -286,6 +292,7 @@ void LiveState::set_route(const RouteDef& route) {
 
 ImU32 control_colour(const StretchControl& control, const bool lit) {
     if (control.changing && !lit) return named("lamp_off");
+    if (control.idle && !control.busy) return named(control.changing ? "lamp_yellow" : "lamp_off");
     return named(control.busy ? "lamp_red" : control.receiving ? "lamp_yellow" : "lamp_green");
 }
 
@@ -327,6 +334,8 @@ Fonts add_fonts() {
     if (!mono_bold_sizes().empty()) fonts.mono_bold = mono_bold_sizes().front().second;
     return fonts;
 }
+
+ImFont* sans_font(const float size) { return pick(sans_sizes(), size).font; }
 
 void draw_icon(ImDrawList* list, const std::string_view name, const ImVec2 c, const float s, const ImU32 col, const ImU32 bg) {
     const float w = std::max(1.4f, s * 0.12f);
@@ -710,14 +719,21 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
     // цвета», «рядом, а не поверх»): thin blue strokes aslant beside the line, all on its lower side (the
     // tracks' numbers stand over them), clear of it, so that its own colour (occupied, a route) is read as
     // ever. The strokes keep their step from the stretch's own start, whatever pieces the routes cut it
-    // into, and leave a switch's gap open.
+    // into, and leave a switch's gap open. Round an arc (a loop's turn back, crossings.cpp) of short straight
+    // pieces the step runs on from one to the next.
     if (!layout.bare.empty()) {
         const ImU32 col = nodata_all ? mix(named("bare"), bg, 0.5f) : named("bare");
         const float step = std::max(5.5f, U * 0.3f), thick = std::max(1.4f, LW * 0.4f);
         const float near_edge = LW / 2 + std::max(1.5f, U * 0.06f) + thick / 2, far_edge = near_edge + std::max(3.5f, U * 0.2f);
+        const Point* last = nullptr; // the end of the stretch before
+        float before = 0.0f;         // the arc's length so far
         for (const auto& b : layout.bare) {
             const ImVec2 A = G(b.a), B = G(b.b);
             const float whole = length(B - A);
+            const bool joined = last && distance(*last, b.a) < 1e-6;
+            last = &b.b;
+            const float done = joined && whole < 3 * step ? before : 0.0f;
+            before = done + whole;
             if (whole <= 1.0f) continue;
             const ImVec2 u = (B - A) * (1.0f / whole);
             ImVec2 down{-u.y, u.x}; // off the line to its lower side; of an upright one to the right
@@ -732,7 +748,7 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
                 if (from > to) std::swap(from, to);
                 from = std::max(from, 0.0f);
                 to = std::min(to, whole);
-                for (float t = step * (std::ceil(from / step - 0.5f) + 0.5f); t <= to; t += step) {
+                for (float t = step * (std::ceil((from + done) / step - 0.5f) + 0.5f) - done; t <= to; t += step) {
                     const ImVec2 c = A + u * t;
                     list->AddLine(c + down * near_edge + lean, c + down * far_edge - lean, col, thick);
                 }
@@ -871,6 +887,14 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         const float cap = f_sw.size * 0.62f;
         const float reach = std::abs(n.x) * size.x / 2 + std::abs(n.y) * cap / 2 + 3.0f;
         float from = s.stroke_from, to = s.stroke_to;
+        if (s.between) { // past where the minus's line would run over the number
+            n = n * -1.0f;
+            const float lm = std::max(1e-6f, length(minus - at));
+            const double clear = SwitchGlyph::clear_of_minus({u.x, u.y}, {(minus.x - at.x) / lm, (minus.y - at.y) / lm}, off + reach, {size.x / 2 + 5.0f, cap / 2 + 5.0f}) / U;
+            const float more = std::max(0.0f, static_cast<float>(clear) - (from + to) * 0.5f);
+            from += more;
+            to += more;
+        }
         const float side = s.other_side ? -1.0f : 1.0f; // the number mirrored through the point (the builder)
         for (int attempt = 0; attempt < 3; ++attempt) {
             const ImVec2 ctr = at + (u * (U * (from + to) * 0.5f) + n * (off + reach)) * side;
@@ -1218,8 +1242,19 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
         } else {
             nb = text(list, f_sig, {base.x - d * 4, sy}, d > 0 ? "rm" : "lm", name_col, s.name);
         }
-        const float bx0 = std::min({nb.Min.x, lens_x0, base.x});
-        const float bx1 = std::max({nb.Max.x, lens_x1, base.x});
+        float bx0 = std::min({nb.Min.x, lens_x0, base.x});
+        float bx1 = std::max({nb.Max.x, lens_x1, base.x});
+        const ImRect without{{bx0 - 3, sy - r - 4}, {bx1 + 3, sy + r + 4}};
+        if (!state.track.empty()) { // as its indicator has it, green digits on a dark plate
+            const Sized f = pick(sans_bold_sizes(), std::max(11.0f, r * 2.1f) * arial);
+            const float w = text_box(f, {0.0f, 0.0f}, "lt", state.track).GetWidth() + 6.0f, half = r + 2.5f;
+            const float x0 = d > 0 ? bx1 + 3.0f : bx0 - 3.0f - w;
+            list->AddRectFilled({x0, sy - half}, {x0 + w, sy + half}, rgb(14, 17, 20), 2.0f);
+            list->AddRect({x0, sy - half}, {x0 + w, sy + half}, rgb(70, 78, 86), 2.0f);
+            text(list, f, {x0 + w / 2, sy + 0.5f}, "mm", rgb(70, 230, 110), state.track);
+            bx0 = std::min(bx0, x0);
+            bx1 = std::max(bx1, x0 + w);
+        }
         const ImRect box{{bx0 - 3, sy - r - 4}, {bx1 + 3, sy + r + 4}};
         backing({{std::min(bx0, base.x - 1.0f), std::min(nb.Min.y, sy - r)}, {std::max(bx1, base.x + 1.0f), std::max(nb.Max.y, sy + r)}});
         if (state.blocked) {
@@ -1230,7 +1265,7 @@ Geometry draw(ImDrawList* list, const ImRect& rect, const Layout& layout, const 
             dashed(list, {box.Min, {box.Max.x, box.Min.y}, box.Max, {box.Min.x, box.Max.y}, box.Min}, named("candidate"), 2.0f, 5.0f,
                    3.5f);
         g.signal_boxes[s.name] = box;
-        ImRect steady = box; // as wide as with a flashing lens' ring: a button's name does not jump with the aspect
+        ImRect steady = without; // as wide as with a flashing lens' ring: a button's name does not jump with the aspect
         if (flashing.empty()) (d > 0 ? steady.Max.x : steady.Min.x) += 4.0f * d;
         taken.push_back(steady);
     }

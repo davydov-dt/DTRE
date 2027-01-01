@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-track-check: loads the track network of installed routes and
 // reports what docs/track.md asks for: parse results, strict topology checks,
 // traversal on cyclic networks, and measured (not enforced) geometry joints.

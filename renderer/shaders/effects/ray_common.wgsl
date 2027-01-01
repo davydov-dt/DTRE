@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // What the passes tracing rays from the camera's pre-pass depth share
 // (effects/ray_shadow, effects/ray_sky): the uniform, the depth, the ray
 // scene (ray_scene.hpp), the cut-outs' masks, the instances' owners; a
@@ -164,7 +168,7 @@ fn shadow_start(world: vec3<f32>, n: vec3<f32>, to_eye: vec3<f32>, towards: vec3
 // another cost more, 2026-11-27: most rays meet nothing and went through the
 // scene twice.)
 fn light_through(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, own: u32) -> vec3<f32> {
-    let meets = ray_meets(origin, towards, reach, far, own, false);
+    let meets = ray_meets(origin, towards, reach, far, own, false, ray_mask_shadows);
     return select(meets.through, vec3<f32>(0.0), meets.at >= 0.0);
 }
 
@@ -182,12 +186,19 @@ struct RayMeets {
     to_object: mat4x3<f32>,
 }
 
-fn ray_meets(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, own: u32, nearest: bool) -> RayMeets {
+// `sees`: which instances (RayScene::add). What bones hold stands in the
+// scene as at rest: a mirror takes it so, but a shadow or the sky's light by
+// rays would lay the resting figure's shade on the moving one: its shadow
+// comes from the maps (DepthCasters::untraced).
+const ray_mask_all: u32 = 0xFFu;
+const ray_mask_shadows: u32 = 1u;
+
+fn ray_meets(origin: vec3<f32>, towards: vec3<f32>, reach: f32, far: bool, own: u32, nearest: bool, sees: u32) -> RayMeets {
     let unmoved = mat4x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0));
     if (reach <= 0.0) { return RayMeets(vec3<f32>(1.0), -1.0, 0u, 0u, unmoved); }
     var rq: ray_query;
     // 4: the search ends at the first hit (RAY_FLAG_TERMINATE_ON_FIRST_HIT).
-    rayQueryInitialize(&rq, ray_scene, RayDesc(select(4u, 0u, nearest), 0xFFu, 0.0, reach, origin, towards));
+    rayQueryInitialize(&rq, ray_scene, RayDesc(select(4u, 0u, nearest), sees, 0.0, reach, origin, towards));
     var through = vec3<f32>(1.0);
     var layers = 0u;
     var seen = array<vec2<u32>, 4>(vec2<u32>(0xFFFFFFFFu), vec2<u32>(0xFFFFFFFFu), vec2<u32>(0xFFFFFFFFu), vec2<u32>(0xFFFFFFFFu));

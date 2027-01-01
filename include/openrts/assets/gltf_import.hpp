@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // glTF 2.0 (.gltf with its .bin and images, or .glb) as openRTS's own model
@@ -35,7 +39,7 @@ namespace openrts::assets {
 
 // 3: TEXCOORD_1, maps' uv sets. 4: scaled and mirrored nodes, textures
 // shifted and turned, names in other letters, every node's animation in one.
-inline constexpr std::uint32_t gltf_importer_version = 4;
+inline constexpr std::uint32_t gltf_importer_version = 5;
 
 using GltfImportOptions = ModelImportOptions;
 using GltfImage = ImportedImage;

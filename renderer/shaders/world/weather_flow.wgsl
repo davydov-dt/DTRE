@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Snow in the wind's eddies (renderer::snow_eddies): each flake's place and
 // speed kept (two vec4 a flake: place, w 1 flying, 2 caught; speed), moved
 // each frame by the air where it is. The air: the weather's wind in gusts

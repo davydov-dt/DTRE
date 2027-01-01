@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/ui/text.hpp>
 
 #include <openrts/core/virtual_path.hpp>
@@ -464,6 +468,28 @@ const std::unordered_map<std::string_view, const char*>& russian() {
          "Tab — написать; Enter — всем; /л <ник> <текст> — одному игроку."},
         {"On the radio (hold)", "По радио (держать)"},
         {"Aloud (hold)", "Вслух (держать)"},
+        // The radio's channels (chat_window.cpp, 2026-12-31).
+        {"Channel: train (Shift+Del)", "Канал: поездной (Shift+Del)"},
+        {"Channel: STATION (Shift+Del)", "Канал: СТАНЦИОННЫЙ (Shift+Del)"},
+        {"Channel: train (old server)", "Канал: поездной (старый сервер)"},
+        {"Channel: train (protocol 1)", "Канал: поездной (протокол 1)"},
+        {"This server has no station channel: you are on the train channel.",
+         "На этом сервере нет станционного канала: вы на поездном."},
+        {"ON THE AIR: the train channel", "В ЭФИРЕ: поездной канал"},
+        {"ON THE AIR: the station channel", "В ЭФИРЕ: станционный канал"},
+        {"[station] ", "[станционный] "},
+        {"[train] ", "[поездной] "},
+        {"(station channel)", "(станционный канал)"},
+        {"(train channel)", "(поездной канал)"},
+        {"Nobody in your station radio zone now.", "В вашей зоне станционной радиосвязи сейчас никого."},
+        {"In your station radio zone (%zu): %s", "В вашей зоне станционной радиосвязи (%zu): %s"},
+        {"This server has no station channel: the train channel alone.", "На этом сервере нет станционного канала: только поездной."},
+        {"Hear the train channel", "Слышать поездной канал"},
+        {"Hear the station channel", "Слышать станционный канал"},
+        {"volume %d%%", "громкость %d%%"},
+        {"Hear both radio channels, the train and the station one", "Слышать оба канала радио: поездной и станционный"},
+        {"the radio's channel: train or station (shunting) one, for your talks and calls",
+         "канал радио: поездной или станционный (маневровый), для ваших разговоров и вызовов"},
         // The radio call (chat_window.cpp, radio_call.cpp, 2026-12-13).
         {"Radio call", "Вызов"},
         {"Radio call (%s)", "Вызов (%s)"},
@@ -547,10 +573,10 @@ const std::unordered_map<std::string_view, const char*>& russian() {
         {"The mouse's forward side button", "Боковая кнопка мыши «вперёд»"},
         {"Right Ctrl", "Правый Ctrl"},
         {"As the train radio: its band, hiss and squelch", "Как поездная радиостанция: её полоса, шипение и шумоподавитель"},
-        {"Players hear each other within 10 km: full near, a fifth at 10 km, with more hiss farther off. The dispatcher is heard "
+        {"Players hear each other within 10 km, on the station channel within 4 km: full near, a fifth at the edge, with more hiss farther off. The dispatcher is heard "
          "everywhere at 70 percent and hears so. At most 5 talks at once. The microphone opens at the first talk; nothing is sent "
          "but while a key is held.",
-         "Игроки слышат друг друга до 10 км: рядом в полную громкость, на 10 км — в пятую часть, и чем дальше, тем больше шипения. "
+         "Игроки слышат друг друга до 10 км, на станционном канале — до 4 км: рядом в полную громкость, на краю — в пятую часть, и чем дальше, тем больше шипения. "
          "Диспетчера слышно везде на 70 процентов громкости, и он слышит так же. Одновременно — не больше 5 разговоров. Микрофон открывается при "
          "первом разговоре; передаётся только пока держите кнопку."},
         {"no driver", "без машиниста"},
@@ -1275,17 +1301,30 @@ const std::unordered_map<std::string_view, const char*>& russian() {
         {"Commands in the main pass: %zu", "Команд в основном проходе: %zu"},
         {"Multi-draw indirect: a model's parts with one texture in one call", "Multi-draw indirect: части модели с одной текстурой — одним вызовом"},
         {" (not on this device)", " (на этом устройстве нет)"},
+        {"Not available on OpenGL: choose Vulkan or DirectX 12 (Graphics API).",
+         "Недоступно на OpenGL: выберите Vulkan или DirectX 12 («Графический API»)."},
         {"Not available on OpenGL: choose Vulkan or DirectX 12 (Graphics API) and restart.",
          "Недоступно на OpenGL: выберите Vulkan или DirectX 12 («Графический API») и перезапустите."},
         {"Keeps the scene depth to the end of the frame and, with anti-aliasing, adds a copy ReShade can take. In ReShade: RESHADE_DEPTH_INPUT_IS_REVERSED 1, RESHADE_DEPTH_MULTIPLIER 20 (see INSTALL.md).",
          "Сохраняет глубину сцены до конца кадра, а со сглаживанием добавляет её копию, которую ReShade может взять. В ReShade: RESHADE_DEPTH_INPUT_IS_REVERSED 1, RESHADE_DEPTH_MULTIPLIER 20 (см. INSTALL.md)."},
-        {"Takes effect after a restart. Automatic: DirectX 12, else Vulkan. OpenGL is for old cards; the experimental renderer may not work there.",
-         "Действует после перезапуска. «Автоматически» — DirectX 12, если нет — Vulkan. OpenGL — для старых видеокарт, новый рендер там может не работать."},
-        {"The game's API; this menu always takes the automatic one. Automatic: DirectX 12, else Vulkan, else OpenGL; drawing by the CPU (about a frame a second) only when none has the video card. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer may not work there.",
-         "API для игры; само это меню всегда выбирает автоматически. «Автоматически» — DirectX 12, если нет — Vulkan, если нет — OpenGL; рисование процессором (около кадра в секунду) — только когда ни один не видит видеокарту. Если игра не запускается или экран чёрный, попробуйте Vulkan. OpenGL — для старых видеокарт, новый рендер там может не работать."},
+        {"Takes effect after a restart. Automatic: DirectX 12, else Vulkan. OpenGL is for old cards; the experimental renderer does not work there.",
+         "Действует после перезапуска. «Автоматически» — DirectX 12, если нет — Vulkan. OpenGL — для старых видеокарт, новый рендер там не работает."},
+        {"Automatic: DirectX 12, else Vulkan. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer does not work there.",
+         "«Автоматически» — DirectX 12, если нет — Vulkan. Если игра не запускается или экран чёрный, попробуйте Vulkan; OpenGL — для старых видеокарт, новый рендер там не работает."},
+        {"The game's API; this menu always takes the automatic one. Automatic: DirectX 12, else Vulkan, else OpenGL; drawing by the CPU (about a frame a second) only when none has the video card. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer does not work there.",
+         "API для игры; само это меню всегда выбирает автоматически. «Автоматически» — DirectX 12, если нет — Vulkan, если нет — OpenGL; рисование процессором (около кадра в секунду) — только когда ни один не видит видеокарту. Если игра не запускается или экран чёрный, попробуйте Vulkan. OpenGL — для старых видеокарт, новый рендер там не работает."},
         {"Light the sunlit ground throws back onto bogies and the underframe, as the ground's reflectance (ballast and grass about 0.2). 0: none.",
          "Свет, который освещённая земля отражает на тележки и низ вагонов, — как доля отражения земли (балласт и трава около 0,2). 0 — нет."},
         {"Lamp shadows (experimental renderer)", "Тени от фонарей (новый рендер)"},
+        {"Mist (experimental renderer)", "Дымка (новый рендер)"},
+        {"no mist", "нет"},
+        {"Morning mist and dew (experimental renderer)", "Утренний туман и роса (новый рендер)"},
+        {"Wet surfaces (experimental renderer)", "Мокрые поверхности (новый рендер)"},
+        {"Puddles (experimental renderer)", "Лужи (новый рендер)"},
+        {"Signals light the track and their hoods (experimental renderer)", "Светофоры светят на путь и на свои козырьки (новый рендер)"},
+        {"Signal lamps light up and go out gradually (experimental renderer)", "Плавные огни светофоров (новый рендер)"},
+        {"Lamps' light in the air (experimental renderer)", "Свет фонарей в воздухе (новый рендер)"},
+        {"Strength of the light in the air", "Сила света в воздухе"},
         {"Lamps that throw shadows: those lighting the cab (or the view) most, by power, direction and reach, so a floodlight does not shine through the roof. Each is one more pass.",
          "Фонари, отбрасывающие тени: те, что сильнее всего светят на кабину (или вокруг вида) — по мощности, направлению и дальности, чтобы прожектор не светил сквозь крышу. Каждый — ещё один проход."},
         {"How strong lamps are in full daylight against the night: an eye used to the sun hardly sees a cab lamp. 1: as at night.",
@@ -1429,8 +1468,8 @@ const std::unordered_map<std::string_view, const char*>& russian() {
         {"Without it the players' Discord profiles show no \"Join\".", "Без неё в профилях Discord игроков нет «Присоединиться»."},
         {"Positions by UDP (experimental)", "Позиции по UDP (эксперимент)"},
         {"Voice between players and dispatchers", "Голосовая связь игроков и диспетчеров"},
-        {"Players hear each other within 10 km, quieter farther off; the dispatcher everywhere.",
-         "Игроки слышат друг друга до 10 км, чем дальше, тем тише; диспетчера — везде."},
+        {"Players hear each other within 10 km (on the station channel, 4 km), quieter farther off; the dispatcher everywhere.",
+         "Игроки слышат друг друга до 10 км (на станционном канале — до 4 км), чем дальше, тем тише; диспетчера — везде."},
         {"No voice: the text chat alone.", "Без голоса: только текстовый чат."},
         {"Record the voice", "Записывать голосовую связь"},
         {"Each talk an .opus file in voice_records in the server's folder, with a table of the talks' times (talks.csv); the players are told it is recorded.",
@@ -1577,6 +1616,13 @@ const std::unordered_map<std::string_view, const char*>& russian() {
         {"bloom lights", "огни для bloom"},
         {"bloom", "bloom"},
         {"light shafts", "объёмные лучи"},
+        {"lamps' light in the air", "свет фонарей в воздухе"},
+        {"mist on the ground", "туман у земли"},
+        {"mist over the frame", "туман у земли поверх кадра"},
+        {"the rain's shelters", "укрытия от дождя"},
+        {"wet surfaces", "мокрые поверхности"},
+        {"side mirrors", "боковые зеркала"},
+        {"exposure without the mist", "экспозиция без дымки"},
         {"NVIDIA DLSS: off", "NVIDIA DLSS: выкл."},
         {"NVIDIA DLSS: DLAA (full resolution)", "NVIDIA DLSS: DLAA (полное разрешение)"},
         {"NVIDIA DLSS: Quality (67 %)", "NVIDIA DLSS: Качество (67 %)"},
@@ -1850,6 +1896,10 @@ const std::unordered_map<std::string_view, const char*>& russian() {
         {"Too fast for the pickup: stop the car under it", "Слишком быстро для погрузки: остановите вагон под пунктом"},
         {"This car does not take this cargo", "Этот вагон не берёт такой груз"},
         {"Only this is unloaded here: %s", "Здесь выгружают только: %s"},
+        {"The works \"%s\" does not load this: %s", "Завод «%s» этого не грузит: %s"},
+        {"The works \"%s\" does not take this cargo", "Завод «%s» этот груз не принимает"},
+        {"The works does not take: %s", "Завод не принимает: %s"},
+        {"This pickup loads none of its works' cargoes.", "Этот пункт не грузит грузы своего завода."},
         {"Pickup ready", "Пункт погрузки готов"},
         {"Pickup activated", "Пункт погрузки включён"},
         {"Pickup off", "Пункт погрузки выключен"},
@@ -3740,7 +3790,8 @@ const std::unordered_map<std::string_view, const char*>& russian() {
         for (const auto texts : {server_texts(), console_texts(), log_train_texts(), log_net_texts(), log_window_texts(), log_scene_texts(),
                                   fields_texts(), editor_texts(), consist_texts(), fill_texts(), air_texts(), dispatch_texts(), benchmark_texts(),
                                   menu_texts(), mods_texts(), tape_texts(), desk_texts(), sky_texts(), look_texts(), import_texts(), cargo_texts(), spawn_texts(),
-                                  train_path_texts(), catenary_texts(), road_texts(), platform_texts(), fence_texts(), signal_values_texts()})
+                                  train_path_texts(), catenary_texts(), road_texts(), platform_texts(), fence_texts(), signal_values_texts(), signal_case_texts(), signalling_file_texts(),
+                                  signalling_editor_texts(), anim_texts(), graph_texts()})
             for (const auto& [english, russian] : texts) table.emplace(english, russian);
         return true;
     }();

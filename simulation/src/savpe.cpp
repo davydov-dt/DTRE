@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/savpe.hpp>
 
 #include <algorithm>
@@ -5,11 +9,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <set>
 
 #include <openrts/core/vfs.hpp>
 #include <openrts/core/virtual_path.hpp>
+#include <openrts/formats/track_database.hpp>
 #include <openrts/simulation/milepost.hpp>
 #include <openrts/simulation/savpe_timetable.hpp>
 #include <openrts/simulation/timetable.hpp>
@@ -230,12 +236,61 @@ namespace {
 // apart).
 constexpr double platform_gap = 200.0;
 
+// A leg's kilometre posts, by their metres along it.
+struct PostAlong {
+    double at = 0.0;
+    float km = 0.0f;
+};
+
+std::vector<PostAlong> posts_along(const TrackNetwork& network, const RouteLeg& leg) {
+    std::vector<PostAlong> out;
+    const auto& items = network.database().items;
+    for (const auto& span : leg.spans) {
+        const auto* node = network.node(span.node);
+        if (!node) continue;
+        const double low = (std::min)(span.from, span.to), high = (std::max)(span.from, span.to);
+        for (const auto& entry : node->items) {
+            if (entry.offset < low || entry.offset > high || entry.item >= items.size()) continue;
+            const auto post = formats::speed_post(items[entry.item]);
+            if (!post || post->limit) continue; // a speed limit, not a post
+            out.push_back({.at = span.start + std::abs(entry.offset - span.from), .km = post->number});
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const PostAlong& a, const PostAlong& b) { return a.at < b.at; });
+    return out;
+}
+
+// The kilometre of a place on the leg: from the post behind it, the numbers'
+// way by the post ahead (as update_milepost), the posts those of the train's
+// own way. Not by the switches as they lie: a station's km changed with every
+// route set there, and a timetable lost its first stop (a tester, 2026-12-31).
+// With no post behind, from the one ahead, their way by the next one. -1: no
+// post within 5 km.
+float km_along(const std::vector<PostAlong>& posts, const double at) {
+    constexpr double reach = 5000.0;
+    const auto next = std::lower_bound(posts.begin(), posts.end(), at, [](const PostAlong& p, const double x) { return p.at < x; });
+    const bool ahead = next != posts.end() && next->at - at <= reach;
+    if (next != posts.begin() && at - std::prev(next)->at <= reach) {
+        const auto last = std::prev(next);
+        const auto km = static_cast<float>((at - last->at) / 1000.0);
+        // None ahead (the way's end): their way by the one before it.
+        const bool falling = ahead ? next->km < last->km : last != posts.begin() && last->km < std::prev(last)->km;
+        return falling ? last->km - km : last->km + km;
+    }
+    if (!ahead) return -1.0f;
+    const auto after = std::next(next);
+    const auto km = static_cast<float>((next->at - at) / 1000.0);
+    return after != posts.end() && after->km < next->km ? next->km + km : next->km - km;
+}
+
 } // namespace
 
 std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute& route) {
     std::vector<SavpeStop> stops;
     const auto& items = network.database().items;
     std::set<std::uint32_t> seen;
+    std::vector<std::vector<PostAlong>> posts;
+    for (const auto& leg : route.legs) posts.push_back(posts_along(network, leg));
     for (const auto& pass : platform_passes(network, route)) {
         if (pass.far_item >= items.size()) continue;
         const auto& item = items[pass.far_item];
@@ -250,17 +305,15 @@ std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute
         stop.far = pass.far;
         stop.length = pass.length;
         stop.item = pass.far_item;
-        if (pass.leg < route.legs.size()) {
-            if (const auto at = route.legs[pass.leg].at(pass.far)) {
-                MilepostState milepost;
-                update_milepost(milepost, network, at->node, at->offset, at->forward);
-                stop.km = milepost.base;
-            }
+        if (pass.leg < posts.size()) {
+            stop.km = km_along(posts[pass.leg], pass.far);
+            stop.km_from = km_along(posts[pass.leg], (std::max)(pass.far - pass.length, 0.0));
         }
         // A station's several platforms in a row: one stop, from the first
         // one's beginning to the last one's far end.
         if (!stops.empty() && stops.back().name == stop.name && stops.back().leg == stop.leg && stop.far - stop.length - stops.back().far < platform_gap) {
             stop.length = (std::max)(stop.length, stop.far - stops.back().far + stops.back().length);
+            stop.km_from = stops.back().km_from;
             stops.back() = stop;
             continue;
         }
@@ -289,6 +342,16 @@ std::vector<SavpeStop> savpe_stops(const TrackNetwork& network, const TrainRoute
             const float km = stops[j].km + (rising ? -metres : metres) / 1000.0f;
             if (km >= 0.0f) stops[i].km = km;
             break;
+        }
+    }
+    // No post on the way itself (a path within one station): the nearest one
+    // by the switches as they lie.
+    for (auto& stop : stops) {
+        if (stop.km >= 0.0f || stop.leg >= route.legs.size()) continue;
+        if (const auto at = route.legs[stop.leg].at(stop.far)) {
+            MilepostState milepost;
+            update_milepost(milepost, network, at->node, at->offset, at->forward);
+            stop.km = milepost.base;
         }
     }
     return stops;
@@ -503,6 +566,17 @@ int match_savpe_voices(std::vector<SavpeStop>& stops, const std::vector<SavpeVoi
         stop.doors.clear();
         stop.own = false;
     }
+    // How far a point lies from the stop's platform, km: the arrival is said
+    // as the train comes to it, so the lines' points stand by its beginning,
+    // the stop's km is its far end's (Калуга-2 — Сухиничи: Воротынск's at
+    // 117.8 km, the platform from 117.93 to 118.27). A change of the numbers
+    // along the platform: its far end alone.
+    const auto apart = [](const SavpeVoicePoint& point, const SavpeStop& stop) {
+        const float at_end = std::abs(point.km - stop.km);
+        if (stop.km_from < 0.0f || std::abs(stop.km_from - stop.km) > static_cast<float>(stop.length / 1000.0) + 0.1f) return at_end;
+        const float low = (std::min)(stop.km_from, stop.km), high = (std::max)(stop.km_from, stop.km);
+        return point.km < low ? low - point.km : point.km > high ? point.km - high : 0.0f;
+    };
     // The line: the most stops agreeing by name, then lying near its points.
     int chosen = -1;
     std::size_t best = 0;
@@ -555,11 +629,11 @@ int match_savpe_voices(std::vector<SavpeStop>& stops, const std::vector<SavpeVoi
         if (stop.km < 0.0f) continue;
         std::vector<const SavpeVoicePoint*> found;
         for (std::size_t j = 0; j < points.size(); ++j)
-            if (std::abs(points[j].km - stop.km) <= name_tolerance && savpe_names_agree(chosen_keys[j], keys[i])) found.push_back(&points[j]);
-        if (found.empty()) {
-            // By km alone: not a point named as another stop of the route.
+            if (apart(points[j], stop) <= name_tolerance && savpe_names_agree(chosen_keys[j], keys[i])) found.push_back(&points[j]);
+        // By km alone: not a point named as another stop of the route.
+        const auto by_km = [&](const auto& near_it) {
             for (std::size_t j = 0; j < points.size(); ++j) {
-                if (std::abs(points[j].km - stop.km) > tolerance) continue;
+                if (!near_it(points[j])) continue;
                 bool elsewhere = false;
                 for (std::size_t k = 0; k < stops.size() && !chosen_keys[j].empty() && !elsewhere; ++k)
                     elsewhere = k != i && savpe_names_agree(chosen_keys[j], keys[k]);
@@ -568,16 +642,35 @@ int match_savpe_voices(std::vector<SavpeStop>& stops, const std::vector<SavpeVoi
             // A line of parts: a name to make the announcements of, first.
             if (line.made_of_parts() && std::any_of(found.begin(), found.end(), [](const auto* p) { return !p->name.empty(); }))
                 std::erase_if(found, [](const auto* p) { return p->name.empty(); });
-        }
+        };
         // The trains going the route's way. With none of them, another
         // way's train's numbered phrases are not said: each says its own
         // way's stops ("…, следующая …"; testers 2026-12-17, Chernyshevsk:
         // the express to Chernyshevsk spoke on the way from it). Its one
         // file named by the stop, the name alone, still is.
-        if (direction != 0 && std::any_of(found.begin(), found.end(), [&](const auto* p) { return p->direction == direction || p->direction == 0; }))
-            std::erase_if(found, [&](const auto* p) { return p->direction != direction && p->direction != 0; });
-        else if (direction != 0 && !line.made_of_parts())
-            std::erase_if(found, [&](const auto* p) { return p->direction != direction && p->direction != 0 && point_key(*p).empty(); });
+        const auto our_way = [&] {
+            if (direction != 0 && std::any_of(found.begin(), found.end(), [&](const auto* p) { return p->direction == direction || p->direction == 0; }))
+                std::erase_if(found, [&](const auto* p) { return p->direction != direction && p->direction != 0; });
+            else if (direction != 0 && !line.made_of_parts())
+                std::erase_if(found, [&](const auto* p) { return p->direction != direction && p->direction != 0 && point_key(*p).empty(); });
+        };
+        // By the platform's far end first, then by all of the platform, then
+        // the next stop of a train that calls at the route's stop before.
+        if (found.empty()) by_km([&](const SavpeVoicePoint& p) { return std::abs(p.km - stop.km) <= tolerance; });
+        our_way();
+        if (found.empty()) {
+            by_km([&](const SavpeVoicePoint& p) { return apart(p, stop) <= tolerance; });
+            our_way();
+        }
+        if (found.empty() && i > 0 && stops[i - 1].km >= 0.0f) {
+            by_km([&](const SavpeVoicePoint& p) {
+                return apart(p, stop) <= name_tolerance && std::any_of(points.begin(), points.end(), [&](const SavpeVoicePoint& q) {
+                           return q.direction == p.direction && q.then_km >= 0.0f && std::abs(q.then_km - p.km) < 0.05f &&
+                                  apart(q, stops[i - 1]) <= tolerance;
+                       });
+            });
+            our_way();
+        }
         // The phrase most trains have, the nearest of equals. An arrival
         // phrase saying more than the stop's name (of parts: the name,
         // "следующая" and the next one's, or "конечная"; numbered: the

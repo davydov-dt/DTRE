@@ -1,3 +1,8 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include <openrts/scene/block.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/prefab.hpp>
 #include <openrts/scene/scene.hpp>
@@ -95,6 +100,7 @@ void register_scene_components(Registry& registry) {
     registry.add<EditorState>();
     registry.add<ModelLamp>();
     registry.add<Prefab>();
+    registry.add<Block>();
 }
 
 const reflect::TypeInfo& Unknown::type() const noexcept {

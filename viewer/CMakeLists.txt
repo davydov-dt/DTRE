@@ -4,6 +4,7 @@ add_library(openrts_viewer_core STATIC
     src/camera.cpp
     src/debug_view.cpp
     src/viewer_scene.cpp
+    src/side_mirror_views.cpp
     src/net_session.cpp
     src/chat_window.cpp
     src/sound_mixer.cpp
@@ -19,6 +20,11 @@ add_library(openrts_viewer_core STATIC
     src/cargo_view.cpp
     src/object_bounds.cpp
     src/road_traffic.cpp
+    src/animated_figures.cpp
+    src/person_models.cpp
+    src/player_figures.cpp
+    src/people_places.cpp
+    src/platform_people.cpp
     src/scene_lists.cpp
     src/still_objects.cpp
     src/hang_watch.cpp
@@ -54,9 +60,12 @@ add_library(openrts_viewer_core STATIC
     src/consist_look.cpp
     src/consist_pictures.cpp
     src/consist_studio.cpp
+    src/bones_studio.cpp
     src/inspector_lamps.cpp
     src/mod_files.cpp
     src/tape_view.cpp
+    src/tape_handin.cpp
+    src/signal_report.cpp
     src/air_inspector.cpp
     src/profile_strip.cpp
     src/drive_panel.cpp
@@ -103,6 +112,8 @@ add_library(openrts_viewer_core STATIC
     src/mod_ui.cpp
     src/game_keys.cpp
     src/mod_objects_view.cpp
+    src/stores_view.cpp
+    src/works_view.cpp
     src/mod_shader_passes.cpp
     src/log_console.cpp)
 openrts_configure_target(openrts_viewer_core)
@@ -112,7 +123,7 @@ if(MSVC)
     set_source_files_properties(src/train_view.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 target_include_directories(openrts_viewer_core PUBLIC src)
-target_link_libraries(openrts_viewer_core PUBLIC openrts_assets openrts_industry openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
+target_link_libraries(openrts_viewer_core PUBLIC openrts_anim openrts_assets openrts_industry openrts_formats openrts_renderer openrts_platform openrts_simulation openrts_audio openrts_trainplugin openrts_net_world)
 # Luau: the trains' displays' scripts (docs/train-displays.md, "The canvas").
 target_link_libraries(openrts_viewer_core PRIVATE openrts_script)
 # The works' switches thrown on foot (hand_switches.cpp).

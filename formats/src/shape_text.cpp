@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Text shapes (`SIMISA@@@@@@@@@@JINX0s1t`, usually UTF-16LE) carry the same
 // block tree as binary shapes, written as `name [label] ( values blocks )`.
 // They are transcoded into the binary token stream, so one parser reads both.

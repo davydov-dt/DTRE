@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The level crossings in the interlocking (include/openrts/signalling/infrastructure.hpp, RoadCrossing; rules 22;
 // a dispatcher among the testers, 2026-12-28).
 //
@@ -10,6 +14,7 @@
 // An open signal is never closed by a crossing, and a stretch's crossing holds no signal: it has none on its console
 // to say why.
 
+#include "conditions.hpp"
 #include "model.hpp"
 
 #include <openrts/ui/text.hpp>
@@ -62,20 +67,25 @@ bool World::Impl::road_covered(const RoadCrossing& road) const {
     return false;
 }
 
-bool World::Impl::before_signal(const SignalId signal) const {
-    const auto behind = in.at(signal).behind;
+bool World::Impl::before_signal(const RouteInstance& inst) const {
+    if (const auto* const lead = lead_of(in, inst)) return scene().train_before(inst, lead);
+    const auto behind = in.at(in.at(inst.route).start).behind;
     return behind != SectionId::none && occupied(behind);
 }
 
 RouteInstanceId World::Impl::road_route(const RoadId road) const {
     for (const auto& inst : st.routes) {
         if (!set_from(inst) && inst.phase != Phase::closed_by_train) continue;
+        // Between the track picked and the group signal: the train there has not been over it yet.
+        if (const auto* const lead = lead_of(in, inst))
+            for (const auto& pass : lead->roads)
+                if (pass.road == road && inst.lead[pass.section] < 2 && before_signal(inst)) return inst.id;
         for (const auto& pass : in.roads_of(inst.route)) {
             if (pass.road != road || inst.progress.empty()) continue;
             const auto& r = in.at(inst.route);
             const auto k = std::min<std::size_t>(pass.section, inst.progress.size() - 1);
             if (inst.progress[k] >= 2) continue; // the train has been over it
-            if (set_from(inst) && before_signal(r.start)) return inst.id;
+            if (set_from(inst) && before_signal(inst)) return inst.id;
             for (std::size_t i = 0; i < k; ++i)
                 if (inst.progress[i] == 1 && occupied(r.sections[i])) return inst.id;
         }
@@ -165,21 +175,6 @@ bool World::Impl::road_wanted(const RoadId id) const {
     const auto& road = in.at(id);
     return std::any_of(road.places.begin(), road.places.end(),
                        [&](const RoadCrossing::Place& p) { return road_approached(road, p, +1) || road_approached(road, p, -1); });
-}
-
-RoadId World::Impl::road_waits(const RouteInstance& inst) const {
-    if (inst.signal_open || in.road_crossings.empty()) return RoadId::none;
-    const auto& start = in.at(in.at(inst.route).start);
-    if (start.behind == SectionId::none || !occupied(start.behind)) return RoadId::none;
-    const auto holds = [&](const RoadId id) { return in.at(id).station != StationId::none && st.road_crossings[ix(id)].state != RoadState::closed; };
-    for (const auto& pass : in.roads_of(inst.route))
-        if (holds(pass.road)) return pass.road;
-    // Between the train and the signal.
-    for (std::size_t i = 0; i < in.road_crossings.size(); ++i)
-        for (const auto& p : in.road_crossings[i].places)
-            if (in.edges[p.edge].section == start.behind && holds(static_cast<RoadId>(i)) && road_approached(in.road_crossings[i], p, start.dir))
-                return static_cast<RoadId>(i);
-    return RoadId::none;
 }
 
 void World::Impl::roads() {

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A line's speeds and grades by its graph's edges (include/openrts/signalling/profile.hpp).
 
 #include <openrts/signalling/profile.hpp>

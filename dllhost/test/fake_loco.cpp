@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A tiny locomotive DLL with the RTS ABI, for testing openrts-dllhost32
 // without RTS content (tests/dllhost_test.cpp). It exercises what real DLLs
 // do: host functions, the cab, sounds, GlobalMsg texts, master writes into a

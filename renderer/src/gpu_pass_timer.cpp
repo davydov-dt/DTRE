@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifdef OPENRTS_HAS_WGPU
 #include <openrts/renderer/gpu_pass_timer.hpp>
 #include <openrts/renderer/benchmark_overrides.hpp>
@@ -48,6 +52,13 @@ const char* gpu_pass_name(const GpuPass pass) noexcept {
     case GpuPass::wind_volume: return "the air round the eye";
     case GpuPass::ray_reflect: return "reflections by rays";
     case GpuPass::snow_light: return "rain and snow lit";
+    case GpuPass::lamp_air: return "lamps' light in the air";
+    case GpuPass::ground_mist: return "mist on the ground";
+    case GpuPass::ground_mist_over: return "mist over the frame";
+    case GpuPass::mist_bare: return "exposure without the mist";
+    case GpuPass::wet_cover: return "the rain's shelters";
+    case GpuPass::wet_places: return "wet surfaces";
+    case GpuPass::side_mirrors: return "side mirrors";
     case GpuPass::count: break;
     }
     return "";

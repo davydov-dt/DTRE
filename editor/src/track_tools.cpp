@@ -1,4 +1,10 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "track_tools.hpp"
+
+#include "track_parts.hpp"
 
 #include <openrts/assets/route_content.hpp>
 #include <openrts/core/core.hpp>
@@ -872,13 +878,14 @@ std::string TrackTools::split_bundle(const ObjectKey& key, const std::string& na
         }
         if (other) track::join(*world->find(mine->first), mine->second, *world->find(other->first), other->second);
     }
+    std::vector<ObjectKey> all = runs;
+    for (const auto& pieces : crossings) all.insert(all.end(), pieces.begin(), pieces.end());
+    all.insert(all.end(), links.begin(), links.end());
+    carry_to(*world, key, all);
     world->touch_tree(key);
     object->scene().destroy(*object);
     world->changed(key.scene);
     world->commit(name);
-    std::vector<ObjectKey> all = runs;
-    for (const auto& pieces : crossings) all.insert(all.end(), pieces.begin(), pieces.end());
-    all.insert(all.end(), links.begin(), links.end());
     world->choose(all);
     if (made) *made = std::move(all);
     return {};
@@ -2030,20 +2037,28 @@ void TrackTools::draw_window() {
     if (!tool_on) ui::wrapped_hint(tr("Choose the Track laying tool (Y) to lay track in the picture."));
     // What is laid first, then what it is laid with, what is set once folded.
     bool first = true;
+    const bool aid = aid_on_;
     for (const auto& [label, which] : {std::pair{tr("Pieces"), TrackMode::piece}, std::pair{tr("Drawing"), TrackMode::alignment},
                                        std::pair{tr("Formulas"), TrackMode::formula}}) {
         if (!first) ui::same_line_for(label);
         first = false;
-        if (look::button(look::Icon::none, label, {.selected = mode == which})) {
+        if (look::button(look::Icon::none, label, {.selected = mode == which && !aid})) {
             mode = which;
             cancel_drawing();
+            if (put_aid_down) put_aid_down();
         }
+    }
+    aid_on_ = more_ui && more_ui();
+    if (aid_on_) {
+        ImGui::End();
+        return;
     }
     ui::wrapped_checkbox(magnet.on ? tr("Magnet: on (Ctrl held turns it off)") : tr("Magnet: off"), &magnet.on);
     ImGui::Separator();
     if (mode == TrackMode::piece) library_ui();
     else if (mode == TrackMode::formula) formula_ui();
     else drawing_ui();
+    if (parts_ui) parts_ui();
     bundle_ui();
     if (!preview_line_.empty()) {
         ImGui::Separator();
@@ -2051,7 +2066,6 @@ void TrackTools::draw_window() {
     }
     if (!last_result_.empty()) ui::wrapped_hint(last_result_.c_str());
     ImGui::Separator();
-    if (more_ui) more_ui();
     if (mode == TrackMode::piece) turnout_ui();
     if (ground_ui) ground_ui();
     more_settings_ui();

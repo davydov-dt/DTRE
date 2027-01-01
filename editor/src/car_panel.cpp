@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "car_panel.hpp"
 
 #include "field_ui.hpp"
@@ -305,7 +309,9 @@ void CarPanel::heading() {
     // This line is there with nothing changed too: the first change under
     // the hand moves nothing away from it.
     ImGui::AlignTextToFramePadding();
-    if (changed_ > 0 || unsaved) look::chip((unsaved ? trf("Changed: %zu, not saved", changed_) : trf("Changed: %zu", changed_)).c_str(), unsaved ? look::Tone::warn : look::Tone::accent);
+    // Unsaved with no field changed: a place or a mirror marked by hand.
+    if (changed_ > 0) look::chip((unsaved ? trf("Changed: %zu, not saved", changed_) : trf("Changed: %zu", changed_)).c_str(), unsaved ? look::Tone::warn : look::Tone::accent);
+    else if (unsaved) look::chip(tr("Not saved"), look::Tone::warn);
     else look::chip(tr("As in the file"), look::Tone::neutral);
     if (changed_ > 0) {
         ui::same_line_if_fits(look::button_width(look::Icon::undo, tr("Revert all"), {}));

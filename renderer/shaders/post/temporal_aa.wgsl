@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Temporal anti-aliasing (renderer/temporal_aa.hpp): this frame's pixel
 // with the history where its point was last frame, clipped to the colours
 // round the pixel.

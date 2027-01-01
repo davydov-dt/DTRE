@@ -1,13 +1,22 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/signals.hpp>
+
+#include "signal_machine.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
+#include <span>
 #include <tuple>
 #include <utility>
 
 #include <openrts/core/core.hpp>
+#include <openrts/simulation/signal_reading.hpp>
 #include <openrts/simulation/track_traveller.hpp>
 #include <openrts/simulation/train.hpp>
 
@@ -73,6 +82,19 @@ private:
     std::uint32_t walk_ = 0;
 };
 
+// One more head a train obeys at an object: the object's aspect is the
+// highest of them, with the speed of the head that gives it (no limit, -1,
+// over any).
+void obey(ChainNode& node, const std::uint32_t h, const SignalHead& head) {
+    const auto shown = reading_of(head);
+    if (node.head == SignalAhead::no_head) node.head = h;
+    if (node.aspect < shown.state) {
+        node.aspect = static_cast<float>(static_cast<std::int64_t>(shown.state));
+        node.head = h;
+        if (shown.speed > node.speed || shown.speed < 0.0f) node.speed = shown.speed;
+    }
+}
+
 [[nodiscard]] bool same(const std::vector<Interval>& a, const std::vector<Interval>& b) {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -105,8 +127,7 @@ private:
 } // namespace
 
 formats::SignalAspect SignalHead::aspect() const noexcept {
-    const auto value = static_cast<int>(state);
-    return static_cast<formats::SignalAspect>(std::clamp(value, 0, 9));
+    return reading_of(*this).aspect();
 }
 
 struct SignalSystem::Impl {
@@ -159,6 +180,19 @@ struct SignalSystem::Impl {
         std::vector<std::uint32_t> closed;         // take_closed
     } dispatch;
     std::set<std::string> shown_as_normal; // signal types (signal_name_key), set_shown_as_normal
+
+    // What a unit shows (RTS object +0): the strongest of its heads of its
+    // lowest function; at the step's runs (`at_step`, 0x40CBB4) a type shown as
+    // normal counts too (flag 0x100), at the others (0x40CD40) not.
+    [[nodiscard]] int unit_shows(const std::vector<SignalHead>& heads, const std::uint32_t unit, const bool at_step) const {
+        int best = 0;
+        for (const auto h : dispatch.heads[unit]) {
+            const auto& head = heads[h];
+            if (head.type && (static_cast<int>(head.type->function) == dispatch.lowest[unit] || (at_step && shown_as_normal.contains(head.type->name))))
+                best = (std::max)(best, reading_of(head).number());
+        }
+        return best;
+    }
 };
 
 SignalSystem::SignalSystem(TrackNetwork& network, std::shared_ptr<const formats::SignalConfig> config,
@@ -455,6 +489,8 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
                      std::vector<ChainNode>* chain, const std::size_t self, const formats::SignalConfig& config,
                      const Walker& walker_template) {
     auto& head = heads[index];
+    // openRTS's signalling answers for it: what it said stands.
+    if (head.answerer != SignalAnswerer::map) return false;
     if (!head.script || !head.script->ok() || !head.type) return false;
     head.speed = -1.0f;
     // In a chain the mode comes from the chain (0x499948): an object's first
@@ -511,8 +547,6 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
     float registers[16]{};
     float arguments[8]{};
     std::size_t argument_count = 0;
-    float immediate_a{};
-    float immediate_b{};
     const auto operand = [&](const formats::SignalOperand& o, float& immediate) -> float& {
         switch (o.kind) {
         case SignalOperandKind::local:
@@ -539,7 +573,7 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
         immediate = 0.0f;
         return immediate;
     };
-    const auto chain_heads = [&](std::size_t k) -> const std::vector<std::uint32_t>& { return (*chain)[k].heads; };
+    const auto chain_heads = [&](std::size_t k) -> std::span<const std::uint32_t> { return (*chain)[k].heads; };
     const auto function_of = [&](std::uint32_t h) { return heads[h].type ? static_cast<int>(heads[h].type->function) : 0; };
 
     const auto call = [&](SignalBuiltin builtin) -> float {
@@ -566,11 +600,7 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
                         found = true;
                     }
                 } else {
-                    for (const auto h : chain_heads(k)) {
-                        if (function_of(h) != fn) continue;
-                        found = true;
-                        result = (std::max)(result, heads[h].state);
-                    }
+                    found = highest_state(heads, chain_heads(k), [&](const std::uint32_t h) { return function_of(h) == fn; }, result);
                 }
                 if (found) break;
             }
@@ -578,18 +608,10 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
         }
         case SignalBuiltin::next_sig_mr: {
             if (!chain) return 0.0f;
-            float result = 0.0f;
-            for (auto k = self + 1; k < chain->size(); ++k) {
-                bool found = false;
-                for (const auto h : chain_heads(k)) {
-                    if (function_of(h) != fn) continue;
-                    if (!found) result = heads[h].state;
-                    found = true;
-                    result = (std::min)(result, heads[h].state);
-                }
-                if (found) break;
-            }
-            return result;
+            float result = std::numeric_limits<float>::infinity();
+            for (auto k = self + 1; k < chain->size(); ++k)
+                if (lowest_state(heads, chain_heads(k), [&](const std::uint32_t h) { return function_of(h) == fn; }, result)) return result;
+            return 0.0f;
         }
         case SignalBuiltin::def_draw_state: {
             const auto [draw, speed] = aspect_entry(*head.type, fn);
@@ -609,39 +631,27 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
         case SignalBuiltin::dist_multi_sig_mr: {
             if (!chain) return 0.0f;
             float result = 7.0f;
-            bool any = false;
-            for (auto k = self + 1; k < chain->size() && !any; ++k) {
-                for (const auto h : chain_heads(k)) {
-                    bool listed = false;
-                    for (std::size_t a = 0; a < argument_count; ++a) {
-                        if (function_of(h) == static_cast<int>(static_cast<std::int64_t>(arguments[a]))) listed = true;
-                    }
-                    if (!listed) continue;
-                    any = true;
-                    result = (std::min)(result, heads[h].state);
-                }
-            }
-            return any ? result : 0.0f;
+            const auto listed = [&](const std::uint32_t h) {
+                for (std::size_t a = 0; a < argument_count; ++a)
+                    if (function_of(h) == static_cast<int>(static_cast<std::int64_t>(arguments[a]))) return true;
+                return false;
+            };
+            for (auto k = self + 1; k < chain->size(); ++k)
+                if (lowest_state(heads, chain_heads(k), listed, result)) return result;
+            return 0.0f;
         }
         case SignalBuiltin::this_sig_mr: {
             if (!chain) return -1.0f;
-            float result = 0.0f;
-            bool found = false;
-            for (const auto h : chain_heads(self)) {
-                if (h == index) break;
-                if (function_of(h) != fn) continue;
-                if (!found) result = heads[h].state;
-                found = true;
-                result = (std::min)(result, heads[h].state);
-            }
-            return result;
+            // Its mast's heads before it.
+            const auto own = chain_heads(self);
+            const auto before = own.first(static_cast<std::size_t>(std::find(own.begin(), own.end(), index) - own.begin()));
+            float result = std::numeric_limits<float>::infinity();
+            return lowest_state(heads, before, [&](const std::uint32_t h) { return function_of(h) == fn; }, result) ? result : 0.0f;
         }
         case SignalBuiltin::this_sig_lr: {
             if (!chain) return -1.0f;
             float result = -1.0f;
-            for (const auto h : chain_heads(self)) {
-                if (h != index && function_of(h) == fn && heads[h].state > result) result = heads[h].state;
-            }
+            static_cast<void>(highest_state(heads, chain_heads(self), [&](const std::uint32_t h) { return h != index && function_of(h) == fn; }, result));
             return result;
         }
         default:
@@ -649,69 +659,7 @@ static bool run_head(SignalSystem::Impl& impl, std::vector<SignalHead>& heads, c
         }
     };
 
-    const auto& code = head.script->code;
-    for (std::size_t pc = 0, guard = 0; pc < code.size() && guard < 100000; ++guard) {
-        const SignalInstruction& in = code[pc];
-        switch (in.op) {
-        case SignalOp::mov:
-            read(in.b);
-            write(in.a);
-            break;
-        case SignalOp::call:
-            write(in.a);
-            break;
-        case SignalOp::jmp:
-        case SignalOp::jz:
-        case SignalOp::ret:
-            break;
-        default:
-            read(in.a);
-            read(in.b);
-            write(in.a);
-            break;
-        }
-        auto& a = operand(in.a, immediate_a);
-        const auto truncated = [](float v) { return static_cast<std::int64_t>(v); };
-        switch (in.op) {
-        case SignalOp::mov: a = operand(in.b, immediate_b); break;
-        case SignalOp::call: a = call(in.builtin); argument_count = 0; break;
-        case SignalOp::push:
-            if (argument_count < 8) arguments[argument_count++] = a;
-            break;
-        case SignalOp::jmp: pc = in.target; continue;
-        case SignalOp::jz:
-            if (registers[0] == 0.0f) {
-                pc = in.target;
-                continue;
-            }
-            break;
-        case SignalOp::cmpe: a = truncated(a) == truncated(operand(in.b, immediate_b)) ? 1.0f : 0.0f; break;
-        case SignalOp::cmpne: a = truncated(a) == truncated(operand(in.b, immediate_b)) ? 0.0f : 1.0f; break;
-        case SignalOp::cmpg: a = truncated(a) <= truncated(operand(in.b, immediate_b)) ? 0.0f : 1.0f; break;
-        case SignalOp::cmpge: a = truncated(a) < truncated(operand(in.b, immediate_b)) ? 0.0f : 1.0f; break;
-        case SignalOp::cmpl: a = truncated(a) >= truncated(operand(in.b, immediate_b)) ? 0.0f : 1.0f; break;
-        case SignalOp::cmple: a = truncated(a) > truncated(operand(in.b, immediate_b)) ? 0.0f : 1.0f; break;
-        case SignalOp::cmpef: a = a == operand(in.b, immediate_b) ? 1.0f : 0.0f; break;
-        case SignalOp::cmpnef: a = a == operand(in.b, immediate_b) ? 0.0f : 1.0f; break;
-        case SignalOp::cmpgf: a = a <= operand(in.b, immediate_b) ? 0.0f : 1.0f; break;
-        case SignalOp::cmpgef: a = a < operand(in.b, immediate_b) ? 0.0f : 1.0f; break;
-        case SignalOp::cmplf: a = a >= operand(in.b, immediate_b) ? 0.0f : 1.0f; break;
-        case SignalOp::cmplef: a = a > operand(in.b, immediate_b) ? 0.0f : 1.0f; break;
-        case SignalOp::op_and: a = (a == 0.0f || operand(in.b, immediate_b) == 0.0f) ? 0.0f : 1.0f; break;
-        case SignalOp::op_or: a = (a == 0.0f && operand(in.b, immediate_b) == 0.0f) ? 0.0f : 1.0f; break;
-        case SignalOp::op_xor: a = truncated(operand(in.b, immediate_b)) != truncated(a) ? 1.0f : 0.0f; break;
-        case SignalOp::op_not: a = a == 0.0f ? 1.0f : 0.0f; break;
-        case SignalOp::neg: a = -a; break;
-        case SignalOp::round:
-            if (a != 0.0f) {
-                const auto whole = truncated(a);
-                a = static_cast<float>(a - static_cast<float>(whole) < 0.5f ? whole : whole + 1);
-            }
-            break;
-        case SignalOp::ret: pc = code.size(); continue;
-        }
-        ++pc;
-    }
+    run_signal_code(head.script->code, registers, arguments, argument_count, operand, call, read, write);
     // Listed with what it looked at this time and not the last.
     const auto list = [&](const std::vector<std::uint32_t>& now, const std::vector<std::uint32_t>& had) {
         if (now == had) return;
@@ -900,13 +848,7 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
                 for (const auto h : c.heads) {
                     const auto& head = heads_[h];
                     const int fn = head.type ? static_cast<int>(head.type->function) : 0;
-                    if (fn != 1 && fn != c.min_function) continue;
-                    if (c.head == SignalAhead::no_head) c.head = h;
-                    if (c.aspect < head.state) {
-                        c.aspect = static_cast<float>(static_cast<std::int64_t>(head.state));
-                        c.head = h;
-                        if (head.speed > c.speed || head.speed < 0.0f) c.speed = head.speed;
-                    }
+                    if (fn == 1 || fn == c.min_function) obey(c, h, head);
                 }
             }
         };
@@ -1072,12 +1014,7 @@ void SignalSystem::update(const std::span<const Train* const> trains, const doub
                 impl.dirty[h] = 0;
                 const int fn = head.type ? static_cast<int>(head.type->function) : 0;
                 const bool obeyed = fn == 1 || (fn == chain_node.min_function && obeys(settings, fn));
-                if (obeyed && chain_node.head == SignalAhead::no_head) chain_node.head = h;
-                if (obeyed && chain_node.aspect < head.state) {
-                    chain_node.aspect = static_cast<float>(static_cast<std::int64_t>(head.state));
-                    chain_node.head = h;
-                    if (head.speed > chain_node.speed || head.speed < 0.0f) chain_node.speed = head.speed;
-                }
+                if (obeyed) obey(chain_node, h, head);
             }
         }
     };
@@ -1207,6 +1144,43 @@ void SignalSystem::clear_override(const std::uint32_t head) {
     }
 }
 
+void SignalSystem::set_answerer(const std::uint32_t head, const SignalAnswerer who) {
+    if (head >= heads_.size() || heads_[head].answerer == who) return;
+    heads_[head].answerer = who;
+    if (who != SignalAnswerer::map) return; // it shows what it showed until answer()
+    heads_[head].mode = 0.0f;
+    impl_->dirty[head] = 1;
+    const auto& d = impl_->dispatch;
+    if (dispatched_ && head < d.unit_of_head.size() && d.unit_of_head[head] != no_index)
+        set_unit_mode(d.unit_of_head[head], d.mode[d.unit_of_head[head]]);
+}
+
+bool SignalSystem::answer(const std::uint32_t head, const SignalAnswer& value) {
+    if (head >= heads_.size() || heads_[head].answerer != SignalAnswerer::openrts) return false;
+    auto& h = heads_[head];
+    const auto was = h.state;
+    const auto state = static_cast<float>(static_cast<int>(value.aspect));
+    const auto draw = static_cast<float>(value.draw_state);
+    if (was == state && h.draw_state == draw && h.speed == value.speed) return true;
+    h.state = state;
+    h.draw_state = draw;
+    h.speed = value.speed;
+    // The unit's aspect at once, and the units before it at the next step. In
+    // the game's way a train's chain reads the head as it stands, each step.
+    auto& d = impl_->dispatch;
+    if (dispatched_ && head < d.unit_of_head.size() && d.unit_of_head[head] != no_index) {
+        const auto unit = d.unit_of_head[head];
+        const int shows = impl_->unit_shows(heads_, unit, d.mode[unit] != UnitMode::manual);
+        // Whichever head it is: the scripts before it may ask for any function.
+        if (h.state != was || shows != d.aspect[unit]) {
+            d.changed[unit] = 1;
+            d.rerun[unit] = 1; // its own heads that keep the map's scripts (a route indicator) may look at it too
+        }
+        d.aspect[unit] = shows;
+    }
+    return true;
+}
+
 const SignalOverride* SignalSystem::override_of(const std::uint32_t head) const {
     const auto it = impl_->overrides.find(head);
     return it == impl_->overrides.end() ? nullptr : &it->second;
@@ -1256,7 +1230,7 @@ std::vector<SignalPosition> SignalSystem::positions(const Train& train, const bo
             default: break;
             }
             if (slot < 0) continue;
-            const auto state_value = static_cast<std::uint32_t>((std::max)(static_cast<std::int64_t>(head.state), std::int64_t{0}));
+            const auto state_value = static_cast<std::uint32_t>((std::max)(reading_of(head).number(), 0));
             p.aspect[slot] = (std::max)(p.aspect[slot], state_value);
         }
         out.push_back(p);
@@ -1369,11 +1343,7 @@ float lens_size(const formats::SignalType& type, const formats::SignalConfig& co
 
 std::vector<LitLight> head_lights(const SignalHead& head, const formats::SignalConfig& config) {
     std::vector<LitLight> out;
-    if (!head.type || head.draw_state < 0.0f) return out;
-    const auto draw = static_cast<std::uint32_t>(head.draw_state);
-    const formats::SignalDrawState* state = nullptr;
-    for (const auto& candidate : head.type->draw_states)
-        if (candidate.index == draw) state = &candidate;
+    const auto* state = head_picture(head);
     if (!state) return out;
     const float lens = lens_size(*head.type, config);
     for (const auto& lit : state->lights) {
@@ -1637,7 +1607,6 @@ void SignalSystem::run_unit(const std::uint32_t unit, const bool step) {
     const auto enabled = static_cast<float>(static_cast<int>(d.mode[unit]));
     const bool closed = d.mode[unit] == UnitMode::manual && d.shunting[unit] != 0;
     constexpr int white_aspect = static_cast<int>(formats::SignalAspect::restricting);
-    int best = 0;
     for (const auto h : d.heads[unit]) {
         auto& head = heads_[h];
         head.enabled = enabled;
@@ -1649,7 +1618,7 @@ void SignalSystem::run_unit(const std::uint32_t unit, const bool step) {
         // lead to a signal at red, set by nobody (testers 2026-12-26: Kuban's Староминская-Тимашевская,
         // М10 and М6 white after a cancel, М8 with the switches thrown). rts_server.exe keeps what the one
         // run gave.
-        if (closed && head.type && static_cast<int>(static_cast<std::int64_t>(head.state)) == white_aspect) {
+        if (closed && head.answerer == SignalAnswerer::map && head.type && reading_of(head).number() == white_aspect) {
             for (const auto aspect : {formats::SignalAspect::stop_and_proceed, formats::SignalAspect::stop}) {
                 if (!type_has(*head.type, static_cast<int>(aspect))) continue;
                 const auto [draw, speed] = aspect_entry(*head.type, static_cast<int>(aspect));
@@ -1659,12 +1628,8 @@ void SignalSystem::run_unit(const std::uint32_t unit, const bool step) {
                 break;
             }
         }
-        // 0x40CBB4 also counts a type shown as normal (flag 0x100); 0x40CD40 not.
-        if (head.type && (static_cast<int>(head.type->function) == d.lowest[unit] ||
-                          (step && impl.shown_as_normal.contains(head.type->name)))) {
-            best = (std::max)(best, static_cast<int>(static_cast<std::int64_t>(head.state)));
-        }
     }
+    const int best = impl.unit_shows(heads_, unit, step);
     if (best != d.aspect[unit]) d.changed[unit] = 1;
     d.aspect[unit] = best;
     d.rerun[unit] = 0;
@@ -2069,6 +2034,19 @@ std::string signal_object_name(const SignalSystem& signals, const std::uint32_t 
     return name;
 }
 
+formats::RoutePosition signal_name_place(const formats::RoutePosition& item, const float heading, const formats::RoutePosition& mast) {
+    const double dx = (mast.tile_x - item.tile_x) * 2048.0 + mast.x - item.x;
+    const double dz = (mast.tile_z - item.tile_z) * 2048.0 + mast.z - item.z;
+    const double along_x = std::sin(static_cast<double>(heading));
+    const double along_z = std::cos(static_cast<double>(heading));
+    const double metres = dx * along_x + dz * along_z;
+    auto place = item;
+    if (std::abs(metres) > 25.0) return place;
+    place.x += static_cast<decltype(place.x)>(metres * along_x);
+    place.z += static_cast<decltype(place.z)>(metres * along_z);
+    return place;
+}
+
 const std::vector<std::uint32_t>& SignalSystem::unit_items(const std::uint32_t unit) const {
     const auto& d = impl_->dispatch;
     return unit < d.items.size() ? d.items[unit] : no_list;
@@ -2128,12 +2106,22 @@ void SignalSystem::set_unit_mode(const std::uint32_t unit, const UnitMode mode) 
 void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAspect aspect, const bool pinned) {
     auto& d = impl_->dispatch;
     if (!dispatched_ || unit >= d.mode.size()) return;
+    // openRTS's signalling answers for all of it: not the map's to hold.
+    const auto the_maps = [&](const std::uint32_t h) { return heads_[h].answerer == SignalAnswerer::map; };
+    if (!d.heads[unit].empty() && std::none_of(d.heads[unit].begin(), d.heads[unit].end(), the_maps)) return;
     d.mode[unit] = UnitMode::manual;
     run_unit(unit);
     int wanted = static_cast<int>(aspect);
     d.pinned[unit] = pinned ? 1 : 0;
     d.held[unit] = 1;
     d.changed[unit] = 1;
+    // openRTS's signalling answers for some: those stay as it said, the others (an indicator) go dark as the ones not
+    // chosen do below.
+    if (unit_lit(unit)) {
+        for (const auto h : d.heads[unit])
+            if (the_maps(h)) heads_[h].draw_state = -1.0f;
+        return;
+    }
     // The head of the unit's lowest function whose type has it, on the way
     // the junctions are set: a signal of several heads (one per way out, by
     // their links) lights the one for the way taken, as its heads' scripts
@@ -2154,14 +2142,14 @@ void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAs
     if (wanted == static_cast<int>(formats::SignalAspect::restricting))
         for (const auto h : d.heads[unit]) {
             const auto* type = heads_[h].type;
-            by_lens = by_lens || (type && static_cast<int>(type->function) == d.lowest[unit] && type_has(*type, wanted) && white_lit(*type));
+            by_lens = by_lens || (the_maps(h) && type && static_cast<int>(type->function) == d.lowest[unit] && type_has(*type, wanted) && white_lit(*type));
         }
     const Walker walker{*impl_->network, heads_, impl_->node_heads, impl_->occupancy, impl_->visited, impl_->step};
     std::optional<std::uint32_t> chosen, first, on_way;
     int chosen_links = -1, way_links = -1;
     for (const auto h : d.heads[unit]) {
         const auto& head = heads_[h];
-        if (!head.type || static_cast<int>(head.type->function) != d.lowest[unit]) continue;
+        if (!the_maps(h) || !head.type || static_cast<int>(head.type->function) != d.lowest[unit]) continue;
         const int set = walker.route_set(head, 0);
         const int links = head.links.empty() ? 0 : set;
         if (set > 0 && links > way_links) {
@@ -2199,6 +2187,7 @@ void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAs
         head.speed = speed;
     }
     for (const auto h : d.heads[unit]) {
+        if (!the_maps(h)) continue;
         auto& head = heads_[h];
         if (chosen) {
             if (h != *chosen) head.draw_state = -1.0f;
@@ -2212,6 +2201,11 @@ void SignalSystem::hold_aspect(const std::uint32_t unit, const formats::SignalAs
             break;
         }
     }
+}
+
+bool SignalSystem::unit_lit(const std::uint32_t unit) const {
+    const auto& list = unit_heads(unit);
+    return std::any_of(list.begin(), list.end(), [&](const std::uint32_t h) { return heads_[h].answerer == SignalAnswerer::openrts; });
 }
 
 void SignalSystem::set_defaults(const std::uint32_t unit, const UnitDefaults& defaults) {

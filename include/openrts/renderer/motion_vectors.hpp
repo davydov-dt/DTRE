@@ -1,7 +1,12 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #ifdef OPENRTS_HAS_WGPU
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -31,6 +36,11 @@ struct MotionFrame {
     // The trains' cars near the eye (MovingCars): a train's point in a car's
     // box moves as that car did; one in none as above.
     std::span<const MovingBox> cars;
+    // What moves of itself (a figure's arms: ModelRenderer::render_motion),
+    // drawn over the motion worked out of the depth, in a pass with the
+    // camera's depth to test against: given this frame's view-projection
+    // (its jitter, and without it) and the last frame's. None: no such pass.
+    std::function<void(WGPURenderPassEncoder pass, const glm::mat4& view_projection, const glm::mat4& steady, const glm::mat4& last)> over;
     std::uint32_t width = 0, height = 0;
 };
 

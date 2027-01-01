@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A layout as its JSON5 file (builder.hpp: write_layout): the keys
 // load_layout reads (arm/demo/berezovo.layout.json5), each object's TDB
 // source as keys it passes over (tdb, junction, place, items).
@@ -82,6 +86,7 @@ std::string write_layout(const Layout& layout, const LayoutSource* source, const
         o += "    {number: " + str(s.number) + ", at: " + pt(s.at) + ", stem: " + pt(s.stem) + ", plus: " + pt(s.plus) + ", minus: " + pt(s.minus);
         if (std::abs(s.stroke_from - 0.32f) > 1e-4f || std::abs(s.stroke_to - 1.0f) > 1e-4f)
             o += ", stroke: [" + num(s.stroke_from) + ", " + num(s.stroke_to) + "]";
+        if (s.between) o += ", between: true";
         if (s.other_side) o += ", other_side: true";
         if (s.trap) o += ", trap: true";
         if (source && i < source->switches.size()) {

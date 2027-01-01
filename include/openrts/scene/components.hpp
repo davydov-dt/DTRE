@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The scene's own components besides the Transform (docs/scene.md; the
@@ -98,7 +102,8 @@ struct EditorState final : ComponentOf<EditorState> {
 // Takes them off every object (true: there were some).
 bool strip_editor_only(Scene& scene);
 
-// Transform, Model, Light, MstsLink, EditorState, Prefab (scene/prefab.hpp).
+// Transform, Model, Light, MstsLink, EditorState, Prefab (scene/prefab.hpp),
+// Block (scene/block.hpp).
 void register_scene_components(Registry& registry);
 
 } // namespace openrts::scene

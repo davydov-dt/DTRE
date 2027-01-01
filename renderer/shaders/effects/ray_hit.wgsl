@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The surface a ray meets (2026-12-08; docs/ray-tracing.md, "The surface a
 // ray meets"): its triangle's normal and its material, by its entry in the
 // cut-outs' table (effects/ray_common, ray_scene.hpp's entry_words):

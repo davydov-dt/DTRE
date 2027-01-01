@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 // A traffic train's lines in a saved game and a placement (docs/saves.md):
 // the speeds set for it by hand, its scenario fields, the scenario's speeds

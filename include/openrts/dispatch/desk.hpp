@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // АРМ ДСП in work (docs/native-signalling-implementation.md, "АРМ ДСП",
@@ -60,6 +64,10 @@ public:
     // bar: the command bar and its keys are this desk's (the ДНЦ's line has
     // the bar while its own tab is the one shown).
     void draw(const Fonts& fonts, double time, bool bar = true);
+    // A state to look at, not to work with (case_review.hpp; `view_only`): the diagram alone in the current
+    // window, a click on it chooses an object; then the chosen object's panel in the current window.
+    void look(const Fonts& fonts, double time, bool still);
+    void look_object(const Fonts& fonts, double time, bool still);
 
     [[nodiscard]] signalling::StationId station() const noexcept { return station_; }
     [[nodiscard]] bool commands() const { return client_.commands(station_); }
@@ -68,6 +76,11 @@ public:
     [[nodiscard]] std::string key_of(const diagram::Pick& pick) const { return key(pick.key); }
     // Chooses an object as a click with no directive would (a host's start-up option).
     void select(const diagram::Pick& pick) { selected_ = pick; }
+    // "Why so?" of a signal (why_block.hpp): may the diagram show this object, and marks it there (again: no more)
+    // while the signal chosen now is.
+    [[nodiscard]] bool can_show(const signalling::ObjectRef& object) const;
+    void show_object(const signalling::ObjectRef& object);
+    [[nodiscard]] std::optional<signalling::ObjectRef> object_shown() const;
     // A card that is no object of the diagram (a mark of the graph) in the «Объект» panel: its title
     // and its words in full, until an object is chosen.
     void show_note(std::string title, std::string text) {
@@ -83,10 +96,21 @@ public:
     // Esc has something to drop: a pick begun, a responsible command's window, an invitation held, a notice.
     [[nodiscard]] bool escapable() const { return !pending_.empty() || confirm_.open || hold_.has_value() || notice_.has_value(); }
 
+    // The desk of the hump yard's duty officer (hump_desk.hpp): the hump's part of the station, its commands alone. A
+    // click on a switch of the hump throws it at once. Once, before the first frame.
+    void for_hump(const signalling::Hump& hump);
+    // Another drawing of the same objects from now on (the hump's two looks): where they lie, and the edges on it.
+    void show_layout(const diagram::Layout& layout, const std::map<std::uint32_t, std::vector<diagram::Point>>* on);
+    // A command of a window beside this desk's own: the strip over the diagram has its answer. `quiet`: only a refusal.
+    void give(signalling::CommandBody body, bool quiet = false) { send(std::move(body), {}, 0, quiet); }
+
     Console console;
     bool hint_ends = true; // «Подсказывать концы маршрута» (the view's setting)
     // «Выезд за входной»: this instance waits for a consent this seat gives.
     [[nodiscard]] bool consent_asked(const signalling::RouteInstance& instance) const;
+    bool view_only = false;  // no commands, no word of what the console waits for
+    bool can_report = false; // the server takes reports of wrong signals: the signal's panel has the button
+    std::string report_asked; // ... pressed: the signal's key (the host takes it)
     bool real_line = false; // a real route's line: a station nobody holds keeps what was set, no automation is promised
     // ... and where the graph's edges lie on this diagram (sim::StationView::shapes); null: at their nodes' x, y.
     const std::map<std::uint32_t, std::vector<diagram::Point>>* shapes = nullptr;
@@ -104,6 +128,10 @@ private:
     struct Pending {
         signalling::SignalId start = signalling::SignalId::none; // a route's start, its end not yet
         std::vector<signalling::VariantId> through; // the variant buttons pressed after it
+        // The start is a group signal (GroupSignal): the track the train leaves from; none: with no track, from the
+        // signal alone. `ask_track`: it is not said yet, no command is made till it is.
+        signalling::SectionId from = signalling::SectionId::none;
+        bool ask_track = false;
         signalling::RouteEnd end;                   // its end, once picked: a button pressed then takes another way there
         std::vector<signalling::SectionId> sections;             // an artificial release's
         std::optional<signalling::CommandBody> command;          // complete: the right button sends it
@@ -150,8 +178,10 @@ private:
         std::vector<signalling::ObjectRef> objects; // what blocks
         double until = 0.0;                         // 0: until the next action
         signalling::RouteId route = signalling::RouteId::none; // the route refused: another way there may be free
+        signalling::SectionId from = signalling::SectionId::none; // ... and the track picked for it at a group signal
     };
 
+    void take_lenses(); // a signal that can show two yellows is drawn with two yellow lenses
     void build(double time);
     void build_state();
     void build_bar();
@@ -164,6 +194,8 @@ private:
     [[nodiscard]] std::string routes_over(signalling::RoadId road) const;
 
     void set_directive(Directive directive);
+    // The directive the bar goes back to: a train route, on the hump a shunting one.
+    [[nodiscard]] Directive usual() const { return hump_ ? Directive::shunting_route : Directive::train_route; }
     // The permission to shunt beyond this entry signal that stands (or is being set); null: none.
     [[nodiscard]] const signalling::RouteInstance* beyond_past(signalling::SignalId entry) const;
     // The strip's words for a signal with no lunar-white lens: no invitation is asked there (rules 16).
@@ -193,16 +225,25 @@ private:
     // already, to the end where it is picked. Found once for them, not each frame.
     [[nodiscard]] const std::vector<signalling::VariantId>& variants_open();
     void press(signalling::VariantId button); // a second press lets it go
+    // The start of a route picked: at a group signal the track the train leaves from is asked, one occupied track among
+    // its own is taken at once.
+    void begin(signalling::SignalId signal);
+    // The ways of the group signal that is the start picked, for the directive's kind of route; none: it is an ordinary one.
+    [[nodiscard]] std::vector<const signalling::GroupSignal::Way*> ways_to_start() const;
+    void leave_from(signalling::SectionId track); // the track picked; none: with no track
+    // The strip's buttons for it: its tracks and «Без пути».
+    void track_buttons();
     // The command for the route from the start over the buttons pressed to this end; false: there is none.
     bool lead(const signalling::RouteEnd& end);
-    // ... and what a start is called with them: "Н через В2".
+    // ... and what a start is called with them: "Н через В2", "М38 с пути 30".
     [[nodiscard]] std::string start_name() const;
     // A route that cannot be set now while another way between its ends is free: in words, which. The
     // interlocking says it (previews, asked anew while the line is shown). Empty: no other way, none free.
-    [[nodiscard]] std::string way_round(signalling::RouteId route);
+    [[nodiscard]] std::string way_round(signalling::RouteId route, signalling::SectionId from = signalling::SectionId::none);
 
     Client& client_;
     signalling::StationId station_;
+    const signalling::Hump* hump_ = nullptr; // for_hump
     diagram::Layout layout_; // its own copy: the stretches' arrows follow their direction
     // The arrows past the station's borders: the block each is drawn for, by its name on this diagram.
     // On a short stretch the farther one is the neighbour's block and has another name there; a stretch
@@ -221,6 +262,7 @@ private:
     // The way the interlocking's odd direction runs over the section on this diagram: +1 to the right, -1 to the left.
     [[nodiscard]] int odd_on_diagram(signalling::SectionId section) const;
     Directive directive_ = Directive::train_route;
+    std::vector<Directive> bar_; // the bar's buttons in their order
     Pending pending_;
     std::vector<Sent> sent_;
     Confirm confirm_;
@@ -230,6 +272,8 @@ private:
     std::optional<Notice> notice_;
     bool show_blockers_ = false;
     std::optional<diagram::Pick> selected_;
+    bool why_open_ = false; // "Why so?": the conditions are unfolded
+    std::optional<std::pair<diagram::Pick, signalling::ObjectRef>> why_shown_; // of which signal's card, what
     std::optional<std::pair<std::string, std::string>> note_; // show_note: a title and words
     std::optional<diagram::Pick> menu_for_;
     bool menu_open_ = false;
@@ -261,7 +305,7 @@ private:
         std::vector<signalling::RouteId> coming;                                 // free ones of those answered
         std::vector<signalling::RouteId> free;
     };
-    std::map<signalling::RouteId, Round> rounds_;
+    std::map<std::pair<signalling::RouteId, signalling::SectionId>, Round> rounds_;
     signalling::RouteInstanceId queue_selected_ = signalling::RouteInstanceId::none;
     std::vector<signalling::RouteInstanceId> queue_ids_;
     double time_ = 0.0;

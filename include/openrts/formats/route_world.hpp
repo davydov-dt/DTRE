@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <array>
@@ -158,6 +162,10 @@ struct CatenaryShape {
 // along. A part with a `material` (from 1: of `materials`, files of the
 // route) is drawn with it. `footprint`: the ground it covers, boxes in
 // plan. `hash` tells one from another (the model made once).
+//
+// A `block` of the map editor's (scene/block.hpp, assets/block_model.hpp)
+// is one too: its materials are the faces', one with no file the plain
+// look; it is a model like any other (its shadow, no season of its own).
 enum class StructureStuff : std::uint8_t {
     asphalt, slabs, gravel, dirt, // a road's own surface
     shoulder,                     // beside it, and its slopes
@@ -199,6 +207,7 @@ struct StructureShape {
     std::vector<float> level_distances; // m
     std::vector<StructureBox> footprint;
     std::uint64_t hash{};
+    bool block = false;
 };
 
 struct WorldObjectPlacement {

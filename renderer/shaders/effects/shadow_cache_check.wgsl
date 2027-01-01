@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // --shadow-cache-check: the texels of the working maps that differ from the
 // cascades drawn whole.
 @group(0) @binding(0) var working: texture_depth_2d_array;

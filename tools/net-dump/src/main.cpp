@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-net-dump: prints an RTS startup snapshot (RTS/multdata, the file
 // the client saves at its login) package by package and as a world, and
 // with --route checks it against the route: every junction, signal head,

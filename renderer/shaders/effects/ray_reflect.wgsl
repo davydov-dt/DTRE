@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Reflections by rays (2026-12-10; docs/ray-tracing.md, "Reflections by
 // rays"): what a glossy surface reflects, traced from each pixel of the
 // camera's pre-pass, in place of the sky's probe alone.
@@ -271,7 +275,7 @@ fn ray_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     // Through the scene.
-    let meets = ray_meets(origin, towards, effects.reflect.z, far > cut_out_reach, 0u, true);
+    let meets = ray_meets(origin, towards, effects.reflect.z, far > cut_out_reach, 0u, true, ray_mask_all);
     if (meets.at < 0.0) {
         // The sky: the probe's, less what the glass on the way takes.
         textureStore(reflect_raw, p, vec4<f32>(0.0, 0.0, 0.0, 1.0 - dot(meets.through, reflect_luma)));

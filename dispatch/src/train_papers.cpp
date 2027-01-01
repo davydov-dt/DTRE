@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 // The windows of a train's card that hold its cars and its locomotives, car by
 // car (docs/native-signalling-implementation.md, "The card's window"): the

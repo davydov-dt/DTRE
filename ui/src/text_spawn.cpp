@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The points where freight trains appear (docs/server.md, "Points where
 // trains appear"): the server's window, its console and journal.
 
@@ -94,6 +98,49 @@ constexpr TextPair texts[] = {
      "  spawn <точка> place <предприятие>|any  вагоны только для одного места (номер: destination)\n"
      "  spawn <точка> name <название> | move <узел> <смещение> <forward|back>\n"
      "  spawn limit <поездов>          предел поездов всех точек вместе"},
+    // The points where they leave the map (docs/server.md, "Points where
+    // trains leave").
+    {"Where trains leave the map", "Выход поездов с карты"},
+    {"Point where trains leave", "Точка выхода поездов"},
+    {"Trains leave here", "Поезда здесь уходят с карты"},
+    {"Cars' destinations at random", "Случайные назначения вагонов"},
+    {"No points. Right-click a track on the map: \"Point where trains leave\".",
+     "Точек нет. Правый щелчок по пути на карте: «Точка выхода поездов»."},
+    {"Exit %u", "Выход %u"},
+    {"exit %u is put", "выход %u поставлен"},
+    {"exit %u is removed", "выход %u убран"},
+    {"no exit %u", "нет выхода %u"},
+    {"off (an exit)", "отключён"},
+    {"gone: trains %u, cars %u; cars going: %u", "ушло поездов: %u, вагонов: %u; вагонов едет сюда: %u"},
+    {"the route's own: %s", "из карты: %s"},
+    {"the route's own exit: its name and place are its label's", "этот выход из самой карты: название и место задаёт её метка"},
+    {"the route's own exit: it can be switched off, not removed", "этот выход из самой карты: его можно отключить, но не убрать"},
+    {"not a list of exits", "это не список выходов"},
+    {"points where trains leave: %zu", "точек выхода поездов: %zu"},
+    {"the points where trains leave were not read (%s): %s", "точки выхода поездов не прочитаны (%s): %s"},
+    {"the points where trains leave were not read (%s), the file is kept as %s", "точки выхода поездов не прочитаны (%s), файл сохранён как %s"},
+    {"train %u (No. %u) has left the map: %s, cars: %zu", "поезд %u (№ %u) ушёл с карты: %s, вагонов: %zu"},
+    {"node %u at %.0f m, the way out %s", "узел %u, %.0f м, выход %s"},
+    {"no points where trains leave: despawn add <node> <offset> [forward|back] [name], or on the window's map",
+     "точек выхода поездов нет: despawn add <узел> <смещение> [forward|back] [название] или на карте в окне сервера"},
+    {"the points where trains leave are the server's host's: not from a dispatcher's console",
+     "точками выхода поездов распоряжается держатель сервера, с пульта диспетчера их не изменить"},
+    {"whether destinations are chosen at random is the server's host's: not from a dispatcher's console",
+     "случайные назначения включает держатель сервера, с пульта диспетчера их не изменить"},
+    {"the cars' destinations are chosen at random", "назначения вагонов случайные"},
+    {"the cars' destinations: the nearest place that suits", "назначения вагонов: ближайшее подходящее место"},
+    {"Off the map: %s", "Выход с карты: %s"},
+    {"a way off the map", "выход с карты"},
+    {"  despawn                        the points where TRAFFIC trains leave the map: which trains have gone, how many cars are sent there\n"
+     "  despawn add <node> <offset> [forward|back] [name]  a point put; no way given: to the nearer end of the track\n"
+     "  despawn <exit> on|off|turn|remove  trains leave there or not; its way out turned; the point removed\n"
+     "  despawn <exit> name <text> | move <node> <offset> [forward|back]\n"
+     "  destination random [on|off]    a car just loaded or unloaded goes to any place that suits it or off the map, or to the nearest",
+     "  despawn                        точки, где поезда TRAFFIC уходят с карты: сколько поездов ушло, сколько вагонов туда едет\n"
+     "  despawn add <узел> <смещение> [forward|back] [название]  поставить точку; без направления: к ближнему концу пути\n"
+     "  despawn <выход> on|off|turn|remove  уходят ли там поезда; развернуть выход; убрать точку\n"
+     "  despawn <выход> name <название> | move <узел> <смещение> [forward|back]\n"
+     "  destination random [on|off]    вагон после погрузки или выгрузки едет в любое подходящее место или с карты, либо в ближайшее"},
 };
 
 } // namespace

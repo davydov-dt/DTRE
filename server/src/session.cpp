@@ -1,8 +1,15 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/server/session.hpp>
 
 #include <openrts/server/signalling_host.hpp>
 #include <openrts/server/signalling_route_host.hpp>
+#include <openrts/assets/route_content.hpp>
+#include <openrts/signalling/author.hpp>
 #include <openrts/signalling/route_corrections.hpp>
+#include <openrts/signalling/signalling_file.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -24,6 +31,7 @@
 #include <openrts/net/packages.hpp>
 #include <openrts/net/v2/messages.hpp>
 #include <openrts/server/console.hpp>
+#include <openrts/server/exit_points.hpp>
 #include <openrts/server/server_log.hpp>
 #include <openrts/server/spawn_points.hpp>
 #include <openrts/simulation/car_data.hpp>
@@ -180,6 +188,13 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
         s.game_->set_mods_handler(
             [self](const std::uint32_t user, const std::uint32_t type, const net::ByteView body) { self->mods_message(user, type, body); });
     }
+    s.tapes_ = std::make_unique<TapeDesk>(
+        settings.data / "tapes", settings.data / "tape-rules.json5",
+        [game_server = s.game_.get()](const std::uint32_t user, const net::v2::TapeAnswer& answer) {
+            (void)game_server->send_mods_message(user, static_cast<std::uint32_t>(net::v2::MessageType::tape_answer), net::v2::encode(answer));
+        },
+        [game_server = s.game_.get()](const std::string& line) { game_server->log_line(line); });
+    s.tapes_->take(settings.tapes);
     s.game_->set_packet_dump(s.dump_.get());
     if (settings.packet_dump) {
         std::string dump_error;
@@ -193,6 +208,8 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     // The trains the server runs itself load their DLLs from the route's content.
     s.game_->set_content(&route.vfs(), route.route_path(), &route.route_database());
     s.game_->set_industries(route.industries());
+    s.game_->set_stores(route.stores());
+    s.game_->set_works(route.works());
     {
         // The journal names the signals as the route database does (any
         // item of a named signal object).
@@ -219,6 +236,10 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
         // The points where trains appear are the host's; what they do anyone sees.
         if (words.size() > 1 && core::fold_case(words[0]) == "spawn") return std::string(tr("the points where trains appear are the server's host's: not from a dispatcher's console"));
         if (!words.empty() && core::fold_case(words[0]) == "spawn") return s.spawn_points_->command(words);
+        if (words.size() > 1 && core::fold_case(words[0]) == "despawn") return std::string(tr("the points where trains leave are the server's host's: not from a dispatcher's console"));
+        if (!words.empty() && core::fold_case(words[0]) == "despawn") return s.exit_points_->command(words);
+        if (words.size() > 1 && core::fold_case(words[0]) == "destination" && core::fold_case(words[1]) == "random")
+            return std::string(tr("whether destinations are chosen at random is the server's host's: not from a dispatcher's console"));
         bool ignored = false;
         return run_command(game, route, line, ignored);
     });
@@ -228,8 +249,14 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
     // The industry's statistics go on from the last run on this route.
     if (const auto line = load_industry(game, route); !line.empty()) lines.push_back(line);
     s.industry_saved_ = game.industry().changes();
+    if (const auto line = load_stores_file(game, route); !line.empty()) lines.push_back(line);
+    s.stores_saved_ = game.stores().text();
+    if (const auto line = load_works_file(game, route); !line.empty()) lines.push_back(line);
+    s.works_saved_ = game.works().text();
     s.spawn_points_ = std::make_unique<SpawnPoints>(game, SpawnPoints::Route::of(route));
     if (const auto line = s.spawn_points_->load(); !line.empty()) lines.push_back(line);
+    s.exit_points_ = std::make_unique<ExitPoints>(game, ExitPoints::Route::of(route));
+    if (const auto line = s.exit_points_->load(); !line.empty()) lines.push_back(line);
     if (!settings.mods.empty()) s.start_mods(lines);
     // The dispatchers' consoles' line (signalling_host.hpp).
     if (!settings.signalling_line.empty()) {
@@ -251,9 +278,28 @@ std::unique_ptr<ServerSession> ServerSession::start(SessionSettings settings, st
         } else {
             std::string why;
             const auto corrections = signalling::load_route_corrections(route.vfs(), settings.route, &lines);
-            s.signalling_route_ = SignallingRouteHost::start(game, route.network(), route.signals(), route.route_database(), settings.route, settings.data, why, lines, &route.line(), &route.level_crossings(), route.speed_limit(), &corrections);
+            // The map's own file: what its author says of the signals and the stretches, and whose lights the signals of
+            // its zones have.
+            std::vector<std::string> wrong;
+            const auto file = signalling::load_signalling_file(route.vfs(), route.route_path(), wrong);
+            const auto edits = file ? file->edits : signalling::AuthorEdits{};
+            const auto places = signalling::signal_places(assets::signal_objects(route.vfs(), route.route_path(), signalling::signal_tiles(edits)));
+            s.signalling_route_ = SignallingRouteHost::start(game, route.network(), route.signals(), route.route_database(), settings.route, settings.data, why, lines, &route.line(), &route.level_crossings(), route.speed_limit(), &corrections,
+                                                               {.author = &edits, .places = &places, .side_tracks = signalling::side_tracks_coded(file ? &*file : nullptr)});
             if (!s.signalling_route_) lines.push_back(std::string(tr("error: ")) + why + tr("; the server runs without the interlocking"));
-            else if (settings.signalling_compare) lines.push_back(s.signalling_route_->compare(true));
+            else {
+                if (file) {
+                    for (const auto& note : file->notes) lines.push_back(trf("signalling.json5: %s", note.c_str()));
+                    for (const auto& what : signalling::base_differences(file->base, signalling::signalling_base(route.vfs(), route.route_path())))
+                        lines.push_back(trf("signalling.json5: %s", what.c_str()));
+                    for (const auto& what : signalling::author_notes(s.signalling_route_->line())) lines.push_back(trf("signalling.json5: %s", what.c_str()));
+                    s.signalling_route_->set_zones(*file, settings.signalling_lights, lines);
+                } else if (!wrong.empty()) {
+                    lines.push_back(std::string(tr("error: ")) + tr("signalling.json5 is not taken, the map's signalling lights every signal:"));
+                    for (const auto& what : wrong) lines.push_back("  " + what);
+                }
+                if (settings.signalling_compare) lines.push_back(s.signalling_route_->compare(true));
+            }
         }
 #else
         lines.push_back(std::string(tr("error: ")) + tr("this build of the server has no interlocking on the route (--signalling-route)"));
@@ -462,6 +508,22 @@ void ServerSession::mods_message(const std::uint32_t user, const std::uint32_t t
     case MessageType::form_closed:
         (void)forms_->received(user, type, body, now_);
         return;
+    case MessageType::tape_part:
+        if (const auto part = net::v2::decode_tape_part(body); part && tapes_) {
+            // Whose it is and his train's number: his first piece's alone.
+            std::string nick;
+            std::uint32_t number = 0;
+            if (part->offset == 0) {
+                for (const auto& u : game_->users()) {
+                    if (u.id != user) continue;
+                    nick = u.nick;
+                    for (const auto& t : game_->trains())
+                        if (number == 0 && std::find(u.trains.begin(), u.trains.end(), t.id) != u.trains.end()) number = t.number;
+                }
+            }
+            tapes_->part(user, nick, number, *part, now_);
+        }
+        return;
     default:
         return; // the server's own messages coming back: left
     }
@@ -475,6 +537,7 @@ void ServerSession::step_players(const double real_dt) {
     for (const auto id : players_) {
         if (now.contains(id)) continue;
         forms_->user_left(id);
+        tapes_->user_left(id);
         if (mods_) {
             mods_->offered.erase(id);
             mods_->old.erase(id);
@@ -726,10 +789,15 @@ std::string ServerSession::mods_command(const std::vector<std::string>& words) {
 ServerSession::~ServerSession() {
     // The mods first: MOD.Unloading while the game is there.
     mods_.reset();
+    exit_points_.reset();
     spawn_points_.reset();
+    // Those whose tapes came are told before the goodbye.
+    tapes_.reset();
     server_activity(ServerActivity::saving);
     if (game_ && route_ && settings_.autosave_minutes > 0.0) (void)autosave_placement(*game_, *route_);
     if (game_ && route_ && game_->industry().changes() != industry_saved_) (void)save_industry(*game_, *route_);
+    if (game_ && route_ && game_->stores().text() != stores_saved_) (void)save_stores_file(*game_, *route_);
+    if (game_ && route_ && game_->works().text() != works_saved_) (void)save_works_file(*game_, *route_);
     // Protocol v2's goodbye, a moment to go out before the sockets shut.
     if (game_ && game_->farewell() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
     // Before the game: each takes its hook off it as it goes.
@@ -806,9 +874,11 @@ void ServerSession::step(const double now) {
     if (signalling_route_) signalling_route_->step(real_dt);
 #endif
     step_players(real_dt);
+    tapes_->step();
     // Trains lifted off the track once their player's openRTS sent their
     // state (lift_train; told in the journal and to the consoles).
     (void)finish_lifts(*game_, *route_);
+    exit_points_->step();
     spawn_points_->step(now);
     // The packet dump stopped by itself (its size limit, a write error).
     if (const auto stopped = dump_->take_stopped(); !stopped.empty()) game_->log_line(stopped);
@@ -827,6 +897,21 @@ void ServerSession::step(const double now) {
             std::cout << problem << std::endl;
             server_log(problem);
         }
+    }
+    // The open stores' and the works' stocks, at most once a minute.
+    if (now - stores_saved_at_ >= 60.0) {
+        stores_saved_at_ = now;
+        const auto save = [&](std::string text, std::string& saved, const auto& write) {
+            if (text == saved) return;
+            saved = std::move(text);
+            server_activity(ServerActivity::saving);
+            if (const auto problem = write(*game_, *route_); !problem.empty()) {
+                std::cout << problem << std::endl;
+                server_log(problem);
+            }
+        };
+        if (!game_->stores().empty()) save(game_->stores().text(), stores_saved_, save_stores_file);
+        if (!game_->works().empty()) save(game_->works().text(), works_saved_, save_works_file);
     }
     server_activity(ServerActivity::idle);
     const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
@@ -868,6 +953,25 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
     const auto first = words.empty() ? std::string{} : core::fold_case(words[0]);
     if (first == "mods" || first == "mod") return mods_command(words);
     if (first == "spawn") return spawn_points_->command(words);
+    if (first == "despawn") return exit_points_->command(words);
+    if (first == "destination" && words.size() > 1 && core::fold_case(words[1]) == "random") {
+        if (words.size() > 3) return "usage: destination random [on|off]";
+        if (words.size() == 3) {
+            const auto what = core::fold_case(words[2]);
+            if (what != "on" && what != "off") return "usage: destination random [on|off]";
+            exit_points_->set_random(what == "on");
+        }
+        return std::string(exit_points_->random() ? tr("the cars' destinations are chosen at random") : tr("the cars' destinations: the nearest place that suits"));
+    }
+    if (first == "tapes") {
+        if (words.size() > 2) return "usage: tapes [<number> | on | off]";
+        if (words.size() == 2) {
+            const auto what = core::fold_case(words[1]);
+            if (what != "on" && what != "off") return tape_text(*tapes_, static_cast<std::uint32_t>(std::strtoul(what.c_str(), nullptr, 10)));
+            tapes_->take(what == "on");
+        }
+        return tapes_text(*tapes_);
+    }
     // What the sending and the receiving are made of (KindTraffic).
     if (first == "packets" && words.size() >= 2 && core::fold_case(words[1]) == "counts") {
         const bool reset = words.size() == 3 && core::fold_case(words[2]) == "reset";
@@ -882,7 +986,14 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
     }
 #ifdef OPENRTS_SERVER_SIGNALLING
     if (first == "signalling" && signalling_) return signalling_->command(words);
-    if (first == "signalling" && signalling_route_) return signalling_route_->command(words);
+    if (first == "signalling" && signalling_route_) {
+        // What a signalling file says of the map it is made for.
+        if (words.size() == 2 && core::fold_case(words[1]) == "base") {
+            const auto base = signalling::signalling_base(route_->vfs(), route_->route_path());
+            return trf("for the map's signalling.json5: base: { tdb: \"%s\", world: \"%s\", sigcfg: \"%s\" },", base.tdb.c_str(), base.world.c_str(), base.sigcfg.c_str());
+        }
+        return signalling_route_->command(words);
+    }
 #endif
     if (first == "signalling") return std::string(tr("no consoles' line on this server (--signalling-line)"));
     auto answer = run_command(*game_, *route_, line, quit);
@@ -902,6 +1013,9 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
         answer += '\n';
         answer += tr("  signalling [pause|go|speed <n>|restart]  the dispatchers' consoles' line: who sits where, its time, its scenario anew");
         answer += '\n';
+        answer += tr("  tapes [<number>]               the speed recorder tapes the drivers handed in and what was found on them; one's findings\n"
+                     "  tapes on|off                   the drivers' tapes taken for decoding or not");
+        answer += '\n';
         answer += tr("  spawn                          the points where freight trains appear: how many of each's trains are there, what holds it\n"
                      "  spawn add <node> <offset> <forward|back> [name]  a point put: the trains' front there; the cars suit the route's industries,\n"
                      "                                 the engine the line; each comes on a free track, stands and waits for a driver\n"
@@ -912,6 +1026,12 @@ std::string ServerSession::command(const std::string_view line, bool& quit) {
                      "  spawn <point> place <industry>|any  cars only for one place (its number: destination)\n"
                      "  spawn <point> name <text> | move <node> <offset> <forward|back>\n"
                      "  spawn limit <trains>           the most trains of all the points together");
+        answer += '\n';
+        answer += tr("  despawn                        the points where TRAFFIC trains leave the map: which trains have gone, how many cars are sent there\n"
+                     "  despawn add <node> <offset> [forward|back] [name]  a point put; no way given: to the nearer end of the track\n"
+                     "  despawn <exit> on|off|turn|remove  trains leave there or not; its way out turned; the point removed\n"
+                     "  despawn <exit> name <text> | move <node> <offset> [forward|back]\n"
+                     "  destination random [on|off]    a car just loaded or unloaded goes to any place that suits it or off the map, or to the nearest");
         answer += '\n';
         answer += tr("  packets counts [reset]         what went out and came in by kind of package: how many, bytes, a second, its share\n"
                      "                                 (reset: counted anew from now)");

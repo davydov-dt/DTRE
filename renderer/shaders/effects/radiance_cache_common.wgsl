@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The light kept in the world (2026-12-08; docs/ray-tracing.md, "The light
 // kept in the world"): a ray of the light thrown back (effects/ray_sky) that
 // meets something takes the light its cell of the world has, not the last

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The map editor's roads' texts in Russian (docs/editor.md, "Roads";
 // editor/src/road_tools.cpp, track/src/road.cpp's fields): the key is the
 // English text as the code writes it (tr, trf), printf conversions kept in

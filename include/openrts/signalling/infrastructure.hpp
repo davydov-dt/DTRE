@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The interlocking's infrastructure (docs/native-signalling-implementation.md,
@@ -33,6 +37,7 @@ enum class SignalId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class RouteId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class VariantId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class RoadId : std::uint32_t { none = 0xFFFFFFFFu };
+enum class BanId : std::uint32_t { none = 0xFFFFFFFFu };
 enum class StationId : std::uint16_t { none = 0xFFFFu };
 enum class StretchId : std::uint16_t { none = 0xFFFFu };
 enum class TrainId : std::uint64_t { none = 0 };
@@ -108,6 +113,7 @@ struct Switch {
     // one of its track: over it a train does not turn off (Infrastructure::diverges).
     bool trap = false;
     bool straight_minus = false;
+    bool gentle = false; // 1/18 and flatter: trains turn off over it fast, and the way over it is coded (coding.hpp)
 };
 
 enum class SignalKind : std::uint8_t { entry, exit, block, shunt, route };
@@ -130,6 +136,8 @@ struct Signal {
     SignalId next = SignalId::none;     // a block signal's: the next train signal the same way
     // No block ends at it (Infrastructure::through): it stands dark, the block runs on past it.
     bool through = false;
+    // A mast of a four-aspect block (Infrastructure::four_aspect).
+    bool four_aspect = false;
     // It lets a move onto a depot's or a park's tracks and is no exit signal: a mast of a green and a red with
     // no way on for a train past it (Pavlovsk's П1 to П11 of Околицы, Д3 to Д12 of the depot at Сеченово). No
     // train route starts from it or comes to it; a shunting route onto the track past it opens it, with its
@@ -148,6 +156,7 @@ struct SwitchSetting {
     SwitchId sw = SwitchId::none;
     bool minus = false;
     bool flank = false; // not on the path: the crossover's other switch, kept away
+    friend bool operator==(const SwitchSetting&, const SwitchSetting&) = default;
 };
 
 struct Route {
@@ -271,6 +280,11 @@ struct StretchTrack {
     // A one-way automatic block (односторонняя АБ): the track's direction is not changed. A line's file says
     // so of a stretch (`one_way: true`); in the hash only where set, so the lines written before keep theirs.
     bool one_way = false;
+    // A semi-automatic block (полуавтоматическая блокировка, ПАБ; the dispatchers among the testers, 2026-12-11): one
+    // train between the stations at a time, let out by the neighbour's consent and followed by his «Дача прибытия»
+    // (LineBlock, state.hpp). A real route's: found by its masts (route_infrastructure.cpp, semi_automatic); a line's
+    // file says so of a stretch (`semi_automatic: true`). In the hash only where set.
+    bool semi_automatic = false;
     std::vector<SectionId> sections; // a → b
     std::vector<SignalId> signals;   // all on it
 };
@@ -335,6 +349,193 @@ struct OpenTrack {
     std::int8_t dir = +1; // the trains' way
 };
 
+// A switch off a route's way that keeps other moves from it (охранная стрелка): it lies so while the route's section
+// it protects is locked (flanks.hpp). The other switch of a crossover is not here, it is one of Route::switches.
+struct RouteGuard {
+    SwitchId sw = SwitchId::none;
+    bool minus = false;
+    std::uint32_t section = 0; // of Route::sections: the last one with a switch it protects
+};
+
+// A joint that does not clear (негабаритный стык): on one way of a switch a signal stands nearer to it than the two
+// ways are 4.1 m apart, so what stands past the joint fouls the switch's other way. A route by that other way needs
+// the section past the joint free, and locks nothing of it (rules 28).
+struct TightJoint {
+    SwitchId sw = SwitchId::none;
+    bool minus = false;                  // the way of it the joint is on
+    SectionId section = SectionId::none; // past the joint
+    std::uint32_t edge = no_edge;        // ... its first edge
+    std::int8_t dir = +1;                // the way from the switch out over it
+};
+// Such a section beside a route's way. With a switch of its own, reached from the joint by one of its two ways, it is
+// looked at only while that switch lies to the joint: what runs over the other way does not come near.
+struct RouteBeside {
+    SectionId section = SectionId::none;
+    SwitchId at = SwitchId::none;     // the route's switch it fouls
+    std::uint32_t place = 0;          // of Route::sections: that switch's
+    SwitchId toward = SwitchId::none; // none: always
+    bool toward_minus = false;
+};
+
+// What the map's author set over what is derived of it (signalling_file.hpp, AuthorEdits; author_rules.hpp puts it here):
+// of single routes and tracks, and his bans. Nothing of it changes the line: the routes, their numbers and the hash are
+// those of the line without it.
+struct AuthorRules {
+    struct OfRoute {
+        RouteId route = RouteId::none;
+        bool off = false;           // nobody can set it: it stands in the table for its number alone
+        std::int32_t speed_kmh = 0; // not faster past its signal, whatever the lights allow; 0: he does not say
+        std::vector<SwitchSetting> add; // flank switches of his own (RouteGuard)
+        std::vector<SwitchId> remove;   // ... and those found that are none
+    };
+    // For whom a station's track is.
+    enum Use : std::uint8_t { freight = 1, passenger = 2, suburban = 4, shunting = 8 };
+    struct OfTrack {
+        SectionId section = SectionId::none;
+        std::uint8_t use = 0; // of Use
+    };
+    // «Do not open, if …»: a signal of a station does not open while all of it is so. It can only forbid: the
+    // interlocking asks it beside its own conditions (conditions.hpp, to_open), never in place of one; an open signal
+    // is not closed by it, and nothing is let go by it.
+    struct When {
+        enum class What : std::uint8_t { occupied, position, route_set, direction };
+        What what = What::occupied;
+        SectionId section = SectionId::none; // `occupied`: it is not known to be free
+        SwitchId sw = SwitchId::none;        // `position`: it lies so, or it is not known how it lies
+        bool minus = false;
+        RouteId route = RouteId::none;         // `route_set`: from the moment its switches go to its release
+        StretchId stretch = StretchId::none; // `direction`: that track is set the way `dir`, or is being turned
+        std::uint8_t track = 0;
+        std::int8_t dir = +1;
+    };
+    struct Ban {
+        SignalId signal = SignalId::none;
+        RouteId route = RouteId::none; // by this route alone; none: by any from the signal
+        std::vector<When> when;
+        std::string text; // why, in the author's words: the reason everybody is told
+    };
+    std::vector<OfRoute> routes; // by the route
+    std::vector<OfTrack> tracks; // by the section
+    std::vector<Ban> bans;
+    [[nodiscard]] bool empty() const noexcept { return routes.empty() && tracks.empty() && bans.empty(); }
+};
+
+// A hump yard (сортировочная горка; docs/native-signalling-implementation.md, "The hump"): the tracks trains are
+// pushed up by, each to its hump signal, the switches from there to the yard's tracks, and the retarders on the slope.
+// No route is locked past a hump signal: the switches are thrown for each cut as it rolls (hump.hpp). A real route's:
+// from the map by one rule, only where openRTS's file of the route names the station (hump_data.hpp).
+struct Hump {
+    // What the mast can show, by its lenses.
+    enum Light : std::uint8_t { slow = 1, normal = 2, fast = 4, back = 8 };
+    struct Approach { // a track trains are pushed up by («путь надвига»)
+        std::string track;                   // its number
+        SectionId section = SectionId::none; // before the hump signal
+        SignalId signal = SignalId::none;    // the hump signal at its end
+        // The signal before the hump a train may come up to while another is humped by the other track
+        // («подтягивание»); none: the track has none.
+        SignalId pull_up = SignalId::none;
+        std::uint8_t lights = 0;          // of Light
+        std::vector<SignalId> along;      // the other signals on the track, whichever way: white with «Назад»
+        std::vector<SwitchSetting> way;   // from the hump signal to the head switch, that one left out
+        std::vector<SectionId> sections;  // ... what it runs over, the head switch's own left out
+        friend bool operator==(const Approach&, const Approach&) = default;
+    };
+    struct Track { // of the yard («сортировочный путь»)
+        std::string number;
+        SectionId section = SectionId::none;
+        std::vector<SwitchSetting> way; // from the head switch on, it the first
+        friend bool operator==(const Track&, const Track&) = default;
+    };
+    struct Brake { // the retarders thrown together: one place on one track («тормозная позиция»)
+        std::uint8_t position = 1;           // counted down the slope
+        std::vector<std::uint32_t> retarders; // the game's (simulation/retarders.hpp)
+        SectionId section = SectionId::none; // where they stand
+        std::vector<std::uint16_t> tracks;   // of `tracks`: the ones a cut goes over it to
+        std::int32_t force = 100;            // of the retarders' own greatest, %
+        bool held = true;                    // raised while its button is held; false: by a press, till the next one
+        // At the far end of a track («4 ТП»): cuts that find it empty come to rest on it. It works by itself, whichever
+        // way the others are worked: no button, no key.
+        bool rest = false;
+        // «Торможение: автоматически»: the most a cut may leave it at, tenths of km/h; 0: not said. The server's own, as
+        // Hump::join: it is not in the line's text, a console is told by HumpView::exits.
+        std::int32_t exit = 0;
+        friend bool operator==(const Brake&, const Brake&) = default;
+    };
+    // The air of the retarders, one main for the hump (a hump's dispatcher, 2026-12-31): in thousandths of kg/cm².
+    struct Air {
+        std::int32_t starts = 6500; // the compressor starts under it ...
+        std::int32_t full = 7500;   // ... and stops at it
+        std::int32_t closes = 5000; // under it the hump signal closes by itself
+        std::int32_t lift = 0;      // a retarder raised takes so much; 0: all of them at once take 1 kg/cm²
+        std::int32_t refill = 20;   // a second, by the compressor
+        friend bool operator==(const Air&, const Air&) = default;
+    };
+    // How fast a cut may come to the cars that stand on its track, tenths of km/h: as a rule, and what the ДСПГ is
+    // told of (a hump's dispatcher, 2026-12-31).
+    struct Join {
+        std::int32_t most = 30;
+        std::int32_t limit = 50;
+        friend bool operator==(const Join&, const Join&) = default;
+    };
+    StationId station = StationId::none;
+    std::int8_t dir = +1; // the way the cuts roll
+    SwitchId head = SwitchId::none;      // the first switch past the slope: which bunch
+    SectionId gate = SectionId::none;    // a cut on it has gone: the programme moves on
+    std::vector<Approach> approaches;
+    std::vector<Track> tracks;
+    std::vector<Brake> brakes; // by position, then by track
+    // The switches past the hump signals down to the tracks: thrown fast, and back by themselves where they do not
+    // get there (Settings::hump_throw, hump_return).
+    std::vector<SwitchId> tree;
+    // Whose console they are on: the switches, the signals and the sections from the approach tracks to the signals
+    // past the yard's tracks.
+    std::vector<SwitchId> switches;
+    std::vector<SignalId> signals;
+    std::vector<SectionId> sections;
+    Air air;
+    Join join;
+    // How fast a train the server drives is pushed under the hump signal's slow, normal and fast light, tenths of km/h; 0:
+    // not said. The server's own, as `join`: a console is told by HumpView::push.
+    std::array<std::int32_t, 3> push{};
+    // ... true: evenly; false: it holds back behind each cut let go till that is 10 m away, as a train stops short of others.
+    bool push_even = false;
+    // Between two cuts, tenths of a second: the one behind comes to a switch where their ways part, or to a retarder
+    // both need, so long after the one ahead has left it. A hump's switch goes over in 0.6 s, a retarder rises in 0.3 s.
+    std::int32_t interval = 30;
+    friend bool operator==(const Hump&, const Hump&) = default;
+};
+
+// A group signal (групповой светофор; group_signals.hpp): one mast in a throat for several tracks with none of their own
+// that way. The dispatcher picks the track the train leaves from; the switches between that track and the mast are then
+// set, checked and locked with the route and let go behind the train, and the mast has the track's number while it is
+// open. A route from it with no track picked is what it was before there were group signals.
+struct GroupSignal {
+    struct Way { // from one of its tracks up to it: the best one, as a route's main way is picked
+        SectionId track = SectionId::none;
+        std::int8_t dir = +1;                // the way the train runs over its first edge
+        std::vector<SectionId> sections;     // in the train's order; the track is not one of them
+        std::vector<SwitchSetting> switches; // the way's, then the flank ones of its crossovers
+        std::vector<std::uint32_t> path;     // its edges
+        bool train = false;                  // for its train routes: the track has no exit signal of its own
+        bool shunting = false;               // for its shunting routes: it has no shunting one
+        // What it has on it and beside it, by its own sections, as a route has (crossings_of, roads_of, guards_of,
+        // beside_of). Found by set_groups(), not written.
+        std::vector<CrossingPass> crossings;
+        std::vector<RoadPass> roads;
+        std::vector<RouteGuard> guards;
+        std::vector<RouteBeside> beside;
+        [[nodiscard]] bool of(const RouteKind kind) const noexcept { return kind == RouteKind::train ? train : shunting; }
+    };
+    SignalId signal = SignalId::none;
+    std::vector<Way> ways; // by the tracks' numbers
+    // From this track for a route of the kind; null: it is none of the signal's.
+    [[nodiscard]] const Way* from(const SectionId track, const RouteKind kind) const {
+        for (const auto& w : ways)
+            if (w.track == track && w.of(kind)) return &w;
+        return nullptr;
+    }
+};
+
 struct Infrastructure {
     std::vector<Node> nodes;
     std::vector<Edge> edges;
@@ -359,6 +560,19 @@ struct Infrastructure {
     // The level crossings, in the order the consoles' diagrams number them (diagram::LevelCrossing::id). Not in
     // the hash: a console before rules 22 does not read them, it is told their states another way.
     std::vector<RoadCrossing> road_crossings;
+    // The joints that do not clear. Not in the hash: a console before rules 28 does not read them.
+    std::vector<TightJoint> tight;
+    // The masts of the four-aspect blocks (четырёхзначная автоблокировка, АБ-4): each says with one yellow and one green
+    // that two blocks past it are free and no more. Only the lights hang on it, so it is not in the hash. A real route's:
+    // only with RouteBuildOptions::four_aspects, else none.
+    std::vector<SignalId> four_aspect;
+    // Its author's own: not in the hash either, a program before level 13 (session.hpp) does not read it and is told of
+    // the refusals in older words.
+    AuthorRules author;
+    // The hump yards. Not in the hash: a console before level 14 does not read them and has the station as it was.
+    std::vector<Hump> humps;
+    // The group signals. Not in the hash either: a console before level 14 sets their routes as it did.
+    std::vector<GroupSignal> groups;
     std::vector<VariantPoint> variants; // by station, each station's from В1; from the routes, not in the hash
 
     [[nodiscard]] const Section& at(SectionId id) const { return sections[ix(id)]; }
@@ -369,6 +583,22 @@ struct Infrastructure {
     [[nodiscard]] const Stretch& at(StretchId id) const { return stretches[ix(id)]; }
     [[nodiscard]] const RoadCrossing& at(RoadId id) const { return road_crossings[ix(id)]; }
 
+    // The station's hump yard; null: it has none.
+    [[nodiscard]] const Hump* hump_of(StationId station) const;
+    // Sets them on an infrastructure finished already: they change neither its routes nor its hash.
+    void set_humps(std::vector<Hump> given);
+    // Is a switch one of a hump's (Hump::tree).
+    [[nodiscard]] bool hump_switch(const SwitchId id) const { return ix(id) < hump_switch_.size() && hump_switch_[ix(id)]; }
+
+    // The group signal a mast is; null: it is an ordinary one.
+    [[nodiscard]] const GroupSignal* group_of(SignalId signal) const;
+    // The way a route from a group signal has before it, from the track its train leaves (GroupSignal::Way); null: the
+    // signal is none, the track is not one of its, or the two do not go together: the way and the route want a switch
+    // each its own way, or run over one section.
+    [[nodiscard]] const GroupSignal::Way* lead_of(RouteId route, SectionId track) const;
+    // Sets them on an infrastructure finished already: they change neither its routes nor its hash.
+    void set_groups(std::vector<GroupSignal> given);
+
     // By key ("Берёзово:Н"); none when there is none.
     [[nodiscard]] SectionId section(std::string_view key) const;
     [[nodiscard]] SwitchId sw(std::string_view key) const;
@@ -376,6 +606,8 @@ struct Infrastructure {
     [[nodiscard]] RouteId route(std::string_view key) const;
     [[nodiscard]] StationId station(std::string_view name) const;
     [[nodiscard]] StretchId stretch(std::string_view name) const;
+    // Every stretch with an end at the station: its left and right ones, then a junction station's others.
+    [[nodiscard]] std::vector<StretchId> stretches_of(StationId station) const;
 
     // The signal at a node for trains running `dir`; none when there is none.
     [[nodiscard]] SignalId signal_at(std::uint32_t node, int dir) const;
@@ -399,7 +631,7 @@ struct Infrastructure {
     void find_turns();
 
     // The routes that start at a signal, in the table's order (the main way between two ends
-    // before its variants).
+    // before its variants). One its author has switched off is not among them, nor is it found by find_route().
     [[nodiscard]] std::span<const RouteId> routes_from(SignalId start) const;
     // The route a dispatcher means by a start and an end (a signal or a section; the other none):
     // of several ways the main one, with the fewest switches on the minus. Null when there is none.
@@ -415,12 +647,34 @@ struct Infrastructure {
     [[nodiscard]] std::span<const CrossingPass> crossings_of(RouteId id) const;
     // The level crossings it runs over, in the train's order (the same).
     [[nodiscard]] std::span<const RoadPass> roads_of(RouteId id) const;
+    // The switches off its way that keep other moves from it: the trap switches of the tracks that join it (finish()
+    // finds them on the graph; not written, not in the hash).
+    [[nodiscard]] std::span<const RouteGuard> guards_of(RouteId id) const;
+    // Is a switch a flank one of any route, or of a group signal's way.
+    [[nodiscard]] bool guard(const SwitchId id) const { return ix(id) < guard_.size() && guard_[ix(id)]; }
+    // The sections beside its way that are to be free for it (Infrastructure::tight).
+    [[nodiscard]] std::span<const RouteBeside> beside_of(RouteId id) const;
     // Does a train turn off at a switch set so: over its minus, but for a trap switch whose minus is the straight way.
     [[nodiscard]] bool diverges(const SwitchId id, const bool minus) const { return minus != switches[ix(id)].straight_minus; }
     // How many switches of its path a route turns off at.
     [[nodiscard]] std::uint32_t diverging_of(const Route& route) const;
     // Sets road_crossings on an infrastructure finished already: they change neither its routes nor its hash.
     void set_road_crossings(std::vector<RoadCrossing> crossings);
+    // ... and its author's rules, which change what is found by the routes (routes_from, guards_of) but not them.
+    void set_author(AuthorRules rules);
+    // What its author said of a route; null: nothing.
+    [[nodiscard]] const AuthorRules::OfRoute* author_of(RouteId id) const;
+    [[nodiscard]] bool switched_off(const RouteId id) const {
+        const auto* of = author_of(id);
+        return of && of->off;
+    }
+    // The route between two ends where find_route() finds none for its author has switched it off; none: there is no such.
+    [[nodiscard]] RouteId switched_off_between(SignalId start, SignalId end_signal, SectionId end_section, RouteKind kind) const;
+    // The flank switches found for a route by the track alone, whatever its author has added and taken off.
+    [[nodiscard]] std::span<const RouteGuard> guards_found(RouteId id) const;
+    // His bans on the signal's opening by this route, in the order of AuthorRules::bans.
+    [[nodiscard]] std::span<const BanId> bans_of(RouteId id) const;
+    [[nodiscard]] const AuthorRules::Ban& at(const BanId id) const { return author.bans[ix(id)]; }
 
     // Fills the lookups and the hash; the builder calls it last.
     void finish();
@@ -428,6 +682,11 @@ struct Infrastructure {
 private:
     void find_blocks(); // Signal::through, block and block_next, Route::block and block_signal
     void find_roads();
+    void find_guards(); // flanks.cpp
+    void find_beside();
+    void find_leads(); // group_signals.cpp: what the group signals' ways have on them and beside them
+    void index_routes(); // routes_from_, routes_by_start_
+    void find_bans();
     std::map<std::string, std::uint32_t, std::less<>> section_keys_, switch_keys_, signal_keys_, route_keys_, station_keys_,
         stretch_keys_;
     std::map<std::uint64_t, SignalId> signals_at_;
@@ -435,6 +694,12 @@ private:
     std::vector<RouteId> routes_by_start_;
     std::vector<std::vector<CrossingPass>> crossings_of_; // by route
     std::vector<std::vector<RoadPass>> roads_of_;         // by route; empty: the line has no level crossings
+    std::vector<std::vector<RouteGuard>> guards_of_;      // by route; empty: the line has no trap switches
+    std::vector<bool> guard_;                             // by switch
+    std::vector<bool> hump_switch_;                       // by switch; empty: the line has no hump
+    std::vector<std::vector<RouteBeside>> beside_of_;     // by route; empty: every joint clears
+    std::map<RouteId, std::vector<RouteGuard>> guards_found_; // of the routes whose author has a word on them
+    std::vector<std::vector<BanId>> bans_of_;             // by route; empty: there are none
 };
 
 // The route's signal shows two yellows for it (the upper one flashing with the next signal open): a

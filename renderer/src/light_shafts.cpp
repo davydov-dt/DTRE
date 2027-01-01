@@ -1,13 +1,19 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/renderer/light_shafts.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
 #include <algorithm>
 #include <array>
 #include <string>
+#include <utility>
 
 #include <glm/geometric.hpp>
 
 #include <openrts/renderer/gpu_pass_timer.hpp>
+#include <openrts/renderer/lamp_air.hpp>
 #include <openrts/renderer/scene_effects.hpp>
 #include "shader_code.hpp"
 #include "shader_loops.hpp"
@@ -28,7 +34,7 @@ struct ShaftUniform {
     glm::vec4 sizes{};
     glm::vec4 march{};
     glm::vec4 beams[12]{}; // each: apex + reach, axis + tangent, colour
-    glm::vec4 beam{};      // x: beams, y: the air's scattering (per metre)
+    glm::vec4 beam{};      // x: beams, y: the air's scattering (per metre), z: the air's for the lamps in it
     glm::vec4 history{};   // x: 1 with the last frame's shafts and the motion, y: the history's weight
 };
 
@@ -76,6 +82,16 @@ struct LightShaftRenderer::Impl {
     WGPURenderPipeline blur_x = nullptr;
     WGPURenderPipeline blur_y = nullptr;
     WGPURenderPipeline up = nullptr;
+    // The lamps' light in the air (lamp_air.hpp), made when first asked for:
+    // group 0 as the others' and the lamps, the copy they are added to, the
+    // lamps' rectangles.
+    WGPUBindGroupLayout lamp_layout = nullptr;
+    WGPURenderPipeline copy = nullptr;
+    WGPURenderPipeline lamp = nullptr;
+    WGPUBuffer lamps = nullptr;
+    WGPUBuffer rects = nullptr;
+    bool lamps_tried = false;
+    LampAirStats lamp_stats;
     WGPUBuffer uniform = nullptr;
     Image a, b;
     // The frame's shafts, this one's and the last one's in turn (`current`
@@ -91,8 +107,11 @@ struct LightShaftRenderer::Impl {
         b.release();
         for (auto& f : full) f.release();
         still.release();
-        for (auto* p : {march, blur_x, blur_y, up})
+        for (auto* p : {march, blur_x, blur_y, up, copy, lamp})
             if (p) wgpuRenderPipelineRelease(p);
+        for (auto* buffer : {lamps, rects})
+            if (buffer) wgpuBufferRelease(buffer);
+        if (lamp_layout) wgpuBindGroupLayoutRelease(lamp_layout);
         if (uniform) wgpuBufferRelease(uniform);
         if (sampler) wgpuSamplerRelease(sampler);
         if (effects_layout) wgpuBindGroupLayoutRelease(effects_layout);
@@ -122,6 +141,109 @@ struct LightShaftRenderer::Impl {
         wgpuPipelineLayoutRelease(pipeline_layout);
         wgpuShaderModuleRelease(shader);
         return made;
+    }
+
+    // The lamps' pipelines, at the first lamp drawn; false when they cannot be made.
+    [[nodiscard]] bool ensure_lamps() {
+        if (lamps_tried) return copy && lamp && lamps && rects;
+        lamps_tried = true;
+        std::array<WGPUBindGroupLayoutEntry, 4> entries{};
+        entries[0].binding = 0;
+        entries[0].visibility = WGPUShaderStage_Fragment;
+        entries[0].buffer.type = WGPUBufferBindingType_Uniform;
+        entries[0].buffer.minBindingSize = sizeof(ShaftUniform);
+        entries[1].binding = 1;
+        entries[1].visibility = WGPUShaderStage_Fragment;
+        entries[1].texture.sampleType = WGPUTextureSampleType_Depth;
+        entries[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        entries[2].binding = 2;
+        entries[2].visibility = WGPUShaderStage_Fragment;
+        entries[2].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+        entries[2].texture.viewDimension = WGPUTextureViewDimension_2D;
+        entries[3].binding = 3;
+        entries[3].visibility = WGPUShaderStage_Fragment;
+        entries[3].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        entries[3].buffer.minBindingSize = sizeof(LampInAir);
+        const WGPUBindGroupLayoutDescriptor layout_descriptor{.entryCount = entries.size(), .entries = entries.data()};
+        lamp_layout = wgpuDeviceCreateBindGroupLayout(device, &layout_descriptor);
+        const WGPUBufferDescriptor lamp_buffer{.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, .size = lamps_in_air_most * sizeof(LampInAir)};
+        lamps = wgpuDeviceCreateBuffer(device, &lamp_buffer);
+        const WGPUBufferDescriptor rect_buffer{.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, .size = lamps_in_air_most * sizeof(glm::vec4)};
+        rects = wgpuDeviceCreateBuffer(device, &rect_buffer);
+        if (!lamp_layout || !lamps || !rects) return false;
+        const std::string code = std::string(detail::shader_code("common/effects_struct")) + detail::shader_code("common/mist") + detail::shader_code("effects/light_shafts_common")
+            + detail::shader_code("effects/light_shafts_lamps");
+        copy = pipeline(code, "fs_copy", false, lamp_layout);
+        const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {.data = code.c_str(), .length = code.size()}};
+        const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain, .label = wgsl_name("lamps in the air")};
+        const auto shader = detail::create_own_shader_module(device, &shader_descriptor);
+        if (!shader) return false;
+        const WGPUBindGroupLayout layouts[] = {lamp_layout, effects_layout};
+        const WGPUPipelineLayoutDescriptor pipeline_descriptor{.bindGroupLayoutCount = 2, .bindGroupLayouts = layouts};
+        const auto pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pipeline_descriptor);
+        // Added to what is there; the distances (alpha) kept.
+        const WGPUBlendState added{
+            .color = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_One},
+            .alpha = {.operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_One},
+        };
+        const WGPUColorTargetState target{.format = shaft_format,
+                                          .blend = &added,
+                                          .writeMask = WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue};
+        const WGPUFragmentState fragment{.module = shader, .entryPoint = wgsl_name("fs_lamp"), .targetCount = 1, .targets = &target};
+        const WGPUVertexAttribute rect{.format = WGPUVertexFormat_Float32x4, .offset = 0, .shaderLocation = 0};
+        const WGPUVertexBufferLayout rect_layout{
+            .stepMode = WGPUVertexStepMode_Instance, .arrayStride = sizeof(glm::vec4), .attributeCount = 1, .attributes = &rect};
+        const WGPURenderPipelineDescriptor descriptor{
+            .label = wgsl_name("lamps in the air"),
+            .layout = pipeline_layout,
+            .vertex = {.module = shader, .entryPoint = wgsl_name("vs_lamp"), .bufferCount = 1, .buffers = &rect_layout},
+            .primitive = {.topology = WGPUPrimitiveTopology_TriangleList},
+            .multisample = {.count = 1, .mask = ~0u},
+            .fragment = &fragment,
+        };
+        lamp = wgpuDeviceCreateRenderPipeline(device, &descriptor);
+        wgpuPipelineLayoutRelease(pipeline_layout);
+        wgpuShaderModuleRelease(shader);
+        return copy && lamp;
+    }
+
+    // The image marched (`from`) into `to` with the lamps' light added.
+    void lamp_pass(const WGPUCommandEncoder encoder, const WGPUTextureView depth, const WGPUTextureView from, const WGPUTextureView to,
+                   const WGPUBindGroup effects, const std::uint32_t count) const {
+        std::array<WGPUBindGroupEntry, 4> entries{};
+        entries[0].binding = 0;
+        entries[0].buffer = uniform;
+        entries[0].size = sizeof(ShaftUniform);
+        entries[1].binding = 1;
+        entries[1].textureView = depth;
+        entries[2].binding = 2;
+        entries[2].textureView = from;
+        entries[3].binding = 3;
+        entries[3].buffer = lamps;
+        entries[3].size = lamps_in_air_most * sizeof(LampInAir);
+        const WGPUBindGroupDescriptor group_descriptor{.layout = lamp_layout, .entryCount = entries.size(), .entries = entries.data()};
+        const auto own = wgpuDeviceCreateBindGroup(device, &group_descriptor);
+        const WGPURenderPassColorAttachment colour{
+            .view = to,
+            .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = WGPULoadOp_Clear,
+            .storeOp = WGPUStoreOp_Store,
+            .clearValue = {0.0, 0.0, 0.0, 0.0},
+        };
+        const auto timestamps = render_pass_timestamps(GpuPass::lamp_air);
+        const WGPURenderPassDescriptor descriptor{
+            .colorAttachmentCount = 1, .colorAttachments = &colour, .timestampWrites = timestamps ? &*timestamps : nullptr};
+        const auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, own, 0, nullptr);
+        wgpuRenderPassEncoderSetPipeline(pass, copy);
+        wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+        wgpuRenderPassEncoderSetPipeline(pass, lamp);
+        wgpuRenderPassEncoderSetBindGroup(pass, 1, effects, 0, nullptr);
+        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, rects, 0, count * sizeof(glm::vec4));
+        wgpuRenderPassEncoderDraw(pass, 6, count, 0, 0);
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+        if (own) wgpuBindGroupRelease(own);
     }
 
     [[nodiscard]] WGPUBindGroup group(const WGPUTextureView depth, const WGPUTextureView input) const {
@@ -229,7 +351,8 @@ LightShaftRenderer::LightShaftRenderer(const WGPUDevice device) : impl_(std::mak
     const WGPUBufferDescriptor buffer{.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, .size = sizeof(ShaftUniform)};
     impl.uniform = wgpuDeviceCreateBuffer(device, &buffer);
     if (!impl.layout || !impl.up_layout || !impl.sampler || !impl.still.view || !impl.effects_layout || !impl.uniform) return;
-    const std::string march = std::string(detail::shader_code("common/effects_struct")) + detail::shader_code("effects/light_shafts_common") + detail::shader_code("effects/light_shafts_march");
+    const std::string march = std::string(detail::shader_code("common/effects_struct")) + detail::shader_code("effects/light_shafts_common") + detail::shader_code("effects/sun_in_air")
+        + detail::shader_code("effects/light_shafts_march");
     const std::string filter = std::string(detail::shader_code("effects/light_shafts_common")) + detail::shader_code("effects/light_shafts_filter");
     const std::string up = std::string(detail::shader_code("effects/light_shafts_common")) + detail::shader_code("effects/light_shafts_up");
     impl.march = impl.pipeline(march, "fs_march", true);
@@ -244,6 +367,8 @@ WGPUTexture LightShaftRenderer::texture() const noexcept {
     return impl_->full[impl_->current].texture;
 }
 
+LightShaftRenderer::LampAirStats LightShaftRenderer::lamp_air() const noexcept { return impl_->lamp_stats; }
+
 bool LightShaftRenderer::ready() const noexcept {
     const auto& impl = *impl_;
     return impl.march && impl.blur_x && impl.blur_y && impl.up && impl.uniform;
@@ -254,6 +379,22 @@ WGPUTextureView LightShaftRenderer::render(const WGPUCommandEncoder encoder, con
     auto& impl = *impl_;
     if (!ready() || !effects || !depth || frame.width == 0 || frame.height == 0) return nullptr;
     const std::uint32_t half_w = (std::max)((frame.width + 1) / 2, 1u), half_h = (std::max)((frame.height + 1) / 2, 1u);
+    const auto in_air = lamps_in_air(frame.lamps, {.view = frame.view,
+                                                   .projection = frame.projection,
+                                                   .eye = frame.eye,
+                                                   .width = half_w,
+                                                   .height = half_h,
+                                                   .air = frame.air,
+                                                   .mist = frame.mist,
+                                                   .air_strength = frame.air_strength,
+                                                   .strength = frame.lamp_strength,
+                                                   .daylight = frame.daylight});
+    const bool lamps = in_air.any() && impl.ensure_lamps();
+    impl.lamp_stats = {lamps ? in_air.lamps.size() : 0, lamps ? in_air.covered : 0.0f};
+    if (!lamps && !(frame.strength > 0.0f) && !frame.beams.any()) {
+        impl.had_last = false; // nothing lights the air: no pass at all
+        return nullptr;
+    }
     impl.a.ensure(impl.device, half_w, half_h, "light shafts a");
     impl.b.ensure(impl.device, half_w, half_h, "light shafts b");
     const bool same_size = impl.full[0].width == frame.width && impl.full[0].height == frame.height;
@@ -292,20 +433,31 @@ WGPUTextureView LightShaftRenderer::render(const WGPUCommandEncoder encoder, con
         u.beams[k * 3 + 1] = glm::vec4{b.axis, b.tangent};
         u.beams[k * 3 + 2] = glm::vec4{b.colour, 0.0f};
     }
-    u.beam = glm::vec4{frame.beams.air > 0.0f ? static_cast<float>(beams) : 0.0f, frame.beams.air, 0.0f, 0.0f};
+    u.beam = glm::vec4{frame.beams.air > 0.0f ? static_cast<float>(beams) : 0.0f, frame.beams.air, frame.air, frame.air_strength};
     // 0.9 of the last: about ten frames, more than the jitter's 8 phases.
     u.history = glm::vec4{history ? 1.0f : 0.0f, 0.9f, 0.0f, 0.0f};
     if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
         wgpuQueueWriteBuffer(queue, impl.uniform, 0, &u, sizeof(u));
+        if (lamps) {
+            wgpuQueueWriteBuffer(queue, impl.lamps, 0, in_air.lamps.data(), in_air.lamps.size() * sizeof(LampInAir));
+            wgpuQueueWriteBuffer(queue, impl.rects, 0, in_air.rects.data(), in_air.rects.size() * sizeof(glm::vec4));
+        }
         wgpuQueueRelease(queue);
     }
+    // Marched into a; with lamps in the air on into b with their light, the
+    // two blurs then the other way round.
     const auto march_group = impl.group(depth, impl.b.view);
-    const auto blur_x_group = impl.group(depth, impl.a.view);
-    const auto blur_y_group = impl.group(depth, impl.b.view);
-    const auto up_group = impl.up_group(depth, impl.a.view, impl.full[impl.current].view, frame.motion ? frame.motion : impl.still.view);
     impl.pass(encoder, impl.a.view, impl.march, march_group, effects, true);
-    impl.pass(encoder, impl.b.view, impl.blur_x, blur_x_group, nullptr, false);
-    impl.pass(encoder, impl.a.view, impl.blur_y, blur_y_group, nullptr, false);
+    auto from = impl.a.view, other = impl.b.view;
+    if (lamps) {
+        impl.lamp_pass(encoder, depth, from, other, effects, static_cast<std::uint32_t>(in_air.lamps.size()));
+        std::swap(from, other);
+    }
+    const auto blur_x_group = impl.group(depth, from);
+    const auto blur_y_group = impl.group(depth, other);
+    const auto up_group = impl.up_group(depth, from, impl.full[impl.current].view, frame.motion ? frame.motion : impl.still.view);
+    impl.pass(encoder, other, impl.blur_x, blur_x_group, nullptr, false);
+    impl.pass(encoder, from, impl.blur_y, blur_y_group, nullptr, false);
     impl.pass(encoder, impl.full[now].view, impl.up, up_group, nullptr, false);
     for (auto* g : {march_group, blur_x_group, blur_y_group, up_group})
         if (g) wgpuBindGroupRelease(g);

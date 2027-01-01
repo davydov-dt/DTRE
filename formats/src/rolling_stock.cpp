@@ -1,4 +1,8 @@
-﻿#include <openrts/formats/rolling_stock.hpp>
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include <openrts/formats/rolling_stock.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +13,7 @@
 
 #include <openrts/core/virtual_path.hpp>
 
+#include "mirror_word.hpp"
 #include "rts_text.hpp"
 
 namespace openrts::formats {
@@ -324,6 +329,17 @@ std::vector<CarAttach> read_attached(const std::string_view text, const TextRang
         const auto shown = values(text, "shown", block).token();
         one.shown = shown == "outside" ? CarAttach::Shown::outside : shown == "inside" ? CarAttach::Shown::inside : CarAttach::Shown::always;
         out.push_back(std::move(one));
+    }
+    return out;
+}
+
+// The mirrors said by hand (CarMirror).
+std::vector<CarMirror> read_mirrors(const std::string_view text, const TextRange wagon) {
+    std::vector<CarMirror> out;
+    for (const auto& block : blocks(text, "ortsmirror", wagon)) {
+        if (out.size() >= most_mirror_marks) break;
+        auto one = detail::read_mirror(text, block);
+        if (one && std::none_of(out.begin(), out.end(), [&](const CarMirror& other) { return other.about(*one); })) out.push_back(std::move(*one));
     }
     return out;
 }
@@ -712,6 +728,7 @@ WagonDefinition parse_wagon(const std::string_view bytes) {
     wagon.freight_shape = values(t, "freightanim").token();
     if (auto place = values(t, "ortsfreightanimplace"); place.found()) wagon.freight_place = read_place(place);
     wagon.attached = read_attached(t, *block, bytes);
+    wagon.mirrors = read_mirrors(t, *block);
 
     auto size = values(t, "size");
     wagon.width = static_cast<float>(size.atof());
@@ -1334,6 +1351,30 @@ std::string write_attach(const CarAttach& attach) {
     if (!attach.model.empty()) out += " Model ( " + quoted(attach.model) + " )";
     if (attach.shown != CarAttach::Shown::always) out += attach.shown == CarAttach::Shown::outside ? " Shown ( outside )" : " Shown ( inside )";
     return out + " )";
+}
+
+bool CarMirror::about(const CarMirror& other) const {
+    if (core::fold_case(node) != core::fold_case(other.node) || at.has_value() != other.at.has_value()) return false;
+    if (!at) return true;
+    for (std::size_t i = 0; i < at->size(); ++i)
+        if (std::fabs((*at)[i] - (*other.at)[i]) > 0.0015f) return false;
+    return true;
+}
+
+std::string write_mirror(const CarMirror& mirror) {
+    std::string out = "ORTSMirror ( \"";
+    for (const char c : mirror.node)
+        if (c != '"') out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    out += '"';
+    if (mirror.at) {
+        char buffer[64];
+        for (const float value : *mirror.at) {
+            const auto done = std::to_chars(buffer, buffer + sizeof buffer, std::round(value * 1000.0f) / 1000.0f + 0.0f, std::chars_format::fixed);
+            out += ' ';
+            out.append(buffer, done.ptr);
+        }
+    }
+    return out + (mirror.mirror ? " )" : " not )");
 }
 
 std::string set_override_distributor(const std::string_view text, const BrakeDistributor distributor) {

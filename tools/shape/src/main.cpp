@@ -1,6 +1,14 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-shape: MSTS / RTS shapes for artists (PBR stage 4, docs/pbr-materials.md).
 //
 //   openrts-shape export <file.s> [--out <folder>]
+//   openrts-shape mirrors <file.s, or the installation's folder>
+//
+// mirrors: the side mirrors openRTS finds in the shape, or in every shape of
+// the installation's trains (assets/mirror_faces.hpp), a line each.
 //
 // The shape's nearest distance level as glTF 2.0 (<name>.gltf, <name>.bin and
 // its textures as PNG) to paint in Substance Painter or Blender: a node per
@@ -31,7 +39,8 @@
 #include <string>
 #include <vector>
 
-
+#include <openrts/assets/mirror_faces.hpp>
+#include <openrts/assets/model_loader.hpp>
 #include <openrts/core/core.hpp>
 #include <openrts/core/installation.hpp>
 #include <openrts/core/json5.hpp>
@@ -67,7 +76,58 @@ void usage() {
                  "  material files select it by in its extras (docs/pbr-materials.md).\n"
                  "openrts-shape export-tree <folder> [--out-root <folder>] [--resume] [--list <file>] [--shard <i> <n>]\n"
                  "  Every .s under the folder as glTF (beside it, or mirrored under --out-root), referring to the\n"
-                 "  .ktx2 beside its textures. --list names the shapes (relative to the root) instead.\n";
+                 "  .ktx2 beside its textures. --list names the shapes (relative to the root) instead.\n"
+                 "openrts-shape mirrors <file.s or the installation's folder>\n"
+                 "  The side mirrors openRTS finds in the shape, or in all the trains' shapes (docs/car-editor.md).\n";
+}
+
+// `mirrors`: what openRTS takes for mirrors, a line a face; its node, its
+// middle and the way it looks (the car's space), its size.
+[[nodiscard]] int list_mirrors(const fs::path& at) {
+    std::error_code error;
+    const auto absolute = fs::absolute(at, error);
+    const bool one = fs::is_regular_file(absolute, error);
+    const auto root = one ? core::find_installation_root(absolute.parent_path()) : std::optional(absolute);
+    if (!root) {
+        std::cerr << "openrts-shape: " << utf8(absolute) << " is not in an installation\n";
+        return 1;
+    }
+    core::Vfs vfs;
+    core::mount_installation(vfs, *root, core::load_installation_config(*root));
+    std::vector<core::VirtualPath> shapes;
+    if (one) {
+        if (const auto path = core::VirtualPath::parse(utf8(fs::relative(absolute, *root, error)))) shapes.push_back(*path);
+    } else {
+        const auto trains = core::VirtualPath::parse("TRAINS/TRAINSET");
+        for (const auto& folder : vfs.list(*trains)) {
+            if (!folder.directory) continue;
+            for (const auto& entry : vfs.list(folder.path))
+                if (!entry.directory && core::fold_case(entry.path.extension()) == ".s") shapes.push_back(entry.path);
+        }
+    }
+    std::set<std::string> folders;
+    std::size_t with = 0, faces = 0;
+    for (const auto& path : shapes) {
+        auto loaded = assets::load_msts_shape(vfs, path);
+        if (!loaded.model.ok()) {
+            if (one) std::cerr << "openrts-shape: " << loaded.model.error << '\n';
+            continue;
+        }
+        const auto found = assets::mirror_faces(loaded.model);
+        if (found.empty()) continue;
+        ++with;
+        faces += found.size();
+        folders.insert(path.parent().key());
+        for (const auto& face : found) {
+            char line[256];
+            std::snprintf(line, sizeof line, "\t%.3f %.3f %.3f\t%.3f %.3f %.3f\t%.4f\t%zu\t%s", face.centre[0], face.centre[1], face.centre[2], face.normal[0],
+                          face.normal[1], face.normal[2], face.area, face.points.size() / 3, face.own_node ? "part" : "glass alone");
+            std::cout << path.str() << '\t' << face.name << line << '\n';
+        }
+        if (const auto parted = assets::part_mirrors(loaded.model, found)) std::cout << path.str() << "\t" << parted << " of these nodes hold more than mirrors: the rest goes to a node of its own\n";
+    }
+    std::cout << shapes.size() << " shapes, " << with << " with mirrors, " << faces << " faces, " << folders.size() << " folders\n";
+    return 0;
 }
 
 // Where an image of a shape is: beside it, its TEXTURES, its parent's TEXTURES.
@@ -907,6 +967,7 @@ int main(int argc, char** argv) {
         }
         return export_tree(from_utf8(args[1]), out_root, resume, shard_index, shard_count, list_file);
     }
+    if (args[0] == "mirrors" && args.size() == 2) return list_mirrors(from_utf8(args[1]));
     if (args[0] != "export" || args.size() < 2) {
         usage();
         return 1;

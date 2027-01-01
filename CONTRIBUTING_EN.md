@@ -120,6 +120,14 @@ permissions in [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md). By sending a
 pull request you agree that your contribution is distributed on the same
 terms, those permissions included.
 
+Every source file (`.c`, `.cpp`, `.h`, `.hpp`, `.wgsl`) begins with a
+header: the repository's address, the copyright, the licence. Begin a new
+file with the same three lines as the ones beside it: the test
+`openrts.source_headers` names the files without them. Do not take other
+people's headers away. [AUTHORS](AUTHORS) lists those whose code is in the
+project; to be there under another name, or not at all, say so in the pull
+request.
+
 ## Forks
 
 The GPL allows forks. Under GPL v3 (section 5a) a modified version must be

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The editor's Assets window (stage 1.11): the game's files as the VFS
@@ -13,6 +17,7 @@
 #include <vector>
 
 #include "asset_tiles.hpp"
+#include "graph_kind.hpp"
 
 #include <openrts/editor/host.hpp>
 #include <openrts/project/references.hpp>
@@ -106,6 +111,11 @@ struct AssetsBrowser {
     // A shared material of the project (its path in Content/) opened in the
     // Materials window: a double click, its menu.
     std::function<void(const std::string& source)> open_material;
+    // A graph (graph_kind.hpp) opened in the graph window: a double click,
+    // its menu; its path in Content/, or in the game's files (`game`).
+    std::function<void(const std::string& path, bool game)> open_graph;
+    // "Create": a new one of a kind in a folder of Content/, `name` to begin with.
+    std::function<void(const GraphKind& kind, const std::string& folder, const std::string& name)> make_graph;
     // The card of a model of another program (asset_import.hpp): its unit,
     // which way is up.
     std::function<void(const std::string& source)> open_import;

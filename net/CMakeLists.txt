@@ -7,6 +7,7 @@ add_library(openrts_net STATIC
     src/connection.cpp
     src/packages.cpp
     src/placement.cpp
+    src/player_figures.cpp
     src/snapshot.cpp
     src/voice.cpp
     src/wire.cpp

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Cargo on cars and the pickups that load them, as RTS does it
@@ -276,7 +280,7 @@ struct PickupStep {
     bool pouring = false;   // bulk falling now (its stream drawn, its sound)
     bool too_fast = false;  // a car in reach outside SpeedRange
     bool unsuitable = false; // a car in reach that cannot take it
-    bool other_cargo = false; // a trestle: a car in reach with none but cargo it does not take (Pickup::takes)
+    bool other_cargo = false; // a car in reach with none but cargo not taken here (Pickup::takes, set_only), or its cargo not loaded here (set_only)
     bool engine = false;    // it fuelled or sanded a locomotive (volume: litres / seconds)
     bool dialog = false;    // a crane / platform with a car standing in reach: its dialog may open
     std::vector<PickupWork> work; // each car served, by its point (in the points' order)
@@ -314,6 +318,13 @@ public:
     PickupStep step(float dt, std::span<PickupCar> cars);
     // The stock after a crane took `mass` of an item (CargoTable's).
     void take(float mass);
+    // Its stock is somebody else's (a works', industry/works.hpp): as much as this now, kg.
+    void set_stock(const float mass) noexcept { stock_ = mass > 0.0f ? mass : 0.0f; }
+    // And its cargoes (a works'): of the poured ones only these are loaded,
+    // emptied or drained here, whatever its file says; nullopt: its file's
+    // word again. A cargo nobody has named is taken as ever, and a
+    // locomotive gets its supplies.
+    void set_only(const std::optional<std::vector<std::uint16_t>>& kinds);
     // Its points: PickupPoints, 1 without them (its origin).
     [[nodiscard]] std::size_t point_count() const noexcept;
     // A point's rate, in PickupCapacity's units: its own (openRTS's
@@ -331,6 +342,10 @@ private:
     formats::PickupDescription description_;
     const formats::CargoKind* cargo_ = nullptr;
     std::vector<std::uint16_t> takes_;
+    std::vector<std::uint16_t> file_takes_; // as its file says, without set_only
+    std::vector<std::uint16_t> drains_;     // a rack's, by set_only; empty: any
+    bool limited_ = false;                  // set_only
+    bool refused_ = false;                  // by it: what the pickup pours
     std::vector<std::string> takes_unknown_;
     PickupState state_ = PickupState::off;
     float stock_ = -1.0f;

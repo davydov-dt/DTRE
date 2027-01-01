@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The sun's shadow cache (2026-11-17): a cascade's working map from the
 // still casters' layer, kept toroidally (each global texel at its place
 // modulo the size), then the moving casters over it; a piece of the layer

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A console's end of a server's line (include/openrts/signalling/sim/remote.hpp).
 
 #include <openrts/signalling/sim/remote.hpp>
@@ -31,8 +35,11 @@ struct RemoteLink::Impl {
     TrainerState trainer;
     std::vector<LineTrain> trains;
     diagram::CrossingStates crossings;
+    CodedLine coding;
     std::optional<DestinationOffer> destinations;
     std::vector<TrainPapers> papers; // not yet taken
+    std::vector<CaseAnswer> case_answers;
+    std::optional<HumpView> hump; // the seat's, a ДСПГ's
     bool seat_pending = false;
     std::string seat_refusal;
     wire::Seated seat;
@@ -174,6 +181,7 @@ void RemoteLink::pump() {
             }
             m.error.clear();
             m.line = std::move(loaded.line);
+            m.coding = {};
             m.me = offer.you;
             m.my_name = std::move(offer.your_name);
             m.trainer_open = offer.trainer;
@@ -189,7 +197,7 @@ void RemoteLink::pump() {
             if (!trainer_from(text, in, m.trainer).empty()) ++m.counts.broken;
             break;
         case T::trains:
-            if (!trains_from(text, in, m.trains, &m.crossings).empty()) ++m.counts.broken;
+            if (!trains_from(text, in, m.trains, &m.crossings, &m.coding).empty()) ++m.counts.broken;
             break;
         case T::destinations: {
             DestinationOffer offer;
@@ -198,6 +206,19 @@ void RemoteLink::pump() {
             break;
         }
         case T::papers: {
+            if (is_case_message(text)) {
+                CaseAnswer answer;
+                if (case_answer_from(text, answer).empty()) m.case_answers.push_back(std::move(answer));
+                else ++m.counts.broken;
+                break;
+            }
+            if (is_hump_message(text)) {
+                // The sorting list is left out while it is the one this console has.
+                auto view = m.hump.value_or(HumpView{});
+                if (hump_view_from(text, in, view).empty()) m.hump = std::move(view);
+                else ++m.counts.broken;
+                break;
+            }
             TrainPapers papers;
             if (papers_from(text, papers).empty()) m.papers.push_back(std::move(papers));
             else ++m.counts.broken;
@@ -216,6 +237,7 @@ void RemoteLink::pump() {
                 break;
             }
             m.seat_pending = false;
+            if (seated.ok || seated.why.empty()) m.hump.reset();
             if (seated.ok) {
                 m.seat_refusal.clear();
                 m.seat = seated;
@@ -288,6 +310,10 @@ const diagram::CrossingStates& RemoteLink::crossings() const {
     return impl_->crossings;
 }
 
+const CodedLine& RemoteLink::coding() const {
+    return impl_->coding;
+}
+
 void RemoteLink::give_number(const NumberAsk& ask) {
     impl_->send(wire::Type::train_number, number_ask_text(ask));
 }
@@ -306,6 +332,22 @@ void RemoteLink::ask_papers(const PapersAsk& ask) {
 
 std::vector<TrainPapers> RemoteLink::take_papers() {
     return std::exchange(impl_->papers, {});
+}
+
+void RemoteLink::ask_hump(const HumpAsk& ask) {
+    impl_->send(wire::Type::papers, hump_ask_text(ask));
+}
+
+const std::optional<HumpView>& RemoteLink::hump() const {
+    return impl_->hump;
+}
+
+void RemoteLink::ask_case(const CaseAsk& ask) {
+    impl_->send(wire::Type::papers, case_ask_text(ask));
+}
+
+std::vector<CaseAnswer> RemoteLink::take_cases() {
+    return std::exchange(impl_->case_answers, {});
 }
 
 void RemoteLink::ask_seat(const wire::SeatAsk& ask) {

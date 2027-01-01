@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The sky seen and the light thrown back by rays (effects/ray_sky_blur's)
 // averaged over the frames, the first part of their denoiser (after it the
 // edge-aware filter, effects/ray_sky_denoise; SVGF, Schied et al. 2017). Two

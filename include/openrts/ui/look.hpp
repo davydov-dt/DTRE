@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's look (docs/editor.md, "The editor's look"): one place
@@ -82,6 +86,7 @@ enum class Icon : unsigned char {
     trash, copy, edit, lock, refresh,
     light, sound, tree, object, map, train, plug, terminal, list, sliders, clock, compass, pin, fullscreen,
     tile, speed_post, crossing, prefab, road,
+    plane, wedge, cylinder, ball, stairs, block, graph,
     count_,
     none = 255,
 };

@@ -363,6 +363,35 @@ user's PC).
    then the numbers and states of those that changed, 6 bytes each. Told only
    by a server with the interlocking on and only to a peer of revision 7: an
    older one closes the crossings by its own rule, as before.
+
+   **Revision 8** also has a wrong signal reported (2026-12-31;
+   `server.md`, "A wrong signal reported"). The server says that it takes
+   such reports as a player joins (`signal_answer`, 47, state `open`); a
+   player sends the signal's item of the track database, his words and the
+   aspect he expected (`signal_report`, 46) and hears whether it is written
+   down (47: `taken` with the signal's name, `refused` with why). Told only
+   by a server with the interlocking on its route and only to a peer of
+   revision 8.
+
+   And the codes in the rails (`rail_codes`, 80; `native-signalling-implementation.md`,
+   "Codes in the rails"): of each train in a zone openRTS lights, the code
+   under its front and its rear. An older peer gets none and reads the
+   signals' aspects, as before.
+
+   And players' figures (`player_body`, 81; `passengers.md`, "What is
+   built"). `player_pos` is the camera's place: it does not say whether the
+   player stands there or flies over the station by the free camera, so a
+   figure could not be drawn by it. A player's openRTS says whether they
+   have a figure, how it stands (standing or walking, seated) and where, on
+   the ground or in a car; the server fills in who and hands it to the
+   players within 2 km. An older peer is told none and shows names, as
+   before; a player of an older openRTS has a name without a figure.
+
+   And the station radio's channel (`radio_channels`, 82; `net.md`, "The
+   station radio's channel"): a client says which of the radio's channels it
+   hears; bit 5 of a voice frame's flags and a radio call's channel 1 are the
+   station radio's, only between peers of revision 8. An older peer has the
+   train radio's alone, as before.
 3. All motion on the server: the driver's client sends its hands, moves
    them at once and draws its own train smoothly from the server's state;
    couplings, contacts, nobody's cars and handovers on the server (6–8). It

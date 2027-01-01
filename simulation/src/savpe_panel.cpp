@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/savpe_panel.hpp>
 
 #include <algorithm>
@@ -5,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
+
+#include <openrts/simulation/signal_reading.hpp>
 
 namespace openrts::simulation {
 
@@ -36,10 +42,14 @@ namespace {
 
 // The locomotive signal's letter: к (К, КЖ), б (Б), ж (Ж), з (З).
 [[nodiscard]] std::u16string signal_letter(const std::uint32_t aspect) {
-    if (aspect <= 1) return u"к";
-    if (aspect == 2) return u"б";
-    if (aspect <= 5) return u"ж";
-    if (aspect <= 7) return u"з";
+    switch (cab_light(aspect)) {
+    case CabLight::red:
+    case CabLight::red_yellow: return u"к";
+    case CabLight::white: return u"б";
+    case CabLight::yellow: return u"ж";
+    case CabLight::green: return u"з";
+    case CabLight::none: break;
+    }
     return {};
 }
 
@@ -395,8 +405,7 @@ void SavpePanel::show(const SavpePanelInputs& in) {
     t[8] = u"*";
     t[9] = u"00:00*";
     if (in.limit > 0.0f) t[10] = kmh(in.limit);
-    // Before the first ПУСК no times either (as without a timetable).
-    if (arrival_.empty() || !in.place || !started()) return;
+    if (arrival_.empty() || !in.place) return;
     const double at = *in.place;
     const bool standing = std::abs(in.speed) < 0.3f;
     double due = -1.0, way = 0.0;
@@ -404,8 +413,14 @@ void SavpePanel::show(const SavpePanelInputs& in) {
     if (standing)
         for (std::size_t i = 0; i < along_.size(); ++i)
             if (at_stop(i, at)) here = i;
+    // The train chosen, at a stop: the time to its departure, ПУСК pressed
+    // there or not (ПУСК shows the way to the next one at once; the time to
+    // it comes once the train has left: a tester, 2026-12-31). Before the
+    // first ПУСК none on the way (as without a timetable).
     if (here) {
         due = departure_[*here];
+    } else if (!started()) {
+        return;
     } else {
         for (std::size_t i = 0; i < along_.size(); ++i)
             if (along_[i] > at) {

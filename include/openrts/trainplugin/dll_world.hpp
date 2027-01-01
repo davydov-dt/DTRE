@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // What a train's DLLs are told of the route each step (docs/car-architecture.md,
@@ -43,6 +47,9 @@ struct DllTrainPlace {
     // Driven from its rear cab (the train runs the other way, RTS train +4
     // bit 0x40): ALSN's signal and the ЭК's map from the rear end.
     bool from_rear = false;
+    // The codes in the rails under its ends, where openRTS's signalling
+    // codes them (signalling/coding.hpp).
+    simulation::RailCodes rails;
     // The farthest RTSGetTrackItems asked for in the last step (5000 m at least).
     float items_wanted = 0.0f;
 };

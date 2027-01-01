@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/traffic.hpp>
 
 #include <algorithm>
@@ -33,6 +37,12 @@ std::string TrafficSettings::problem() const {
 
 TrafficDriver::TrafficDriver(TrafficSettings settings) : settings_(std::move(settings)) {}
 
+namespace {
+// m/s^2, of a train pushed up a hump: it stands behind each cut it lets go, and as quick as on the line it would be
+// close behind that again before it has cleared the first switch.
+constexpr float pushed_acceleration = 0.2f, pushed_deceleration = 0.3f;
+} // namespace
+
 // RTS 0x424488, the TRAFFIC branch. `v` is the speed along the way it runs;
 // the speed it may run at is the least of the route's limit, its maximum
 // and the limits here; of the targets below that, the one needing the
@@ -42,8 +52,8 @@ TrafficDriver::TrafficDriver(TrafficSettings settings) : settings_(std::move(set
 void TrafficDriver::step(const double dt_, Train& train, const TrafficOrders& orders) {
     const auto dt = static_cast<float>(dt_);
     const auto& s = settings_;
-    const float acc = s.acceleration;
-    const float dec = s.braking();
+    const float acc = orders.gently ? (std::min)(s.acceleration, pushed_acceleration) : s.acceleration;
+    const float dec = orders.gently ? (std::min)(s.braking(), pushed_deceleration) : s.braking();
     const float direction = orders.direction >= 0 ? 1.0f : -1.0f;
     const float v = static_cast<float>(train.speed()) * direction;
 
@@ -313,18 +323,27 @@ TrafficOrders traffic_line_orders(const Train& train, const TrafficLine& line, c
     const double look = (std::min)(3000.0, 4.0 * top * top / (2.0 * dec) + 300.0);
 
     bool ended = false;
-    const auto way = way_ahead(*network, *lead, look, ended);
-    if (ended) orders.targets.push_back({0.0f, way.length() - traffic_stop_margin});
-    if (line.end) orders.targets.push_back({0.0f, *line.end - traffic_point_margin});
+    auto way = way_ahead(*network, *lead, look, ended);
+    // An exit on its way: it runs off the map there, nothing past it holds it.
+    double off = std::numeric_limits<double>::infinity();
+    for (const auto& exit : line.exits)
+        for (const auto& span : way.spans) {
+            if (span.node != exit.node || span.forward != exit.forward) continue;
+            const double at = span.forward ? exit.offset - span.from : span.from - exit.offset;
+            if (at >= -0.01 && at <= std::abs(span.to - span.from) + 0.01) off = (std::min)(off, span.start + at);
+        }
+    if (ended && off == std::numeric_limits<double>::infinity()) orders.targets.push_back({0.0f, way.length() - traffic_stop_margin});
+    if (line.end && *line.end < off) orders.targets.push_back({0.0f, *line.end - traffic_point_margin});
     // The signals and posts are its leading end's (Train::leading_end): the
     // end it goes with but while it is still running the other way (turned
     // on the move: it brakes to a stand first).
     if (train.rear_leads() == line.rear_first) {
         if (signals && !settings.ignore_signals) {
             const auto next = signals->ahead(train);
-            if (next.valid && next.aspect <= formats::SignalAspect::stop_and_proceed)
+            const bool matters = next.valid && next.distance < off;
+            if (matters && next.aspect <= formats::SignalAspect::stop_and_proceed)
                 orders.targets.push_back({0.0f, next.distance - traffic_stop_margin});
-            if (next.valid && next.speed > 0.0f) orders.targets.push_back({next.speed * efficiency, next.distance});
+            if (matters && next.speed > 0.0f) orders.targets.push_back({next.speed * efficiency, next.distance});
         }
         if (!settings.ignore_speed_limits) {
             const auto track = limits.evaluate(train, category, look);
@@ -348,9 +367,11 @@ TrafficOrders traffic_line_orders(const Train& train, const TrafficLine& line, c
     }
     if (!trains.empty()) {
         const double reach = 4.0 * speed * speed / (2.0 * dec) + 100.0;
-        if (const auto contact = end_contact(train, !line.rear_first, trains, reach))
+        if (const auto contact = end_contact(train, !line.rear_first, trains, reach); contact && contact->gap < off && !(line.pushes && (contact->other_front ? -1.0 : 1.0) * contact->other->speed() > 0.05))
             orders.targets.push_back({0.0f, contact->gap - traffic_stop_margin, true});
     }
+    if (line.most && (orders.limit < 0.0f || *line.most < orders.limit)) orders.limit = *line.most;
+    orders.gently = line.gently;
     return orders;
 }
 

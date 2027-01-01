@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The car editor's mode (docs/car-editor.md, "The mode in the editor"): one
@@ -92,6 +96,8 @@ public:
     // where in the car that is (past the car: in the plane through its
     // middle, facing the eye).
     [[nodiscard]] std::int32_t part_at(float x, float y) const;
+    // A click there: that part chosen (none there: the whole car).
+    void click(float x, float y);
     [[nodiscard]] glm::vec3 place_at(float x, float y) const;
     // A point there with this model on it ("": the point alone), named after
     // it and chosen; "" done, else why not. `model`: as "Assets" gives it to
@@ -100,7 +106,7 @@ public:
     void new_point();     // with no model yet, at the picture's middle
     void delete_chosen(); // a point: with the model on it
 
-    // car_open, car_tree, car_view, car_place, car_attach; `opened`: a tool opened a car.
+    // car_open, car_tree, car_view, car_place, car_attach, car_mirror; `opened`: a tool opened a car.
     void add_tools(mcp::Endpoint& endpoint, std::function<void(const StockItem&)> opened);
     [[nodiscard]] std::string state_json() const;
     // For the status bar: the car and its chosen part.
@@ -145,6 +151,12 @@ private:
     // The same place in the car, by another node's numbers.
     [[nodiscard]] formats::CarAttach moved_to(const formats::CarAttach& point, const std::string& node) const;
     void point_rows();
+    // The chosen node of the body, or its mirror: what is said of it as a
+    // mirror, by the model or by hand, and the buttons that say it.
+    void mirror_rows();
+    std::string mark_mirror(bool mirror); // "" done
+    std::string unmark_mirror();
+    [[nodiscard]] std::int32_t mirror_node() const; // the chosen one's node of the body (-1: none)
     void place_rows();
     void take_moved();
     void tool_keys();
@@ -205,6 +217,9 @@ private:
     char name_text_[128]{}; // the chosen point's name while it is typed
     std::string name_of_;
     char node_search_[64]{};
+    // Where the click that chose the part met the body: the node, the point
+    // in the car. For a mirror's mark: the face there.
+    std::optional<std::pair<std::int32_t, std::array<float, 3>>> clicked_;
     bool gizmo_over_ = false, gizmo_held_ = false, gizmo_turns_ = false;
     bool eye_held_ = false; // the picture's own drag, the eye's
     glm::mat4 gizmo_from_{1.0f}, gizmo_pivot_{1.0f}, gizmo_now_{1.0f};

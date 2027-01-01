@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The screen's motion of every pixel since the last frame
 // (renderer/motion_vectors.hpp): xy to where it was (texture coordinates),
 // z 1 a train's, w 1 where there is a last frame.

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Depth only (SceneEffects): each tile's whole mesh in one draw.
 struct Draw {
     mvp: mat4x4<f32>,

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's terrain tools on the processor (docs/editor.md 3.3): the
@@ -420,6 +424,10 @@ public:
     // keep their edges. False with `error` where there is no ground.
     // (Whether objects or track stand on it is the caller's to check.)
     bool remove_tile(std::int32_t tile_x, std::int32_t tile_z, std::string& error);
+    // A tile covered with one layer all over, over what it had (its MSTS
+    // patches, water and holes stay under it). False with `error` where
+    // there is no ground; nothing changes where it is so covered already.
+    bool fill_tile(std::int32_t tile_x, std::int32_t tile_z, const assets::TerrainLayer& layer, std::string& error);
     // The tiles add_tiles made, remove_tile removed.
     [[nodiscard]] std::size_t made_tiles() const;
     [[nodiscard]] std::size_t removed_tiles() const;

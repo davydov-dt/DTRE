@@ -1,0 +1,8 @@
+openRTS's figures of people
+
+Made for openRTS by the scripts in tools/people: the bodies, the clothes,
+the poses, the steps and the pictures are worked out there from formulas.
+No models, textures, scans, photographs or motion captures of others are
+used, and nobody in particular is shown.
+
+License: that of openRTS (GPL-3.0-only, see LICENSE in the repository).

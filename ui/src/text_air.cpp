@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The pneumatics inspector's Russian (viewer/src/air_inspector.cpp) and the
 // names of the devices' parts it shows (openrts/pneumatics/inspect.hpp;
 // tests/ui_text_test checks each name has its text). A chamber's name is

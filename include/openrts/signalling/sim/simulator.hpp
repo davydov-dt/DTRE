@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The АРМ's simulator: the interlocking (world.hpp) with a simple train
@@ -17,6 +21,7 @@
 #include <openrts/core/json5.hpp>
 #include <openrts/signalling/commands.hpp>
 #include <openrts/signalling/session.hpp>
+#include <openrts/signalling/history.hpp>
 #include <openrts/signalling/sim/line.hpp>
 #include <openrts/signalling/world.hpp>
 #include <openrts/timetables/running.hpp>
@@ -55,6 +60,7 @@ struct SimAction {
         order_train,     // number; cars: it runs so many cars' lengths on its way and stands held (0: the order
                          // is called off)
         compound,        // object: a station; on: its routes may be set to a far signal at once (StationState::compound)
+        hump,            // object: a station; user: who sits at the console of its hump, 0 nobody
     };
     Kind kind = Kind::false_occupancy;
     std::string object;
@@ -151,6 +157,12 @@ public:
     [[nodiscard]] static std::unique_ptr<Simulator> restore(std::shared_ptr<const Line> line, const core::json5::Value& snapshot,
                                                             std::string& error);
 
+    // Goes on from a moment of a history (signalling/history.hpp), a copy of its own: the interlocking as it stood,
+    // the faults, and the trains on the edges they were on. A history does not say where on its edge a
+    // train was, how long it is and what its timetable was: it stands at the end of its first edge, and
+    // one that stood then is held (the trainer's list lets it go). Never null.
+    [[nodiscard]] static std::unique_ptr<Simulator> go_on(std::shared_ptr<const Line> line, const HistoryPlayer& at);
+
     [[nodiscard]] const Line& line() const;
     [[nodiscard]] std::shared_ptr<const Line> line_ptr() const;
     [[nodiscard]] const World& world() const;
@@ -190,6 +202,8 @@ public:
     // recording. submit gives the command's number (its Reply carries it).
     std::uint64_t submit(const Actor& actor, CommandBody body, std::string reason = {}, std::uint64_t confirm = 0);
     void act(SimAction action);
+    // A line for the journal, by the server: with the next step's.
+    void say(JournalKind kind, StationId station, std::string text);
     // A recording's input, as it was.
     void replay(const Input& input);
     // Commands and actions given since the last step (they act in the next one).
@@ -233,6 +247,8 @@ public:
     [[nodiscard]] bool automation(StationId station) const;
     // The clock at tick 0: a real line's follows the server's game time.
     void set_start_s(std::int64_t start_s);
+    // Who sees all that comes to the interlocking (World::set_watcher); null: nobody.
+    void set_watcher(WorldWatcher* watcher);
 
     // Everything as canonical JSON5: the interlocking, the trains, the
     // faults, the bots' timers. A snapshot is this with the versions.

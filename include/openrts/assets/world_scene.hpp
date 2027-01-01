@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A world tile as a scene and back (docs/editor.md, 2.5 and 2.4's bridge):
@@ -227,9 +231,12 @@ void register_world_components(scene::Registry& registry);
 // of the part's id (the next free one on a clash), so the editor and the
 // built route have the same. Those with one of this tile keep it. (The
 // tile's own objects are numbered from 1, the track scene's from
-// 0x40000000: track/placements.hpp.)
+// 0x40000000: track/placements.hpp; the models a build makes of a tile's
+// blocks, project/block_models.hpp, from 0x60000000.)
 inline constexpr std::uint32_t prefab_uid_base = 0x20000000u;
 inline constexpr std::uint32_t prefab_uid_mask = 0x1FFFFFFFu;
+inline constexpr std::uint32_t block_uid_base = 0x60000000u;
+[[nodiscard]] constexpr bool merged_blocks_uid(const std::uint32_t uid) noexcept { return uid >= block_uid_base && uid < 0x80000000u; }
 void link_prefab_parts(scene::Scene& scene, std::int32_t tile_x, std::int32_t tile_z);
 // A model's lamp on its child object (scene::ModelLamp, docs/editor.md
 // 3.1): its Transform the lamp's place in the model (at its position, aimed

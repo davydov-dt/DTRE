@@ -1,3 +1,6 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 // The fog's colour towards `world` (openRTS's sky: the horizon behind it,
 // by its angle from the sun's way); `fallback`, RTS's one colour, while the

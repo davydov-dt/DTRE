@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <optional>
@@ -17,6 +21,13 @@ namespace openrts::viewer {
 inline float& world_draw_distance() {
     static float metres = 1800.0f;
     return metres;
+}
+
+// The people on the platforms as the settings have them
+// (GraphicsSettings::platform_people), read each frame.
+inline int& platform_people_setting() {
+    static int amount = -1;
+    return amount;
 }
 
 struct FlyMovement {

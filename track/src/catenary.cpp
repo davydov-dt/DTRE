@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/track/catenary.hpp>
 
 #include <algorithm>
@@ -55,10 +59,12 @@ bool in_curve(const double curvature) { return std::abs(curvature) * catenary_cu
 
 // Where the wires are at a mast.
 glm::dvec3 contact_at(const CatenaryPost& post, const CatenaryForm& form) {
+    if (post.contact_at.y > 0.0) return post.anchor ? mast_place(post, form) + up * (post.contact_at.y + anchor_contact_rise) : from_mast(post, form, post.contact_at);
     if (post.anchor) return mast_place(post, form) + up * (form.height + anchor_contact_rise);
     return over_track(post.pose, post.stagger, form.height);
 }
 glm::dvec3 messenger_at(const CatenaryPost& post, const CatenaryForm& form) {
+    if (post.messenger_at.y > 0.0) return post.anchor ? mast_place(post, form) + up * post.messenger_at.y : from_mast(post, form, post.messenger_at);
     if (post.anchor) return mast_place(post, form) + up * (form.height + form.drop);
     const bool over_wire = form.messenger_over_wire || in_curve(post.pose.curvature);
     return over_track(post.pose, over_wire ? post.stagger : 0.0, form.height + form.drop);
@@ -202,6 +208,13 @@ void describe(reflect::Type<CatenarySupport>& type) {
     type.choice("side", &CatenarySupport::side, {{TrackSide::right, "right"}, {TrackSide::left, "left"}}, {.label = "Side of the way"});
     type.field("away", &CatenarySupport::away, {.label = "From the track's axis", .unit = "m", .min = 0.0});
     type.field("held", &CatenarySupport::held, {.label = "Put by hand"});
+    type.field("own", &CatenarySupport::own, {.label = "Its own look, not the line's", .sparse = true});
+    type.field("mast", &CatenarySupport::mast, {.label = "The masts' model", .asset = "model", .sparse = true});
+    type.field("mast_turn", &CatenarySupport::mast_turn, {.label = "The model turned", .unit = "deg", .sparse = true});
+    type.field("brackets", &CatenarySupport::brackets, {.label = "openRTS's brackets on the model", .sparse = true});
+    type.field("messenger_at", &CatenarySupport::messenger_at, {.label = "The messenger on the mast", .unit = "m", .sparse = true});
+    type.field("contact_at", &CatenarySupport::contact_at, {.label = "The contact wire on the mast", .unit = "m", .sparse = true});
+    type.field("on_bracket", &CatenarySupport::on_bracket, {.label = "The wires end on its bracket", .sparse = true});
 }
 
 void describe(reflect::Type<TrackCatenary>& type) {
@@ -220,10 +233,39 @@ void describe(reflect::Type<TrackCatenary>& type) {
                 {{CatenaryCurrent::none, "none"}, {CatenaryCurrent::alternating, "alternating"}, {CatenaryCurrent::direct, "direct"}},
                 {.label = "The current"});
     type.field("wires", &TrackCatenary::wires, {.label = "Contact wires (0: by the current)", .min = 0.0, .max = 2.0});
+    type.field("messenger_at", &TrackCatenary::messenger_at, {.label = "The messenger on the mast", .unit = "m", .sparse = true});
+    type.field("contact_at", &TrackCatenary::contact_at, {.label = "The contact wire on the mast", .unit = "m", .sparse = true});
     type.field("supports", &TrackCatenary::supports, {.label = "Masts in order: the first and the last anchor the wires"});
 }
 
 bool is_catenary_object(const scene::Object& object) noexcept { return object.get<TrackCatenary>() != nullptr; }
+
+CatenaryMast catenary_mast(const TrackCatenary& line) {
+    return {.model = line.mast.path, .turn = line.mast_turn, .brackets = line.brackets, .messenger_at = line.messenger_at, .contact_at = line.contact_at};
+}
+
+CatenaryMast catenary_mast(const TrackCatenary& line, const CatenarySupport& support) {
+    if (!support.own) return catenary_mast(line);
+    return {.model = support.mast.path, .turn = support.mast_turn, .brackets = support.brackets, .messenger_at = support.messenger_at, .contact_at = support.contact_at};
+}
+
+void set_catenary_mast(const TrackCatenary& line, CatenarySupport& support, const CatenaryMast& mast) {
+    support.own = !(mast == catenary_mast(line));
+    const auto kept = support.own ? mast : CatenaryMast{};
+    support.mast.path = kept.model;
+    support.mast_turn = kept.turn;
+    support.brackets = kept.brackets;
+    support.messenger_at = kept.messenger_at;
+    support.contact_at = kept.contact_at;
+}
+
+bool draws_mast(const CatenaryPost& post, const CatenaryForm& form) noexcept {
+    return post.look == CatenaryPost::Look::line ? form.masts : post.look == CatenaryPost::Look::openrts;
+}
+
+bool draws_bracket(const CatenaryPost& post, const CatenaryForm& form) noexcept {
+    return post.look == CatenaryPost::Look::line ? form.brackets : post.look != CatenaryPost::Look::model;
+}
 
 // ---- The geometry ----
 
@@ -246,6 +288,18 @@ glm::dvec3 over_track(const TrackPose& pose, const double aside, const double he
 glm::dvec3 mast_place(const CatenaryPost& post, const CatenaryForm& form) {
     return post.pose.position + up * catenary_rail_top
         + right_of(post.pose.heading) * (static_cast<double>(post.side) * (post.away + mast_radius(form, 0.0)));
+}
+
+glm::dvec3 contact_place(const CatenaryPost& post, const CatenaryForm& form) { return contact_at(post, form); }
+glm::dvec3 messenger_place(const CatenaryPost& post, const CatenaryForm& form) { return messenger_at(post, form); }
+
+glm::dvec2 on_mast(const CatenaryPost& post, const CatenaryForm& form, const glm::dvec3& place) {
+    const auto d = place - mast_place(post, form);
+    return {-glm::dot(d, right_of(post.pose.heading)) * static_cast<double>(post.side), d.y};
+}
+
+glm::dvec3 from_mast(const CatenaryPost& post, const CatenaryForm& form, const glm::dvec2& point) {
+    return mast_place(post, form) - right_of(post.pose.heading) * (static_cast<double>(post.side) * point.x) + up * point.y;
 }
 
 std::vector<double> catenary_staggers(const std::span<const double> curvatures) {
@@ -350,13 +404,13 @@ formats::CatenaryShape catenary_shape(const std::span<const CatenaryPost> posts,
     for (std::size_t i = first; i < masts; ++i) {
         const auto& post = posts[i];
         const auto at = mast_place(post, form);
-        if (form.masts) {
+        if (draws_mast(post, form)) {
             const std::array pole{at + up * mast_foot, at + up * mast_top(form)};
             out.bar(Stuff::concrete, mast_radius(form, mast_foot), mast_top_radius, pole);
         }
         if (post.anchor) {
-            if (form.masts) add_anchor(out, post, form, i == 0 ? -1.0 : 1.0);
-        } else if (form.brackets) {
+            if (draws_mast(post, form)) add_anchor(out, post, form, i == 0 ? -1.0 : 1.0);
+        } else if (draws_bracket(post, form)) {
             add_bracket(out, post, form);
         }
     }
@@ -591,19 +645,39 @@ std::optional<TrainPathSpot> support_spot(const scene::Scene& scene, const Caten
 
 CatenaryPosts catenary_posts(const scene::Object& object, const PieceSource& pieces) {
     const auto* line = object.get<TrackCatenary>();
-    return line ? catenary_posts(object.scene(), line->supports, pieces) : CatenaryPosts{};
+    return line ? catenary_posts(object.scene(), line->supports, pieces, line) : CatenaryPosts{};
 }
 
-CatenaryPosts catenary_posts(const scene::Scene& scene, const std::span<const CatenarySupport> supports, const PieceSource& pieces) {
+CatenaryPosts catenary_posts(const scene::Scene& scene, const std::span<const CatenarySupport> supports, const PieceSource& pieces,
+                             const TrackCatenary* line) {
+    using Look = CatenaryPost::Look;
+    const TrackCatenary plain;
     CatenaryPosts out;
     for (std::size_t i = 0; i < supports.size(); ++i) {
         const auto& support = supports[i];
         const auto spot = support_spot(scene, support, pieces);
         if (!spot) continue;
-        out.posts.push_back({.pose = spot->pose, .side = support.side == TrackSide::left ? -1 : 1, .away = support.away});
+        const auto mast = catenary_mast(line ? *line : plain, support);
+        CatenaryPost post{.pose = spot->pose, .side = support.side == TrackSide::left ? -1 : 1, .away = support.away};
+        if (support.own) post.look = mast.model.empty() ? Look::openrts : mast.brackets ? Look::bracketed : Look::model;
+        if (!mast.model.empty() && mast.points()) {
+            post.messenger_at = mast.messenger_at;
+            post.contact_at = mast.contact_at;
+        }
+        out.posts.push_back(post);
         out.of.push_back(i);
     }
     auto& posts = out.posts;
+    const auto form = catenary_form(line ? *line : plain);
+    // Where its own points have the wire, from the axis.
+    const auto by_points = [&](CatenaryPost& post) {
+        if (post.contact_at.y > 0.0) post.stagger = static_cast<double>(post.side) * (post.away + mast_radius(form, 0.0) - post.contact_at.x);
+    };
+    if (supports.size() == 1 && posts.size() == 1) { // alone, by the path's own way
+        posts.front().stagger = catenary_staggers(std::array{posts.front().pose.curvature}).front();
+        by_points(posts.front());
+        return out;
+    }
     if (posts.size() < 2) {
         posts.clear();
         out.of.clear();
@@ -619,9 +693,21 @@ CatenaryPosts catenary_posts(const scene::Scene& scene, const std::span<const Ca
     std::vector<double> curvature;
     for (const auto& p : posts) curvature.push_back(p.pose.curvature);
     const auto staggers = catenary_staggers(curvature);
-    for (std::size_t i = 0; i < posts.size(); ++i) posts[i].stagger = staggers[i];
-    posts.front().anchor = posts.back().anchor = true;
+    for (std::size_t i = 0; i < posts.size(); ++i) {
+        posts[i].stagger = staggers[i];
+        by_points(posts[i]);
+    }
+    posts.front().anchor = !supports[out.of.front()].on_bracket;
+    posts.back().anchor = !supports[out.of.back()].on_bracket;
     return out;
+}
+
+bool keep_sides(const scene::Scene& scene, const std::span<CatenarySupport> supports, const std::span<const glm::dvec3> from, const PieceSource& pieces) {
+    const auto now = catenary_posts(scene, supports, pieces).posts;
+    if (now.size() != supports.size() || from.size() != supports.size()) return false;
+    for (std::size_t i = 0; i < supports.size(); ++i)
+        supports[i].side = glm::dot(right_of(now[i].pose.heading), from[i]) < 0.0 ? TrackSide::left : TrackSide::right;
+    return true;
 }
 
 CatenarySupport catenary_support(const TrackPlaceFound& at, const CatenaryStand& stand) {

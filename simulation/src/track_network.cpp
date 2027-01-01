@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/track_network.hpp>
 
 #include <algorithm>
@@ -315,7 +319,18 @@ void each_nearest(const TrackNetwork& network, const std::vector<NetworkNode>& n
         const auto start = network.point(node.index, 0.0);
         if (!start || distance(*start, target) > node.length + max_distance) continue;
         nearest.reset();
-        for (double offset = 0.0; offset < node.length; offset += step) consider(node.index, offset);
+        // Of its sections only those that can hold a place near enough are walked, a sample that is farther off by more
+        // than the refining below can win back is not one (a long node of a big route has kilometres of them, and a
+        // route thousands of points to find: 3 s of the Kiev line's stations).
+        const double reach = max_distance + step;
+        double offset = 0.0;
+        for (std::size_t s = 0; s < node.sections.size() && offset < node.length; ++s) {
+            const double end = s + 1 < node.sections.size() ? (std::min)(node.sections[s + 1].start, node.length) : node.length;
+            const auto from = network.point(node.index, node.sections[s].start);
+            const bool near = !from || distance(*from, target) <= (end - node.sections[s].start) + reach;
+            for (; offset < end; offset += step)
+                if (near) consider(node.index, offset);
+        }
         consider(node.index, node.length);
         // A node whose track cannot be near enough (half a step nearer than
         // its sample) is left out.

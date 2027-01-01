@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Stage 3 (docs/mods-api.md §6.10 - §6.13): what a player's mods show,
 // play and listen to, and the server's forms. The documents (ui.Open,
 // ui.Screen) and forms (ui.ShowTo) are handles with a data model: a Luau
@@ -1959,6 +1963,10 @@ HandleKind kind_named(ModHost::Impl& impl, std::string name, std::function<bool(
 }
 
 } // namespace
+
+std::optional<std::string> file_of_side(const Mod& mod, const std::string_view path, const char* side) {
+    return mod_file(mod, path, side);
+}
 
 void open_view(ModHost::Impl& impl) {
     impl.view_state = std::make_shared<ViewState>();

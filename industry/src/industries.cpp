@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/industry/industries.hpp>
 
 #include <algorithm>
@@ -593,9 +597,28 @@ std::uint32_t Industries::taken_elsewhere(const std::size_t industry, const form
 }
 
 std::optional<std::size_t> Industries::find(const std::string_view key) const {
-    const auto at = std::lower_bound(industries_.begin(), industries_.end(), key, [](const Industry& i, const std::string_view k) { return i.key < k; });
-    if (at == industries_.end() || at->key != key) return std::nullopt;
+    const auto exits = industries_.end() - static_cast<std::ptrdiff_t>(exits_);
+    auto at = std::lower_bound(industries_.begin(), exits, key, [](const Industry& i, const std::string_view k) { return i.key < k; });
+    if (at == exits || at->key != key) at = std::find_if(exits, industries_.end(), [&](const Industry& i) { return i.key == key; });
+    if (at == industries_.end()) return std::nullopt;
     return static_cast<std::size_t>(at - industries_.begin());
+}
+
+void Industries::set_exits(const simulation::TrackNetwork& network, const std::vector<Exit>& exits) {
+    industries_.resize(industries_.size() - exits_);
+    from_joint_.resize(industries_.size());
+    exits_ = exits.size();
+    if (edges_.empty() && !exits.empty()) build_joints(network);
+    for (const auto& e : exits) {
+        Industry it;
+        it.key = e.key;
+        it.name = e.name;
+        it.sure = true;
+        it.exit = true;
+        it.spots = e.spots;
+        from_joint_.push_back(distances(it.spots));
+        industries_.push_back(std::move(it));
+    }
 }
 
 void Industries::build_joints(const simulation::TrackNetwork& network) {
@@ -664,16 +687,23 @@ std::optional<double> Industries::distance(const std::size_t industry, const Tra
 }
 
 std::optional<Fit> Industries::suits(const std::size_t industry, const CarSpec& car, const Action action) const {
-    if (industry >= industries_.size() || car.loading == 0) return std::nullopt;
+    if (industry >= industries_.size()) return std::nullopt;
     const auto& it = industries_[industry];
+    if (it.exit || action == Action::leave) return it.exit && action == Action::leave ? std::optional(Fit::sure) : std::nullopt;
+    if (car.loading == 0) return std::nullopt;
     const auto known = it.sure ? Fit::sure : Fit::unsure;
+    if (action == Action::load && it.at_works) {
+        if (car.loading & it.at_works->products.loads) return known;
+        return (car.loading & it.at_works->raw.loads) ? std::optional(Fit::other) : std::nullopt;
+    }
     if (action == Action::load) {
         return it.loads && (car.loading & it.gives_all_loading) ? std::optional(known) : std::nullopt;
     }
-    if (action != Action::unload || !it.unloads) return std::nullopt;
+    const auto takes_loading = it.takes_loading | (it.at_works ? it.at_works->cranes : 0u);
+    if (action != Action::unload || takes_loading == 0) return std::nullopt;
     std::optional<Fit> best;
     for (const auto& load : car.loads) {
-        if (!(load.loading & it.takes_loading)) continue;
+        if (!(load.loading & takes_loading)) continue;
         // Nobody said what it is: a place named for no cargo first, then any.
         if (load.unnamed) {
             const auto fit = it.names_bulk() || it.names_objects() || it.names_unknown ? Fit::unsure : known;
@@ -683,6 +713,17 @@ std::optional<Fit> Industries::suits(const std::size_t industry, const CarSpec& 
         // Kinds say nothing of cargo objects (they have none of their own),
         // objects nothing of bulk.
         const bool bulk = load.object.empty();
+        if (it.at_works) {
+            const auto of = [&](const Industry::AtWorks::Side& side) {
+                return bulk ? std::binary_search(side.kinds.begin(), side.kinds.end(), load.kind) : std::binary_search(side.objects.begin(), side.objects.end(), load.object);
+            };
+            const bool raw = of(it.at_works->raw);
+            if (!raw && !of(it.at_works->products)) continue;
+            if (bulk && !it.takes_only.empty() && (load.loading & formats::cargo_pile) && !std::binary_search(it.takes_only.begin(), it.takes_only.end(), load.kind)) continue;
+            const auto fit = raw ? known : Fit::other;
+            if (!best || fit < *best) best = fit;
+            continue;
+        }
         if (bulk && !it.takes_only.empty() && (load.loading & formats::cargo_pile) && !std::binary_search(it.takes_only.begin(), it.takes_only.end(), load.kind)) continue;
         const bool named = bulk ? !it.names_bulk() || std::binary_search(it.takes.begin(), it.takes.end(), load.kind)
                                 : !it.names_objects() || (load.loading & it.takes_named)

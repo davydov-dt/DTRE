@@ -57,7 +57,9 @@ for the ChS7 and the VL10, `openrts-snow.zip`, in `MATERIALS`,
 materials, `openrts-rails.zip`, in `MATERIALS`; routes' ЭК corrections,
 `openrts-ek.zip`, in `GLOBAL/OPENRTS/EK`, `docs/brakes-dll-replacement.md`;
 routes' signalling corrections, `openrts-signalling.zip`, in
-`GLOBAL/OPENRTS/SIGNALLING`, `docs/native-signalling-implementation.md`) lies in
+`GLOBAL/OPENRTS/SIGNALLING`, `docs/native-signalling-implementation.md`;
+the figures of people, `openrts-people.zip`, in `GLOBAL/OPENRTS/PEOPLE`,
+made by `tools/people`, `docs/passengers.md`) lies in
 `PACKS` beside the program (`openrts_game.exe`, `openrts_viewer.exe`;
 `core::own_packs_directory()`), its ZIPs mounted before every layer of the
 installation, as base packs (layer 0 above): the installation's packs and

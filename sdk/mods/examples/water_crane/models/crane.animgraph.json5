@@ -1,0 +1,39 @@
+{
+  // How the water crane moves (docs/animation.md): it lies beside the model
+  // under its name, so the game plays it with no script too. The script
+  // sets `out` and pulls `jolt`.
+  version: 1,
+  kind: "animation",
+  label: "Water crane",
+  parameters: [
+    { name: "out", type: "bool", label: "Over the track" },
+    { name: "wind", type: "float", default: 1, min: 0, max: 2, label: "Wind" },
+    { name: "jolt", type: "trigger", label: "The sleeve is hit" },
+  ],
+  nodes: [
+    {
+      // The arm's swing is the passage itself, three and a half seconds of it.
+      id: "arm", kind: "machine", at: [0, 0], start: "aside",
+      nodes: [
+        { id: "aside", kind: "clip", at: [0, 0], clip: "aside", speed: "wind", scatter: true, enter: "goes_aside" },
+        { id: "out", kind: "clip", at: [300, 0], clip: "out", speed: "wind", scatter: true, enter: "goes_out" },
+      ],
+      links: [
+        { from: "aside", to: "out", when: ["out"], time: 3.5 },
+        { from: "out", to: "aside", when: ["!out"], time: 3.5 },
+      ],
+    },
+    {
+      // Added to it: the sleeve's jolt.
+      id: "hit", kind: "machine", at: [0, 200], layer: "add", base: "rest", start: "still",
+      nodes: [
+        { id: "still", kind: "clip", at: [0, 0], clip: "jolt", speed: 0, start: 0 },
+        { id: "hit", kind: "clip", at: [300, 0], clip: "jolt", loop: false },
+      ],
+      links: [
+        { from: "*", to: "hit", when: ["jolt"], time: 0.05 },
+        { from: "hit", to: "still", after: 1, time: 0.2 },
+      ],
+    },
+  ],
+}

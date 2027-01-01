@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The frame's light kept for the next one's light thrown back by rays
 // (effects/ray_sky): at half the size, each texel the frame's colour (HDR,
 // linear, before the tone curve) over its 2 x 2 pixels on the same surface

@@ -1,4 +1,8 @@
-﻿#include "profile_strip.hpp"
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "profile_strip.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -214,6 +218,17 @@ void ProfileStrip::draw(const ProfileView& view) {
                 float ty = highest - font * 1.6f;
                 if (ty < top - font * 0.2f) ty = (std::min)(lowest + font * 0.5f, bottom - font * 1.05f);
                 draw->AddText(ImVec2(cx, ty), hud::text_colour, label.c_str());
+            }
+        }
+        // The level crossings: a white cross on the line, as a regime map has it.
+        for (const auto& mark : view.marks) {
+            if (mark.kind != ProfileMark::Kind::crossing || mark.distance < left || mark.distance > right) continue;
+            const ImVec2 at(x_of(mark.distance), line_y(mark.distance));
+            const float r = font * 0.34f;
+            const ImVec2 a(at.x - r, at.y - r), b(at.x + r, at.y + r), c(at.x - r, at.y + r), d(at.x + r, at.y - r);
+            for (const auto& [colour, width] : {std::pair{IM_COL32(20, 20, 20, 255), 5.0f}, std::pair{IM_COL32(255, 255, 255, 255), 2.5f}}) {
+                draw->AddLine(a, b, colour, width);
+                draw->AddLine(c, d, colour, width);
             }
         }
         // The signals on the line, their names over them on the near spans.

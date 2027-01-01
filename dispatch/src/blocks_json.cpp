@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Blocks from JSON5: the plan's scenes (arm/demo/NN-*.json5) are written in
 // these keys (include/openrts/dispatch/blocks.hpp).
 //

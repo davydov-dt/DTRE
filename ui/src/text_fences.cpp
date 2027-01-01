@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The map editor's fences' texts in Russian (docs/editor.md, "Fences";
 // editor/src/fence_tools.cpp, track/src/fence.cpp's fields): the key is the
 // English text as the code writes it (tr, trf), printf conversions kept in

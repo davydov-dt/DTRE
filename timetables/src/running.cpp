@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // How a train runs, as a timetable counts it (include/openrts/timetables/running.hpp).
 // Whole numbers throughout: the trainer's engine steps its trains with these functions.
 

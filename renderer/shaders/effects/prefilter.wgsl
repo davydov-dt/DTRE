@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The view depth for the occlusion (2026-11-21, as XeGTAO's prefilter):
 // the camera's depth made linear once (metres along the view; the sky far
 // off), and three more levels each from the one before, each texel the 2 x 2

@@ -1,6 +1,14 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The interlocking on the server's own route (include/openrts/server/signalling_route_host.hpp).
 
 #include <openrts/server/signalling_route_host.hpp>
+
+#include "signalling_cases.hpp"
+#include "signalling_history.hpp"
+#include "signalling_lights.hpp"
 
 #include <openrts/server/signalling_compare.hpp>
 #include <openrts/core/core.hpp>
@@ -11,10 +19,16 @@
 #include <openrts/net/v2/signalling.hpp>
 #include <openrts/server/game_server.hpp>
 #include <openrts/server/train_sheets.hpp>
+#include <openrts/signalling/case_file.hpp>
 #include <openrts/signalling/canonical.hpp>
 #include <openrts/signalling/chain.hpp>
+#include <openrts/signalling/coding.hpp>
 #include <openrts/signalling/crossing_watch.hpp>
+#include <openrts/signalling/explain.hpp>
+#include <openrts/signalling/group_signals.hpp>
+#include <openrts/signalling/hump_ground.hpp>
 #include <openrts/signalling/occupancy.hpp>
+#include <openrts/signalling/review.hpp>
 #include <openrts/signalling/route_line.hpp>
 #include <openrts/signalling/sim/room.hpp>
 #include <openrts/signalling/variants.hpp>
@@ -27,6 +41,7 @@
 #include <openrts/ui/text.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -34,6 +49,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace openrts::server {
@@ -77,16 +93,40 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     // keeps the World, its field given here), the seats, each console's session.
     std::shared_ptr<const sim::Line> console_line;
     std::unique_ptr<sim::Room> room;
+    // The last minutes of the line; the World tells it of all that comes to it.
+    std::unique_ptr<SignallingHistory> history;
+    bool history_on = true;
+    // The cases people report, and what else is made of the history beside the step: who waits for each.
+    std::unique_ptr<SignallingCases> cases;
+    struct CaseWaits {
+        enum class Who : std::uint8_t { server, console, player };
+        Who who = Who::server;
+        std::uint32_t user = 0;
+        std::string what; // the signal, for the journal and a player's answer
+    };
+    std::map<std::uint64_t, CaseWaits> case_waits;
+    std::uint64_t case_ticket = 0;
+    std::string corrections_hash; // of the route's file of corrections
     // The route's signals beside the interlocking's; null: not compared. After the room: it looks at its World.
     std::unique_ptr<SignallingCompare> comparison;
+    // The zones the map's signalling file names: their signals lit by the interlocking (null: no file, no zone).
+    std::unique_ptr<SignallingLights> lights;
+    // The hump signals lit by the interlocking where no zone has them: the map's own script knows no light a ДСПГ asks for.
+    std::unique_ptr<SignallingLights> hump_lights;
+    std::vector<std::shared_ptr<const sg::HumpGround>> grounds; // of the line's humps
+    // What is coded in the rails there, and the sections it says it of: those of the zones openRTS lights, 0 the others.
+    std::unique_ptr<sg::Coding> coding;
+    std::vector<char> coded_sections;
+    std::vector<GameServer::TrainRails> rails; // the trains' ends on them, as told
     std::unique_ptr<sg::OccupancyBuilder> occupancy;
     sg::Field field;
     std::vector<sim::LineTrain> trains;
     std::map<std::uint32_t, double> train_speeds; // m/s, of `trains`
+    std::map<std::uint32_t, sg::SignalId> pushed; // the trains that have come up a hump under its lit signal, that one
     std::vector<std::uint32_t> tail_first;        // those that run with their first car behind
     std::map<std::uint32_t, std::vector<sim::TrainWork>> works; // by train: where its cars go
     TrainSheets sheets; // the trains' cars and locomotives, for the consoles' cards
-    std::map<std::string, std::string> station_codes; // the ЕСР codes on the platforms' markers, by sg::station_key
+    std::map<std::string, std::string> station_codes; // the ЕСР codes on the platforms' markers and of the map's author, by sg::station_key
     std::map<std::uint32_t, std::size_t> sheet_cars; // by train: how many cars it had when `sheets` looked at it last
     double sheets_at = -1.0; // when they all were, seconds after the session's start
     double clock = 0.0, people_at = 0.0; // real seconds
@@ -113,6 +153,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         bool locked_here = false; // locked in the game by this host
         bool stuck = false;       // the game would not take the interlocking's position: no control
         bool trailed = false;     // run through: no control until the train is off it
+        bool on_hump = false;     // thrown between two cuts
         std::uint64_t asked = 0;  // the throw asked for the game's change: its command
         [[nodiscard]] bool bound() const { return plus != no_branch && minus != no_branch; }
     };
@@ -190,7 +231,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     bool set_game(Point& p, const bool minus) {
         std::string error;
         applying = true;
-        const bool ok = game.set_junction(p.junction, minus ? p.minus : p.plus, std::nullopt, error);
+        const bool ok = game.set_junction(p.junction, minus ? p.minus : p.plus, std::nullopt, error, p.on_hump);
         applying = false;
         return ok;
     }
@@ -211,6 +252,9 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             // The points lie where the game has them (a trap switch goes to its normal position by itself in a minute).
             if (const auto minus = game_minus(p)) room->simulator().set_switch(static_cast<sg::SwitchId>(i), *minus);
         }
+        for (const auto& h : in.humps)
+            for (const auto& t : h.tracks)
+                for (const auto& w : t.way) points[ix(w.sw)].on_hump = true;
         lamps.assign(in.signals.size(), {});
         for (std::size_t i = 0; i < in.signals.size() && i < b.signal_items.size(); ++i)
             if (in.signals[i].station != sg::StationId::none)
@@ -312,6 +356,22 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (signals->unit_mode(a.unit) == simulation::UnitMode::open) signals->set_unit_mode(a.unit, simulation::UnitMode::manual);
             return true;
         });
+    }
+
+    // The hump signals no zone of the map's file has.
+    void light_humps(const std::vector<sg::SignallingZone>& zones) {
+        if (!signals || !signals->dispatched()) return;
+        sg::SignallingZone own;
+        own.name = "hump";
+        for (const auto& hump : infra().humps)
+            for (const auto& a : hump.approaches)
+                if (std::none_of(zones.begin(), zones.end(), [&](const sg::SignallingZone& z) { return std::find(z.signals.begin(), z.signals.end(), a.signal) != z.signals.end(); }))
+                    own.signals.push_back(a.signal);
+        if (own.signals.empty()) return;
+        std::sort(own.signals.begin(), own.signals.end());
+        hump_lights = std::make_unique<SignallingLights>(world(), line->binding, *signals, std::vector<sg::SignallingZone>{std::move(own)},
+                                                         [this](const std::string& text) { game.log_line(trf("signalling: %s", text.c_str())); });
+        hump_lights->set(0, true);
     }
 
     void say(const sg::StationId station, const std::string& text) {
@@ -436,6 +496,211 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         }
     }
 
+    // The cars on each hump and its tracks (signalling/hump.hpp), from the field just read.
+    void read_humps() {
+        const auto& in = infra();
+        for (std::size_t h = 0; h < in.humps.size(); ++h) {
+            const auto& hump = in.humps[h];
+            const auto mine = [&](const sg::SectionId sec) {
+                return std::binary_search(hump.sections.begin(), hump.sections.end(), sec) ||
+                       std::any_of(hump.approaches.begin(), hump.approaches.end(), [&](const sg::Hump::Approach& a) { return a.section == sec; });
+            };
+            sg::HumpCars cars;
+            std::vector<double> on_track(hump.tracks.size(), 0.0), metres(hump.tracks.size(), 0.0);
+            for (const auto& e : field.extents) {
+                if (e.edges.empty() || std::none_of(e.edges.begin(), e.edges.end(), [&](const std::uint32_t edge) { return mine(in.edges[edge].section); })) continue;
+                const auto row = std::find_if(trains.begin(), trains.end(), [&](const sim::LineTrain& t) { return t.id == static_cast<std::uint64_t>(e.train); });
+                const auto* body = game.train_body(static_cast<std::uint32_t>(e.train));
+                if (row == trains.end() || !body || body->cars().empty()) continue;
+                const bool rear_first = std::find(tail_first.begin(), tail_first.end(), static_cast<std::uint32_t>(e.train)) != tail_first.end();
+                const bool ahead = e.dir == hump.dir; // its leading end is the one farther down
+                sg::HumpCars::Body b;
+                b.lead = (ahead != rear_first ? body->cars().front() : body->cars().back()).id.value;
+                b.standing = e.standing;
+                b.engine = row->engines > 0;
+                b.cars = std::max(0, row->cars - row->engines);
+                b.speed_kmh = row->speed_kmh;
+                if (h < grounds.size()) {
+                    std::vector<sg::HumpGround::Lie> under;
+                    for (std::size_t i = 0; i < e.edges.size(); ++i) {
+                        const auto k = ahead ? i : e.edges.size() - 1 - i;
+                        if (k < e.covers.size()) under.push_back({e.edges[k], std::min(e.covers[k][0], e.covers[k][1]), std::max(e.covers[k][0], e.covers[k][1])});
+                        else under.push_back({e.edges[k], 0, in.edges[e.edges[k]].length_mm});
+                    }
+                    const auto half = [](const simulation::CarState& car) { return static_cast<std::int32_t>(std::lround(car.definition ? car.definition->length * 500.0f : 0.0f)); };
+                    const auto& first = body->cars().front();
+                    const auto& last = body->cars().back();
+                    b.reaches = grounds[h]->reaches(under, half(ahead != rear_first ? first : last), half(ahead != rear_first ? last : first));
+                    if (const auto it = train_speeds.find(static_cast<std::uint32_t>(e.train)); it != train_speeds.end()) b.speed = ahead ? it->second : -it->second;
+                    b.front = {under.front().edge, hump.dir > 0 ? under.front().high : under.front().low};
+                    b.tail = {under.back().edge, hump.dir > 0 ? under.back().low : under.back().high};
+                    const auto& list = body->cars();
+                    for (std::size_t i = 0; i < list.size() && b.wagons.size() < hump_wagons; ++i) {
+                        const auto& car = list[ahead != rear_first ? i : list.size() - 1 - i];
+                        if (!car.definition || car.definition->engine) break;
+                        b.wagons.push_back(running_of(*car.definition, car));
+                    }
+                }
+                double covered = 0.0;
+                std::vector<std::pair<std::size_t, double>> here;
+                for (std::size_t i = 0; i < e.edges.size(); ++i) {
+                    const auto k = ahead ? i : e.edges.size() - 1 - i;
+                    const auto sec = in.edges[e.edges[k]].section;
+                    const double length = k < e.covers.size() ? std::abs(e.covers[k][1] - e.covers[k][0]) : in.edges[e.edges[k]].length_mm;
+                    covered += length;
+                    for (std::size_t t = 0; t < hump.tracks.size(); ++t) {
+                        if (hump.tracks[t].section != sec) continue;
+                        here.emplace_back(t, length);
+                        const auto& edges = in.at(sec).edges;
+                        const auto place = std::find(edges.begin(), edges.end(), e.edges[k]);
+                        if (place == edges.end()) continue;
+                        const auto fives = [](const std::int32_t mm) { return static_cast<std::int32_t>(std::lround(mm / 5000.0)) * 5; };
+                        const auto a = k < e.covers.size() ? std::min(e.covers[k][0], e.covers[k][1]) : 0;
+                        const auto to = k < e.covers.size() ? std::max(e.covers[k][0], e.covers[k][1]) : in.edges[e.edges[k]].length_mm;
+                        cars.lying.push_back({.track = static_cast<std::uint16_t>(t),
+                                              .edge = static_cast<std::uint16_t>(place - edges.begin()),
+                                              .from = fives(a),
+                                              .to = std::max(fives(to), fives(a) + 5),
+                                              .rolling = !e.standing});
+                    }
+                    if (std::find(b.sections.begin(), b.sections.end(), sec) == b.sections.end()) b.sections.push_back(sec);
+                }
+                for (const auto& [t, length] : here) {
+                    if (covered > 0.0) on_track[t] += static_cast<double>(b.cars) * length / covered;
+                    if (row->cars > 0) metres[t] += length / 1000.0 * b.cars / row->cars; // without the locomotives
+                }
+                cars.bodies.push_back(std::move(b));
+            }
+            for (const auto n : on_track) cars.on_track.push_back(static_cast<std::int32_t>(std::lround(n)));
+            for (const auto n : metres) cars.metres.push_back(static_cast<std::int32_t>(std::lround(n)));
+            room->set_hump_cars(h, std::move(cars));
+        }
+    }
+
+    // A car on a hump: how it runs, as the game reckons it. An empty one is told by what an axle of it bears.
+    static constexpr std::size_t hump_wagons = 80; // of a train, from its end down the hump
+    [[nodiscard]] static sg::HumpCars::Car running_of(const formats::WagonDefinition& wagon, const simulation::CarState& state) {
+        sg::HumpCars::Car car{.mass = std::max(1.0f, wagon.mass), .length = wagon.length};
+        car.wheelbase = (state.bogie_ahead > 0.0f ? state.bogie_ahead : wagon.length * 0.35f) + (state.bogie_behind > 0.0f ? state.bogie_behind : wagon.length * 0.35f);
+        const int axles = wagon.wheels >= 8 ? wagon.wheels / 2 : wagon.wheels > 0 ? wagon.wheels : 4; // as train_places counts them
+        car.empty = car.mass <= 7500.0f * static_cast<float>(axles);
+        for (std::size_t v = 0; v < car.drag.size(); ++v) car.drag[v] = simulation::running_resistance(wagon, static_cast<float>(v));
+        return car;
+    }
+
+    void ground_humps() {
+        if (infra().humps.empty()) return;
+        const auto retarders = sg::retarder_places(network, infra(), line->binding);
+        struct Lies {
+            std::uint32_t node = 0;
+            sg::RouteBinding::Span span;
+        };
+        std::unordered_map<std::uint32_t, Lies> lies; // by edge
+        for (const auto& [node, spans] : line->binding.pieces)
+            for (const auto& s : spans) lies.emplace(s.edge, Lies{node, s});
+        // The height as the cars have it, by the game's g; a curve takes 7 N·m/kg by its radius (simulation::Train::step).
+        const auto shape = [&](const std::uint32_t edge, const std::int32_t at) -> sg::HumpGround::Shape {
+            const auto it = lies.find(edge);
+            if (it == lies.end()) return {};
+            const auto& s = it->second.span;
+            const double share = static_cast<double>(at) / std::max(1, infra().edges[edge].length_mm);
+            const simulation::TrackTraveller place(network, it->second.node, s.from + (s.to - s.from) * (s.forward ? share : 1.0 - share), true);
+            sg::HumpGround::Shape out{.height = static_cast<float>(10.0 * place.pose().y), .curve = 0.0f};
+            if (const auto* node = network.node(place.node()); node && place.section() < node->sections.size())
+                if (const auto* definition = node->sections[place.section()].definition; definition && definition->curved && definition->radius > 0.0) out.curve = static_cast<float>(7.0 / definition->radius);
+            return out;
+        };
+        const auto held = [&](const sg::SwitchId sw) {
+            const auto* node = ix(sw) < points.size() ? network.node(points[ix(sw)].junction) : nullptr;
+            return node && node->shape ? static_cast<double>(node->shape->clearance_distance) : 0.0;
+        };
+        for (std::size_t h = 0; h < infra().humps.size(); ++h) {
+            grounds.push_back(std::make_shared<const sg::HumpGround>(infra(), infra().humps[h], retarders, shape, held));
+            room->set_hump_ground(h, grounds.back());
+        }
+    }
+
+    // The codes of the humps' stations: their printed sheets have them.
+    void code_humps() {
+        for (std::size_t h = 0; h < infra().humps.size(); ++h)
+            if (const auto it = station_codes.find(sg::station_key(infra().at(infra().humps[h].station).name)); it != station_codes.end()) room->set_hump_code(h, it->second);
+    }
+
+    // What the humps ask of the game: the retarders' force, the coupling after a cut opened past the crest.
+    void work_humps() {
+        for (const auto& b : room->take_braked()) {
+            std::string error;
+            if (!game.set_retarder(b.retarder, -1, static_cast<float>(b.percent), error)) game.log_line(trf("signalling: %s", error.c_str()));
+        }
+        for (const auto& u : room->take_uncouples()) uncouple(u);
+        push_trains();
+    }
+    // A train the server drives (TRAFFIC) goes up to a hump as fast as its signal says and stands as soon as that is
+    // closed: it is a long way to the signal from the crest. One a player drives goes as he drives it.
+    void push_trains() {
+        const auto& in = infra();
+        std::map<std::uint32_t, sg::SignalId> now;
+        for (const auto& hump : in.humps)
+            for (const auto& e : field.extents) {
+                if (e.edges.empty() || e.dir != hump.dir) continue;
+                const auto id = static_cast<std::uint32_t>(e.train);
+                const auto on = [&](const sg::Hump::Approach& a) {
+                    return std::any_of(e.edges.begin(), e.edges.end(), [&](const std::uint32_t edge) {
+                        const auto sec = in.edges[edge].section;
+                        return sec != sg::SectionId::none && (sec == a.section || std::find(a.sections.begin(), a.sections.end(), sec) != a.sections.end());
+                    });
+                };
+                const auto row = std::find_if(trains.begin(), trains.end(), [&](const sim::LineTrain& t) { return t.id == static_cast<std::uint64_t>(e.train); });
+                if (row == trains.end() || row->engines == 0) continue;
+                // The approach tracks meet before the crest, and a train there is on both: it goes by the signal that is lit.
+                const auto shown = [&](const sg::Hump::Approach& a) { return state().signals[ix(a.signal)].shown; };
+                const auto lit = std::find_if(hump.approaches.begin(), hump.approaches.end(), [&](const sg::Hump::Approach& a) { return sg::hump_light(shown(a)) != 0 && on(a); });
+                if (lit != hump.approaches.end()) {
+                    if (sg::hump_light(shown(*lit)) == sg::Hump::back) continue;
+                    const auto speed = sg::hump_push(hump, shown(*lit));
+                    now.emplace(id, lit->signal);
+                    game.hump_speed(id, speed > 0 ? std::optional(static_cast<float>(speed) / 36.0f) : std::nullopt, hump.push_even);
+                } else if (const auto under = pushed.find(id); under != pushed.end() && std::any_of(hump.approaches.begin(), hump.approaches.end(), [&](const sg::Hump::Approach& a) { return a.signal == under->second && on(a); })) {
+                    now.insert(*under);
+                    game.hump_speed(id, 0.0f);
+                }
+            }
+        for (const auto& [id, signal] : pushed)
+            if (!now.contains(id)) game.hump_speed(id, std::nullopt);
+        pushed = std::move(now);
+    }
+    void uncouple(const sim::Room::Uncouple& u) {
+        for (const auto& t : trains) {
+            const auto id = static_cast<std::uint32_t>(t.id);
+            const auto* body = game.train_body(id);
+            if (!body || body->cars().size() < 2) continue;
+            const auto& cars = body->cars();
+            const bool front = cars.front().id.value == u.what.lead, back = cars.back().id.value == u.what.lead;
+            const auto count = static_cast<std::size_t>(u.what.cars);
+            if ((!front && !back) || count >= cars.size()) continue;
+            // The last car of the cut stands on the fall to the yard already: it rolls away by itself.
+            const auto centres = body->car_centres();
+            const auto last = front ? count - 1 : cars.size() - count;
+            if (last >= centres.size()) return;
+            auto at = centres[last]; // it faces the train's front
+            if (!front) at.reverse();
+            auto down = at, up = at;
+            (void)down.move(5.0);
+            (void)up.move(-5.0);
+            if (up.pose().y - down.pose().y < 0.08) return;
+            std::string error;
+            if (!game.cut(id, static_cast<std::uint32_t>(front ? count : cars.size() - count), error, front)) {
+                game.log_line(trf("signalling: %s", error.c_str()));
+                return;
+            }
+            for (const auto& part : game.train_places())
+                if (const auto* cut = game.train_body(part.id);
+                    cut && !cut->cars().empty() && (cut->cars().front().id.value == u.what.lead || cut->cars().back().id.value == u.what.lead))
+                    game.let_roll(part.id);
+            return;
+        }
+    }
+
     // 3: the game follows the interlocking.
     void write_game() {
         const auto& in = infra();
@@ -466,6 +731,9 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                                                 in.switches[i].number.c_str(), static_cast<unsigned>(p.junction)));
         }
         if (!signals) return;
+        // The lamps first: a route indicator beside them runs its script as its unit opens, and looks at them.
+        if (lights) lights->light();
+        if (hump_lights) hump_lights->light();
         close_along();
         // A pick released while the route still has its signal open: the unit opens now.
         for (std::size_t i = 0; i < lamps.size(); ++i)
@@ -598,6 +866,17 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         return origin.empty() ? trf("server: %s", what.c_str()) : origin + " (" + what + ")";
     }
 
+    // The same words of a player without his name (game_server.cpp gives them: «игрок … с карты»): for a case.
+    [[nodiscard]] static std::string nameless(const std::string& source) {
+        const auto shape = trf("player %s from the map", "\x01");
+        const auto at = shape.find('\x01');
+        if (at == std::string::npos || source.compare(0, at, shape, 0, at) != 0) return source;
+        const auto after = shape.substr(at + 1);
+        const auto rest = after.empty() ? std::string::npos : source.rfind(after); // the last: a name may have the words too
+        const auto before = shape.substr(0, at > 0 && shape[at - 1] == ' ' ? at - 1 : at);
+        return rest == std::string::npos || rest < at ? before : before + source.substr(rest);
+    }
+
     // Locked and not given up: a train on one runs it to its end.
     [[nodiscard]] static bool stands(const sg::RouteInstance& inst) {
         return inst.phase == sg::Phase::locked_preliminary || inst.phase == sg::Phase::locked_full || inst.phase == sg::Phase::throwing ||
@@ -618,20 +897,22 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             Standing s{.id = static_cast<std::uint32_t>(ix(inst.id)), .kind = r.kind == sg::RouteKind::shunting ? GameServer::RouteKind::shunting
                                                                               : inst.invitation                  ? GameServer::RouteKind::invitation
                                                                                                                  : GameServer::RouteKind::train};
-            s.label = trf("%s, %s (interlocking)", in.at(r.station).name.c_str(), r.name.c_str());
+            s.label = trf("%s, %s (interlocking)", in.at(r.station).name.c_str(), sg::title_of(in, inst.route, inst.from).c_str());
             double at = 0.0;
-            for (std::size_t i = 0; i < r.path.size(); ++i) {
-                const auto edge = r.path[i];
+            const auto over = [&](const std::uint32_t edge, const int dir) {
                 const auto section = in.edges[edge].section;
-                if (section == sg::SectionId::none || st.sections[ix(section)].locked_by != inst.id) continue;
+                if (section == sg::SectionId::none || st.sections[ix(section)].locked_by != inst.id) return;
                 if (s.train == 0)
                     if (const auto* on = st.train_in(section)) s.train = static_cast<std::uint32_t>(on->id);
                 for (const auto& [node, piece] : edge_pieces[edge]) {
-                    const bool forward = piece.forward == (r.dir_at(i) > 0);
+                    const bool forward = piece.forward == (dir > 0);
                     s.leg.spans.push_back({.node = node, .forward = forward, .from = forward ? piece.from : piece.to, .to = forward ? piece.to : piece.from, .start = at});
                     at += piece.to - piece.from;
                 }
-            }
+            };
+            if (const auto* lead = sg::lead_of(in, inst)) // from a group signal's track: that way first
+                for (std::size_t i = 0; i < lead->path.size(); ++i) over(lead->path[i], sg::dir_over(in, *lead, i));
+            for (std::size_t i = 0; i < r.path.size(); ++i) over(r.path[i], r.dir_at(i));
             // No train on it yet: the one whose own way was laid over it since.
             if (s.train == 0)
                 for (const auto& [id, way] : ways)
@@ -823,7 +1104,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 for (const auto& reason : preview.reasons) {
                     (reason.waits ? wait : stop).push_back(reason);
                     if (reason.code == sg::ReasonCode::section_occupied && a.block == 0) a.block = 2;
-                    if (reason.code == sg::ReasonCode::stretch_direction && r.stretch != sg::StretchId::none)
+                    if ((reason.code == sg::ReasonCode::stretch_direction || reason.code == sg::ReasonCode::no_consent) && r.stretch != sg::StretchId::none)
                         l.turns.push_back({r.stretch, r.stretch_track, static_cast<std::int8_t>(r.end_dir()), id, 0});
                 }
                 if (!stop.empty()) hard += (hard.empty() ? "" : "; ") + trf("route %s: %s", r.name.c_str(), sg::describe(stop, in, &st).c_str());
@@ -872,13 +1153,19 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         const auto& st = state();
         t.again = ticks + direction_again;
         const auto& track = st.stretches[ix(t.stretch)][t.track];
-        if (track.dir == t.dir || track.asked != 0 || track.changing_until != 0) return;
+        const bool semi = in.at(t.stretch).tracks[t.track].semi_automatic;
+        if (semi ? track.taken() || track.asked != 0 || track.consent_for(t.dir) : track.dir == t.dir || track.asked != 0 || track.changing_until != 0) return;
         if (in.at(t.stretch).tracks[t.track].one_way) return;
         for (const auto sec : in.at(t.stretch).tracks[t.track].sections)
             if (st.sections[ix(sec)].occupancy != sg::Occupancy::free) return;
         for (const auto& inst : st.routes) {
             const auto& r = in.at(inst.route);
             if (inst.phase != sg::Phase::waiting && r.cls == sg::RouteClass::departure && r.stretch == t.stretch && r.stretch_track == t.track) return;
+        }
+        if (semi) {
+            (void)submit(sg::SendBlockSignal{t.stretch, t.track, t.dir > 0 ? in.at(t.stretch).a : in.at(t.stretch).b, sg::BlockSignal::ask},
+                         trf("%s, the neighbour's consent for its route", way_label(t.way).c_str()));
+            return;
         }
         (void)submit(sg::ChangeDirection{t.stretch, t.track},
                      trf("%s, the direction of the stretch for its route", way_label(t.way).c_str()));
@@ -1028,7 +1315,10 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     // The directions the ways' departures still wait for.
     void step_ways() {
         const auto& st = state();
-        std::erase_if(turns, [&](const Turn& t) { return !ways.contains(t.way) || st.stretches[ix(t.stretch)][t.track].dir == t.dir; });
+        std::erase_if(turns, [&](const Turn& t) {
+            const auto& track = st.stretches[ix(t.stretch)][t.track];
+            return !ways.contains(t.way) || (infra().at(t.stretch).tracks[t.track].semi_automatic ? track.consent_for(t.dir) : track.dir == t.dir);
+        });
         for (auto& t : turns)
             if (ticks >= t.again) ask_turn(t);
     }
@@ -1045,6 +1335,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         constexpr auto day = static_cast<std::int64_t>(day_s);
         start_s = ((start_s + std::llround(off)) % day + day) % day;
         room->simulator().set_start_s(start_s);
+        if (history) history->kept().clock(start_s);
     }
 
     // After read_field: the level crossings off the graph by the trains' places, `seconds` of game time after
@@ -1077,6 +1368,88 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         game.level_crossings_now(crossings_told);
     }
 
+    // The sections of the zones openRTS lights, after their lights went over.
+    void find_coded_sections() {
+        coded_sections.clear();
+        sg::CodedLine told;
+        if (!lights || !coding) return room->set_coding(std::move(told));
+        const auto& in = infra();
+        const auto take = [&](const std::vector<sg::SectionId>& sections) {
+            coded_sections.resize(in.sections.size(), 0);
+            for (const auto s : sections) coded_sections[ix(s)] = 1;
+        };
+        for (const auto& z : lights->zones()) {
+            if (!z.on) continue;
+            for (const auto id : z.zone.stations) take(in.at(id).sections);
+            for (const auto& [stretch, track] : z.zone.tracks) take(in.at(stretch).tracks[track].sections);
+        }
+        for (std::size_t i = 0; i < coded_sections.size(); ++i)
+            if (coded_sections[i]) told.sections.push_back(static_cast<sg::SectionId>(i));
+        if (!told.sections.empty()) told.settings = coding->settings;
+        room->set_coding(std::move(told));
+    }
+    // The code under one end of a train, its way there facing away from it (`span`: the last piece of track under it).
+    [[nodiscard]] simulation::RailCode rail_code(const sg::TrainPlace::Span& span, const bool rear) const {
+        const auto pieces = line->binding.pieces.find(span.node);
+        if (pieces == line->binding.pieces.end()) return {};
+        const bool up = span.forward != rear; // the end looks along the node
+        // A hair's breadth inside the train: an end that lies on a joint is not past it, as OccupancyBuilder has it.
+        constexpr double touch = 0.01;
+        const double offset = up ? (std::max)(span.low, span.high - touch) : (std::min)(span.high, span.low + touch);
+        const auto& in = infra();
+        for (const auto& piece : pieces->second) {
+            if (offset < piece.from || offset > piece.to) continue;
+            const auto section = in.edges[piece.edge].section;
+            if (section == sg::SectionId::none || coded_sections[ix(section)] == 0) return {};
+            const int dir = piece.forward == up ? +1 : -1;
+            const auto code = coding->code(state(), section, dir);
+            if (!code.given) return {};
+            simulation::RailCode out{.given = true, .code = static_cast<simulation::TrackCode>(code.code)};
+            if (code.ahead != sg::SignalId::none && in.at(code.ahead).als_only) {
+                const double along = piece.to > piece.from ? (offset - piece.from) / (piece.to - piece.from) : 0.5;
+                const auto at = std::llround((piece.forward ? along : 1.0 - along) * static_cast<double>(in.edges[piece.edge].length_mm));
+                const auto way = coding->distance_mm(state(), piece.edge, at, dir, code.ahead);
+                if (way >= 0) out.border = static_cast<float>(static_cast<double>(way) / 1000.0);
+            }
+            return out;
+        }
+        return {};
+    }
+    // `signalling codes`: under the trains' ends; of a station: of each of its sections that is coded now.
+    [[nodiscard]] std::string codes_text(const sg::StationId of = sg::StationId::none) const {
+        if (coded_sections.empty()) return tr("the codes in the rails are the map's: openRTS lights no zone");
+        const auto& in = infra();
+        std::string text;
+        const auto line_of = [&](const std::string& who, const sg::SectionId s, const int dir) {
+            const auto code = coding->code(state(), s, dir);
+            text += "\n  " + who + in.at(s).key + ": " + sg::code_words(in, *coding, state(), s, code).summary;
+        };
+        if (of != sg::StationId::none) {
+            for (const auto s : in.at(of).sections)
+                if (coded_sections[ix(s)])
+                    if (const int way = coding->way(state(), s); way != 0) line_of({}, s, way);
+            return trf("the codes in the rails, station %s:", in.at(of).name.c_str()) + (text.empty() ? std::string("\n  ") + tr("no trains and no routes") : text);
+        }
+        for (const auto& t : state().trains) {
+            if (t.sections.empty()) continue;
+            const auto head = t.sections.front();
+            if (coded_sections[ix(head)] && t.dir != 0) line_of((t.number.empty() ? std::to_string(static_cast<std::uint64_t>(t.id)) : t.number) + " · ", head, t.dir);
+        }
+        return std::string(tr("the codes in the rails under the trains' heads:")) + (text.empty() ? std::string("\n  ") + tr("no trains there") : text);
+    }
+    // After the ticks: the codes under the trains' ends in the zones openRTS lights.
+    void tell_codes() {
+        const bool had = !rails.empty();
+        rails.clear();
+        if (!coded_sections.empty())
+            for (const auto& p : places) {
+                if (p.spans.empty()) continue;
+                const simulation::RailCodes codes{.front = rail_code(p.spans.back(), false), .rear = rail_code(p.spans.front(), true)};
+                if (codes.front.given || codes.rear.given) rails.push_back({static_cast<std::uint32_t>(p.train), codes});
+            }
+        if (had || !rails.empty()) game.rail_codes_now(rails);
+    }
+
     void step(const double real_seconds) {
         const auto began = std::chrono::steady_clock::now();
         if (!game.paused()) pending_s += real_seconds * static_cast<double>(game.clock_speed());
@@ -1087,6 +1460,8 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         follow_clock();
         if (pending_s >= tick_s) {
             read_field();
+            if (lights) lights->see(field.seen);
+            if (!infra().humps.empty()) read_humps();
             look_at_crossings((std::min)(std::floor(pending_s / tick_s), static_cast<double>(ticks_a_step)) * tick_s);
             look_at_sheets((std::min)(std::floor(pending_s / tick_s), static_cast<double>(ticks_a_step)) * tick_s);
             for (int n = 0; n < ticks_a_step && pending_s >= tick_s; ++n) {
@@ -1098,15 +1473,21 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                 // A throw or a run-through is told once.
                 field.thrown.clear();
             }
+            if (!infra().humps.empty()) work_humps();
             tell_crossings();
+            tell_codes();
             step_ways();
             write_game();
+            if (history && history_on) history->look();
             if (comparison) comparison->look(start_s);
         } else if (room->step_wanted()) {
             // A seat taken or left while the game stands takes its tick.
             read_field();
+            if (lights) lights->see(field.seen);
             room->simulator().set_field(field);
+            if (!infra().humps.empty()) read_humps();
             room->step();
+            if (!infra().humps.empty()) work_humps();
             ++ticks;
             take_output();
             write_game();
@@ -1115,6 +1496,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             room->advance(0.0);
         }
         consoles(real_seconds);
+        answer_cases();
         ++steps;
         const double ms = ms_since(began);
         step_ms_sum += ms;
@@ -1147,7 +1529,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
     // consoles' list: a moment behind the server's own.
     void look_at_works() {
         works.clear();
-        if (!game.has_industries()) return;
+        if (!game.has_destinations()) return;
         for (const auto& t : game.trains()) {
             std::vector<sim::TrainWork> rows;
             for (const auto& g : game.cars_going(t.id))
@@ -1229,12 +1611,13 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
                     const bool unnamed = load.cargo == IndustryStats::unnamed_cargo;
                     car.loads.push_back({.cargo = load.cargo, .name = unnamed ? std::string() : game.cargo_name(load.cargo), .mass_kg = load.mass_kg, .own = load.own});
                 }
-            if (game.has_industries())
+            if (game.has_destinations())
                 for (const auto& going : game.cars_going(train, static_cast<std::uint32_t>(i))) {
                     if (going.action == industry::Action::none) continue;
                     car.destination = going.name;
                     car.tracks = going.tracks;
-                    car.action = static_cast<std::uint8_t>(going.action);
+                    // Off the map: a destination like a station, no work there to note.
+                    car.action = going.action == industry::Action::leave ? std::uint8_t{0} : static_cast<std::uint8_t>(going.action);
                 }
             cars.push_back(std::move(car));
         }
@@ -1342,6 +1725,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         }
         for (const auto& asked : room->take_destination_asks()) destinations(asked);
         for (const auto& asked : room->take_papers_asks()) papers(asked);
+        for (const auto& asked : room->take_case_asks()) case_asked(asked);
         for (auto& o : room->take()) {
             ++sent;
             sent_bytes += o.text.size();
@@ -1433,10 +1817,143 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         std::filesystem::create_directories(folder, ec);
         const auto file = folder / name;
         std::ofstream f(file, std::ios::binary);
-        const auto text = snapshot_text(world(), start_s);
+        const auto text = sg::world_snapshot(world(), start_s);
         f.write(text.data(), static_cast<std::streamsize>(text.size()));
         if (!f) return trf("the interlocking's snapshot is not written: %s", core::path_text(file).c_str());
         return trf("the interlocking's snapshot: %s (%.1f kB)", core::path_text(file).c_str(), static_cast<double>(text.size()) / 1000.0);
+    }
+
+    // --- The cases of wrong signals (docs/server.md, "A wrong signal reported")
+
+    // The line's last minutes with what stands at `signal` now (none: the history alone).
+    [[nodiscard]] sg::SignalCase make_case(const sg::SignalId signal, const char* from, const sg::CaseAsk& ask) const {
+        const auto& in = infra();
+        sg::SignalCase one;
+        auto& h = one.head;
+        const std::time_t at = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &at);
+#else
+        localtime_r(&at, &local);
+#endif
+        char made[32];
+        std::strftime(made, sizeof made, "%Y-%m-%d %H:%M:%S", &local);
+        h.made = made;
+        h.tick = state().tick;
+        h.time = sg::clock_text(h.tick, start_s);
+        h.route = route;
+        h.infra = in.hash;
+        h.roads = sg::roads_hash(in);
+        h.corrections = corrections_hash;
+        h.program = "openRTS " + core::version_text();
+        h.rules = sg::rules_version;
+        h.from = from;
+        h.words = ask.words;
+        h.expected = ask.expected;
+        if (signal != sg::SignalId::none) {
+            const auto& s = in.at(signal);
+            const auto native = state().signals[ix(signal)].shown;
+            h.signal = s.key;
+            h.name = s.name;
+            h.station = s.station != sg::StationId::none ? in.at(s.station).name : s.stretch != sg::StretchId::none ? in.at(s.stretch).name : std::string();
+            h.native = std::string(sg::aspect_key(native));
+            if (const auto* masts = history->masts()) {
+                RouteMasts::Mast bare{.id = signal}; // of a signal the map has no mast for
+                const auto* mast = history->mast(signal);
+                const auto picture = mast ? masts->picture(*mast) : sg::MastLights{};
+                if (mast) h.game = sg::lights_key(picture);
+                one.card = sg::canon::object();
+                masts->put_place(one.card, mast ? *mast : bare);
+                masts->put_sides(one.card, mast ? *mast : bare, picture, native);
+            }
+        }
+        one.history = history->kept().record();
+        sg::change_sources(one.history, nameless);
+        return one;
+    }
+
+    // Written down beside the step; the answer is why it is not even begun. `person`: whose limit it counts to, a
+    // name that goes nowhere; the server's own console has none.
+    [[nodiscard]] std::string report_case(const CaseWaits& waits, const char* from, const sg::CaseAsk& ask, const std::string& person = {}) {
+        const auto signal = ask.signal.empty() ? sg::SignalId::none : infra().signal(ask.signal);
+        if (!ask.signal.empty() && signal == sg::SignalId::none) return trf("«%s» is not on this line", ask.signal.c_str());
+        if (!person.empty())
+            if (auto why = cases->may_report(person, clock); !why.empty()) return why;
+        auto one = make_case(signal, from, ask);
+        auto kept = waits;
+        kept.what = one.head.station.empty() ? one.head.name : one.head.station + ", " + one.head.name;
+        case_waits.emplace(++case_ticket, std::move(kept));
+        cases->report(case_ticket, std::move(one));
+        return {};
+    }
+
+    void case_asked(const sim::Room::CaseAsked& asked) {
+        using What = sg::CaseAsk::What;
+        CaseWaits waits{.who = CaseWaits::Who::console, .user = asked.user};
+        std::string why;
+        if (asked.ask.what == What::report) {
+            why = report_case(waits, "console", asked.ask, "console " + asked.name);
+        } else if (asked.ask.what == What::list) {
+            case_waits.emplace(++case_ticket, waits);
+            cases->list(case_ticket);
+        } else if (why = cases->may_look("console " + asked.name, clock); why.empty()) {
+            case_waits.emplace(++case_ticket, waits);
+            if (asked.ask.what == What::open) cases->open(case_ticket, asked.ask.file);
+            else cases->history(case_ticket, make_case(sg::SignalId::none, "console", {}));
+        }
+        if (!why.empty()) room->tell(asked.user, sg::CaseAnswer{.what = asked.ask.what, .error = why, .file = asked.ask.file});
+    }
+
+    // A player's: his signal by its item of the track database. One the interlocking does not know is written too.
+    void player_report(const std::uint32_t user, const net::v2::SignalReport& report) {
+        std::string name;
+        for (const auto& u : game.users())
+            if (u.id == user) name = u.nick;
+        auto id = sg::SignalId::none;
+        if (const auto it = by_item.find(report.item); it != by_item.end()) id = it->second;
+        const auto unit = signals ? signals->unit_of_item(report.item) : std::nullopt;
+        if (id == sg::SignalId::none && unit && history->masts()) id = history->masts()->signal_of(*unit);
+        sg::CaseAsk ask{.words = sg::case_words(report.words), .expected = sg::aspect_from(report.expected) ? report.expected : std::string()};
+        if (id != sg::SignalId::none) ask.signal = infra().at(id).key;
+        else ask.words = sg::case_words(trf("(a signal openRTS does not know, item %u of the map) ", static_cast<unsigned>(report.item)) + ask.words);
+        const auto why = report_case({.who = CaseWaits::Who::player, .user = user}, "player", ask, "player " + name);
+        if (!why.empty()) (void)game.answer_signal_report(user, {.state = net::v2::SignalAnswer::State::refused, .text = why});
+    }
+
+    // What the cases' thread has done meanwhile.
+    void answer_cases() {
+        for (auto& done : cases->take()) {
+            const auto it = case_waits.find(done.ticket);
+            if (it == case_waits.end()) continue;
+            const auto waits = std::move(it->second);
+            case_waits.erase(it);
+            auto& a = done.answer;
+            using What = sg::CaseAsk::What;
+            if (a.what == What::report) {
+                if (a.error.empty())
+                    game.log_line(trf("signalling: a wrong signal is reported: %s; %s (%.1f MB in %.0f ms)", waits.what.empty() ? tr("the line's history") : waits.what.c_str(),
+                                      a.file.c_str(), static_cast<double>(done.bytes) / 1048576.0, done.ms));
+                else
+                    game.log_line(trf("signalling: a wrong signal is reported (%s) and not written: %s", waits.what.c_str(), a.error.c_str()));
+            }
+            if (waits.who == CaseWaits::Who::console) {
+                room->tell(waits.user, a);
+            } else if (waits.who == CaseWaits::Who::player) {
+                using State = net::v2::SignalAnswer::State;
+                (void)game.answer_signal_report(waits.user, {.state = a.error.empty() ? State::taken : State::refused, .text = a.error.empty() ? waits.what : a.error});
+            } else if (a.what == What::list) {
+                game.log_line(trf("the cases of wrong signals: %zu", a.cases.size()));
+                for (std::size_t i = 0; i < a.cases.size() && i < 30; ++i) {
+                    const auto& h = a.cases[i];
+                    const auto native = sg::aspect_from(h.native);
+                    game.log_line(trf("  %s: %s, %s, %s; the route %s, openRTS %s; «%s»", h.file.c_str(), h.time.c_str(), h.station.c_str(), h.name.c_str(),
+                                      h.game.empty() ? "-" : sg::lights_text(sg::lights_from(h.game)).c_str(), native ? sg::aspect_text(*native).c_str() : "-", h.words.c_str()));
+                }
+            } else if (a.what == What::history && !a.text.empty()) {
+                game.log_line(a.text);
+            }
+        }
     }
 
     // The route's own signals beside the interlocking's (signalling_compare.hpp).
@@ -1452,8 +1969,40 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         if (!signals || !signals->dispatched())
             return tr("the interlocking on the route: the route's signals are not the server's to run, the game's signals stay as they are");
         comparison = std::make_unique<SignallingCompare>(world(), line->binding, *signals, data / "signalling", route, SignallingCompare::Options{});
+        if (history) comparison->listen([this](const sg::HistoryCase& one) { history->kept().seen(one); });
         return trf("the route's signals and the interlocking's are compared: %zu signals; the journal of the differences: %s",
                    comparison->totals().signals, core::path_text(comparison->journal()).c_str());
+    }
+
+    // Why the interlocking has it so and, where the map's own script lights it, what that one goes by.
+    [[nodiscard]] std::string why_text(const sg::SignalId id) const {
+        std::string text = sg::signal_full_name(infra(), id) + "\n" + sg::explain_text(world().explain(id));
+        const auto& items = line->binding.signal_items;
+        if (signals && ix(id) < items.size() && !items[ix(id)].empty())
+            if (const auto script = script_why(*signals, items[ix(id)].front())) text += "\n" + sg::explain_text(*script);
+        return text;
+    }
+
+    // «Огни: сигнализация карты / openRTS»: of one zone (its number from 1), or of all.
+    [[nodiscard]] std::string light_zones(const bool ours, const std::optional<std::size_t> one) {
+        if (!lights) return tr("the map has no zones of openRTS's signals (ROUTES/<route>/signalling.json5): its own signalling lights all of them");
+        std::string answer;
+        for (std::size_t i = 0; i < lights->zones().size(); ++i) {
+            if (one && *one != i + 1) continue;
+            const auto& z = lights->zones()[i];
+            const auto line = [&](const std::string& text) { answer += (answer.empty() ? "" : "\n") + text; };
+            const auto who = ours ? "openRTS" : tr("the map's signalling");
+            if (z.on == ours) {
+                line(trf("zone «%s»: its lights are lit by: %s, as before", z.zone.name.c_str(), who));
+            } else if (const auto why = lights->busy(i); !why.empty()) {
+                line(trf("zone «%s»: the lights do not go over now: %s", z.zone.name.c_str(), why.c_str()));
+            } else {
+                lights->set(i, ours);
+                line(trf("zone «%s»: its lights are lit by: %s", z.zone.name.c_str(), who));
+            }
+        }
+        find_coded_sections();
+        return answer.empty() ? trf("there is no zone %zu; there are %zu", one.value_or(0), lights->zones().size()) : answer;
     }
 
     [[nodiscard]] std::string command(const std::vector<std::string>& words) {
@@ -1462,7 +2011,7 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
         const auto word = words.size() > 1 ? core::fold_case(words[1]) : std::string();
         const auto help = [] {
             return std::string(tr("signalling [stations | trains | routes <station> [<signal>] | route <station> <signal> <end> [shunt] [В1 …] | cancel <station> "
-                                  "<signal> | switch <station> <number> plus|minus | seats | free <name> | auto <station>|all on|off | far <station>|all on|off | snapshot | compare [on|off|report]]: "
+                                  "<signal> | switch <station> <number> plus|minus | seats | free <name> | auto <station>|all on|off | far <station>|all on|off | snapshot | history [check] | why <station> <signal> | case <station> <signal> [words] | cases | compare [on|off|report] | lights [map|openrts [<zone>] | check] | codes [<station>] | base]: "
                                   "the interlocking on the route; a station by its name, its beginning or its number in `signalling stations`"));
         };
         if (word.empty()) return status();
@@ -1473,6 +2022,45 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (what == "report") return comparison ? comparison->report() : std::string(tr("the two signallings are not compared"));
             if (!what.empty()) return help();
             return comparison ? comparison->status() : std::string(tr("the two signallings are not compared"));
+        }
+        if (word == "lights") {
+            const auto what = words.size() > 2 ? core::fold_case(words[2]) : std::string();
+            if (what == "map" || what == "openrts") {
+                std::optional<std::size_t> one;
+                if (words.size() > 3) {
+                    std::size_t n = 0;
+                    const auto& w = words[3];
+                    if (const auto r = std::from_chars(w.data(), w.data() + w.size(), n); r.ec != std::errc{} || r.ptr != w.data() + w.size()) return help();
+                    one = n;
+                }
+                return light_zones(what == "openrts", one);
+            }
+            if (!what.empty() && what != "check") return help();
+            if (!lights) return light_zones(true, {});
+            if (what.empty()) return lights->status();
+            const auto list = lights->unreachable();
+            auto answer = trf("lights the zones' masts cannot show: %zu", list.size());
+            for (const auto& one : list) answer += "\n  " + one;
+            return answer;
+        }
+        if (word == "codes") {
+            if (words.size() < 3) return codes_text();
+            const auto id = station_of(words[2]);
+            return id == sg::StationId::none ? trf("no station «%s» on the line (signalling stations lists them)", words[2].c_str()) : codes_text(id);
+        }
+        if (word == "history") {
+            if (!history) return tr("the line's history is not kept");
+            const auto what = words.size() > 2 ? core::fold_case(words[2]) : std::string();
+            if (what.empty()) return history->status();
+            if (what != "check") return help();
+            case_waits.emplace(++case_ticket, CaseWaits{});
+            cases->run(case_ticket, [record = history->kept().record()] { return repeat_text(record); });
+            return tr("the line's history is played again beside the server; the answer comes in the journal");
+        }
+        if (word == "cases") {
+            case_waits.emplace(++case_ticket, CaseWaits{});
+            cases->list(case_ticket);
+            return trf("the cases of wrong signals: %s; the list comes in the journal", core::path_text(cases->folder()).c_str());
         }
         if (word == "seats") return seats();
         if (word == "free" && words.size() >= 3) {
@@ -1622,6 +2210,29 @@ struct SignallingRouteHost::Impl : GameServer::RouteSystem {
             if (preview.reasons.empty()) return trf("%s, route %s: asked, nothing stands against it", name.c_str(), route.c_str());
             return trf("%s, route %s: asked; now against it: %s", name.c_str(), route.c_str(), sg::describe(preview.reasons, in, &st).c_str());
         }
+        if (word == "why" && words.size() >= 4) {
+            // The station's own, or the block signals of that name on the stretches at it.
+            std::vector<sg::SignalId> found;
+            if (const auto own = signal_of(words[3]); own != sg::SignalId::none) found.push_back(own);
+            else
+                for (std::size_t i = 0; i < in.signals.size(); ++i) {
+                    const auto& s = in.signals[i];
+                    if (s.stretch == sg::StretchId::none || s.name != words[3]) continue;
+                    if (const auto& stretch = in.at(s.stretch); stretch.a == station || stretch.b == station) found.push_back(static_cast<sg::SignalId>(i));
+                }
+            if (found.empty()) return trf("station %s has no signal «%s»", name.c_str(), words[3].c_str());
+            std::string answer;
+            for (const auto id : found) answer += (answer.empty() ? "" : "\n") + why_text(id);
+            return answer;
+        }
+        if (word == "case" && words.size() >= 4) {
+            const auto signal = signal_of(words[3]);
+            if (signal == sg::SignalId::none) return trf("station %s has no signal «%s»", name.c_str(), words[3].c_str());
+            std::string said;
+            for (std::size_t w = 4; w < words.size(); ++w) said += (w == 4 ? "" : " ") + words[w];
+            if (auto why = report_case({}, "server", {.signal = in.at(signal).key, .words = said}); !why.empty()) return why;
+            return trf("%s, signal %s: the case is being written, the answer comes in the journal", name.c_str(), words[3].c_str());
+        }
         if (word == "cancel" && words.size() >= 4) {
             const auto start = signal_of(words[3]);
             if (start == sg::SignalId::none) return trf("station %s has no signal «%s»", name.c_str(), words[3].c_str());
@@ -1679,6 +2290,13 @@ std::optional<SignallingRouteHost::MapSignal> SignallingRouteHost::map_signal(co
         menu.routes.push_back(MapRoute{r.name, static_cast<std::uint32_t>(ix(preview.route)), r.kind == sg::RouteKind::shunting});
     }
     return menu;
+}
+
+std::optional<sg::Explanation> SignallingRouteHost::map_why(const std::uint32_t item) const {
+    const auto& items = impl_->line->binding.signal_items;
+    for (std::size_t i = 0; i < items.size() && i < impl_->infra().signals.size(); ++i)
+        if (std::find(items[i].begin(), items[i].end(), item) != items[i].end()) return impl_->world().explain(static_cast<sg::SignalId>(i));
+    return std::nullopt;
 }
 
 std::string SignallingRouteHost::map_route(const std::uint32_t route) {
@@ -1768,14 +2386,14 @@ std::unique_ptr<SignallingRouteHost> SignallingRouteHost::start(GameServer& game
                                                                const std::filesystem::path& data, std::string& error,
                                                                std::vector<std::string>& lines, const simulation::Electrification* wire,
                                                                const std::vector<formats::WorldObjectPlacement>* world, const float route_limit,
-                                                               const sg::RouteCorrections* corrections) {
+                                                               const sg::RouteCorrections* corrections, const sg::LineExtras& extras) {
     const auto began = std::chrono::steady_clock::now();
     // With the route's sigcfg: a white lens the heads' type names do not say is added to the signal's
     // letters (the invitation is asked only where the mast has one, rules 16).
     // With its electrification: the consoles hatch the tracks that have no wire. With the world's LevelCr
     // objects: they show the level crossings.
     auto built = sg::build_route_line(network, database, {}, {}, signals ? &signals->config() : nullptr, wire, world, route_limit,
-                                      corrections ? *corrections : sg::RouteCorrections{});
+                                      corrections ? *corrections : sg::RouteCorrections{}, extras);
     if (!built.ok()) {
         error = trf("the interlocking on the route: %s", built.error.c_str());
         return nullptr;
@@ -1839,6 +2457,16 @@ std::unique_ptr<SignallingRouteHost> SignallingRouteHost::start(GameServer& game
     }
     impl.start_s = console_line->scenario.start_s;
     impl.bind();
+    impl.light_humps({});
+    impl.code_humps();
+    impl.ground_humps();
+    impl.history = std::make_unique<SignallingHistory>(impl.world(), impl.line->binding, signals && signals->dispatched() ? signals : nullptr, impl.start_s);
+    impl.room->simulator().set_watcher(&impl.history->kept());
+    impl.corrections_hash = corrections ? corrections->hash : std::string();
+    impl.cases = std::make_unique<SignallingCases>(data / "signalling" / "cases", SignallingCases::Options{});
+    game.set_signal_reports([self = host->impl_.get(), alive = impl.alive](const std::uint32_t user, const net::v2::SignalReport& report) {
+        if (*alive) self->player_report(user, report);
+    });
     game.set_route_system(host->impl_.get());
     game.set_signalling_handler([self = host->impl_.get(), alive = impl.alive](const std::uint32_t user, const std::uint32_t type, const net::ByteView body) {
         if (*alive) self->message(user, type, body);
@@ -1870,6 +2498,43 @@ void SignallingRouteHost::step(const double real_seconds) {
 
 std::string SignallingRouteHost::command(const std::vector<std::string>& words) {
     return impl_->command(words);
+}
+
+void SignallingRouteHost::set_zones(const sg::SignallingFile& file, const bool ours, std::vector<std::string>& lines) {
+    auto& impl = *impl_;
+    impl.lights.reset();
+    impl.hump_lights.reset();
+    impl.coding.reset();
+    impl.find_coded_sections();
+    // His codes of the stations, over those of the platforms' markers.
+    for (const auto& [station, code] : file.esr) impl.station_codes.insert_or_assign(sg::station_key(station), formats::station_code_figures(code));
+    impl.code_humps();
+    std::vector<std::string> notes;
+    auto zones = sg::resolve_zones(file, impl.infra(), notes);
+    auto coded = sg::coding_settings(file, impl.infra(), sg::CodingTable::built_in()->settings(), notes);
+    for (const auto& note : notes) lines.push_back(trf("signalling.json5: %s", note.c_str()));
+    impl.light_humps(zones);
+    if (zones.empty()) return;
+    if (!impl.signals || !impl.signals->dispatched()) {
+        lines.push_back(tr("signalling.json5: the route's signals are not the server's to run, the zones are left to the map"));
+        return;
+    }
+    impl.lights = std::make_unique<SignallingLights>(impl.world(), impl.line->binding, *impl.signals, std::move(zones),
+                                                     [&impl](const std::string& text) { impl.game.log_line(trf("signalling: %s", text.c_str())); });
+    if (ours)
+        for (std::size_t i = 0; i < impl.lights->zones().size(); ++i) impl.lights->set(i, true);
+    impl.coding = std::make_unique<sg::Coding>(impl.infra(), impl.world().aspects());
+    impl.coding->settings = std::move(coded);
+    impl.find_coded_sections();
+    lines.push_back(impl.lights->status());
+}
+
+std::string SignallingRouteHost::light_zones(const bool ours, const std::optional<std::size_t> zone) {
+    return impl_->light_zones(ours, zone);
+}
+
+const SignallingLights* SignallingRouteHost::lights() const noexcept {
+    return impl_->lights.get();
 }
 
 const signalling::RouteLine& SignallingRouteHost::line() const noexcept {
@@ -1916,6 +2581,15 @@ std::string SignallingRouteHost::compare(const bool on) {
 
 const SignallingCompare* SignallingRouteHost::comparison() const noexcept {
     return impl_->comparison.get();
+}
+
+const signalling::History& SignallingRouteHost::history() const noexcept {
+    return impl_->history->kept();
+}
+
+void SignallingRouteHost::keep_history(const bool on) {
+    impl_->history_on = on;
+    impl_->room->simulator().set_watcher(on ? &impl_->history->kept() : nullptr);
 }
 
 std::pair<double, double> SignallingRouteHost::step_ms() const noexcept {

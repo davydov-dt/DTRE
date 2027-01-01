@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The cars' destinations (docs/cargo.md, "Destinations"): the game's car
 // menu and train window, the server's console, window and log, the
 // dispatchers' console.

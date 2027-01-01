@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The reflections by rays (effects/ray_reflect's) averaged over the frames,
 // the first part of their denoiser (then effects/ray_reflect_denoise): a
 // pixel takes what it had where the last frame saw its point (a train's

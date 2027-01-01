@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The game's menu on Esc (2026-12-15; the players chose it over two
@@ -113,6 +117,7 @@ struct GameMenuResult {
     bool desks = false;         // the control desks' window (the menu closed)
     bool panel = false;         // the old panel (the menu closed)
     bool train_panel = false;   // the old panel on its Train tab (the menu closed)
+    bool tape = false;          // the Exit page's tape (ViewerScene::tape_row)
     enum class Exit : std::uint8_t { none, to_menu, save_and_menu, quit } exit = Exit::none;
 };
 

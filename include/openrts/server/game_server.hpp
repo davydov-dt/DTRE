@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -22,9 +26,13 @@
 #include <openrts/net/wire.hpp>
 #include <openrts/server/car_destinations.hpp>
 #include <openrts/server/industry_stats.hpp>
+#include <openrts/industry/stores.hpp>
+#include <openrts/industry/works.hpp>
 #include <openrts/server/server_route.hpp>
 #include <openrts/server/transport.hpp>
 #include <openrts/simulation/car_registry.hpp>
+#include <openrts/simulation/rail_code.hpp>
+#include <openrts/simulation/traffic.hpp>
 
 namespace openrts::formats {
 struct WagonDefinition;
@@ -377,6 +385,10 @@ public:
     bool traffic_go(std::uint32_t train, bool go, std::string& error);
     bool traffic_turn(std::uint32_t train, std::string& error);
     bool traffic_speed(std::uint32_t train, float top_speed, float acceleration, float deceleration, std::string& error);
+    // The most such a train may go, m/s, as the signal of the hump it is pushed up says (docs/server.md, "A hump yard"); 0:
+    // it stands; none: it is on no hump. A top speed it was given by traffic_speed comes before it, a stand does not.
+    // `even`: it does not slow down behind each cut let go.
+    void hump_speed(std::uint32_t train, std::optional<float> most, bool even = false);
     bool traffic_couple(std::uint32_t train, bool allowed, std::string& error);
     struct TrafficSummary {
         bool going = false;
@@ -479,8 +491,13 @@ public:
     bool couple(std::uint32_t a, std::uint32_t b, std::string& error);
     // The server cuts a train before car `car` (from 0): the part with the
     // cars from it on is a train of its own, kind and owner as the train's;
-    // `0x460E` to everyone, its owner too.
-    bool cut(std::uint32_t train, std::uint32_t car, std::string& error);
+    // `0x460E` to everyone, its owner too. `front`: the part is the cars
+    // before it.
+    bool cut(std::uint32_t train, std::uint32_t car, std::string& error, bool front = false);
+    // Cars cut off on the move that nobody runs go on as they roll (a hump's cut, signalling/hump.hpp), a TRAFFIC
+    // train's as LOOSE ones; without it they stand where they were cut. A player's go on by themselves: that game
+    // runs them until they stand.
+    void let_roll(std::uint32_t train);
     // The trains the server runs itself (docs/car-architecture.md step 5
     // part 6): the content they load their DLLs from (the route's VFS and
     // folder; set by the session).
@@ -672,10 +689,41 @@ public:
     // session; without them, or on a route with none, no car goes anywhere.
     void set_industries(std::shared_ptr<const industry::RouteIndustries> route);
     [[nodiscard]] bool has_industries() const noexcept;
+    // Whether the cars have anywhere to go: industries or ways off the map.
+    [[nodiscard]] bool has_destinations() const noexcept;
+    // The ways off the map (exit_points.hpp): the destinations they are, and
+    // the places on the track where a TRAFFIC train the server drives runs
+    // on past the end. On a route without industries too.
+    void set_exits(const std::vector<industry::Exit>& exits, std::vector<simulation::TrafficExit> ways,
+                   const std::optional<std::pair<std::string, std::string>>& renamed = {});
+    // The TRAFFIC trains it drives that have come to one of those `ways`,
+    // going out: the train and the way's index.
+    [[nodiscard]] std::vector<std::pair<std::uint32_t, std::size_t>> trains_at_exits() const;
+    // «Случайные назначения»: a car just worked goes to any place that can
+    // work it, or off the map; off: the nearest.
+    void set_random_destinations(bool on);
+    [[nodiscard]] bool random_destinations() const noexcept;
     [[nodiscard]] std::vector<CarsGoing> cars_going(std::uint32_t train, std::optional<std::uint32_t> car = {}) const;
     // The places for car `car` of the train (its index), or for any of its cars.
     [[nodiscard]] std::vector<PlaceForCars> places_for_cars(std::uint32_t train, std::optional<std::uint32_t> car = {}) const;
     [[nodiscard]] std::vector<RoutePlace> work_places() const; // the route's
+    // The route's open stores (industry/stores.hpp, docs/cargo.md "Open
+    // stores"): their stocks are kept here, moved by the cars worked near
+    // them, and told to the players.
+    void set_stores(std::shared_ptr<const std::vector<industry::Store>> stores);
+    [[nodiscard]] const industry::StoreStocks& stores() const noexcept;
+    bool read_stores(std::string_view text, std::string& error); // StoreStocks::text's
+    void set_store(std::size_t store, double share); // 0..1, by the host
+    // Whether an open store is a works' own: as full as that has in stock.
+    [[nodiscard]] bool store_of_works(std::size_t store) const noexcept;
+    // The route's works (industry/works.hpp, docs/cargo.md "Works"): they
+    // run here, their stocks moved by the cars worked at their pickups, all
+    // of it told to the players. Set again (the host changed them), those
+    // that stay keep their stocks.
+    void set_works(industry::WorksStocks works);
+    [[nodiscard]] const industry::WorksStocks& works() const noexcept;
+    bool read_works(std::string_view text, std::string& error); // WorksStocks::text's
+    void set_works_stock(std::size_t works, std::size_t cargo, double mass); // kg, by the host
     // The host's or a dispatcher's choice for a car or the whole train.
     struct DestinationOrder {
         enum class What : std::uint8_t { place, nowhere, by_itself }; // by_itself: the server's choice again
@@ -687,8 +735,9 @@ public:
     // `who` for the journal. How many cars it was done to; 0: `error`.
     std::uint32_t order_destination(std::uint32_t train, const DestinationOrder& order, const std::string& who, std::string& error);
     [[nodiscard]] std::uint8_t season() const noexcept { return options_.season; }
-    // Throws junction `node` (TDB node number); `lock` set or cleared when given.
-    bool set_junction(std::uint32_t node, std::optional<std::uint32_t> branch, std::optional<bool> lock, std::string& error);
+    // Throws junction `node` (TDB node number); `lock` set or cleared when given. `between_cuts`: a hump's switch, thrown
+    // right before the next cut, which runs at it already; otherwise not before a train that close.
+    bool set_junction(std::uint32_t node, std::optional<std::uint32_t> branch, std::optional<bool> lock, std::string& error, bool between_cuts = false);
     // Locked by the dispatcher (set_junction's `lock`): the players do not throw it.
     [[nodiscard]] bool junction_locked(std::uint32_t node) const;
     // Holds the signal of TDB signal item `item` at `aspect`, the dispatcher's
@@ -883,6 +932,8 @@ public:
         std::string loco;       // the first vehicle with traction from its front: its file's name
     };
     [[nodiscard]] std::vector<TrainPlace> train_places() const;
+    // A train as it stands on the server's track, for the tests that read the signals from it; null: none there.
+    [[nodiscard]] const simulation::Train* train_body(std::uint32_t train) const;
 
     // The station routes segments are made of (ServerRoute::station_routes;
     // it must outlive the server). Without them there are no segments.
@@ -1022,6 +1073,10 @@ public:
     // console); those that come from such consoles handed to `handler`.
     bool send_signalling_message(std::uint32_t user, std::uint32_t type, const net::Bytes& body);
     void set_signalling_handler(std::function<void(std::uint32_t user, std::uint32_t type, net::ByteView body)> handler);
+    // The players' reports of wrong signals (net/v2/messages.hpp, SignalReport): with a handler, each player who
+    // joins is told that they are taken; its answer goes to the one who asked. Set before the first player is in.
+    void set_signal_reports(std::function<void(std::uint32_t user, const net::v2::SignalReport& report)> handler);
+    bool answer_signal_report(std::uint32_t user, const net::v2::SignalAnswer& answer);
     // The selector's voice (net::VoiceFrame::selector, a console's talk with
     // the other dispatchers, not on the radio): `hears` names the users who
     // hear a console's microphone now, by the selector's model (the consoles'
@@ -1109,6 +1164,14 @@ public:
     // 2 closed): the players of revision 7 are told both, a joiner all of them.
     void set_level_crossings(std::vector<std::vector<std::uint32_t>> items);
     void level_crossings_now(std::span<const std::uint8_t> states);
+    // The codes in the rails under the trains' ends, where openRTS's signalling codes them, all of them as they
+    // are now: the server's own trains take them, the players of revision 8 are told what changed, a joiner all.
+    struct TrainRails {
+        std::uint32_t train{};
+        simulation::RailCodes codes;
+    };
+    void rail_codes_now(const std::vector<TrainRails>& trains);
+    [[nodiscard]] simulation::RailCodes rail_codes(std::uint32_t train) const;
     [[nodiscard]] RouteSystem* route_system() const noexcept;
     // Who asks the routes set while it lives: a player from his map, a mod, the server's console.
     // The interlocking's consoles show it beside a route that waits in their queue («Поставил»).
@@ -1192,6 +1255,11 @@ private:
     // The trains' cars given their destinations, the changes told to the
     // players (protocol v2, revision 5).
     void tend_destinations();
+    // The open stores back to their usual level by themselves, and those
+    // whose stock moved told to the players (protocol v2, revision 8).
+    void tend_stores(double seconds);
+    // The works run, and what changed of them told (protocol v2, revision 8).
+    void tend_works(double seconds);
     void send_structure(const User& user, net::v2::TrainId train);
     void send_all_structures(const User& user);
     // 0x4619 to everyone, kept in the train's record for the snapshot.
@@ -1305,13 +1373,16 @@ private:
     // around him; a dispatcher within his radio zone alone, two players by
     // the distance between their places, a near one directly from the
     // speaker's place; none: not at all. The voice's rule, and the radio
-    // call's.
+    // call's. By radio on `channel` (2026-12-31) to those who hear that one:
+    // the station radio's has a shorter reach and the dispatchers' zones of
+    // its own, and two dispatchers hear each other on it where those meet.
     struct HowHeard {
         net::VoiceLevel level;
         std::uint32_t distance = net::voice_no_distance;
         std::optional<net::VoicePlace> place;
     };
-    [[nodiscard]] std::optional<HowHeard> how_heard(const User& speaker, const User& listener, bool aloud) const;
+    [[nodiscard]] std::optional<HowHeard> how_heard(const User& speaker, const User& listener, bool aloud,
+                                                    net::RadioChannel channel = net::RadioChannel::train) const;
     // A radio call (protocol v2's radio_call, net/v2/messages.hpp) from
     // `caller`: to those who would hear his voice by radio, back to him with
     // how many it reached; one every net::v2::radio_call_interval s.
@@ -1330,6 +1401,7 @@ private:
     std::function<std::string(std::string_view)> console_commands_;
     std::function<void(std::uint32_t, std::uint32_t, net::ByteView)> mods_handler_;
     std::function<void(std::uint32_t, std::uint32_t, net::ByteView)> signalling_handler_;
+    std::function<void(std::uint32_t, const net::v2::SignalReport&)> signal_reports_;
     std::function<std::vector<std::uint32_t>(std::uint32_t)> selector_hears_;
     std::string command_by_;
     PacketDump* packet_dump_ = nullptr;

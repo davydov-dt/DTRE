@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // An openRTS project (docs/editor.md, 2.3): a folder of sources built into
@@ -88,6 +92,9 @@ struct Project {
     [[nodiscard]] std::filesystem::path terrain() const { return root / "Terrain"; }
     // Its tiles' scattered instances' sources (assets/scatter.hpp).
     [[nodiscard]] std::filesystem::path scatter() const { return root / "Scatter"; }
+    // The ground's covers: a picture put there is one at once (docs/editor.md
+    // 3.3). Content/Ground, or where drop_folders has it ("ground").
+    [[nodiscard]] std::filesystem::path ground() const;
     // Its consists and its cars' data, as TRAINS has them (build.hpp).
     [[nodiscard]] std::filesystem::path trains() const { return root / "Trains"; }
     [[nodiscard]] std::filesystem::path library() const { return root / "Library"; }
@@ -140,6 +147,16 @@ bool rename_drop_folders(const std::filesystem::path& root, const std::map<std::
 // project.json5): its folders and project.json5.
 [[nodiscard]] std::optional<Project> create_project(const std::filesystem::path& folder, const std::string& name, const std::string& id,
                                                     std::string& error);
+
+// A new project's first ground: its start tile flat at 0 m under a grid of
+// metres, a cover of the project's own in ground() (drawn here: squares of
+// 10 m, a line a metre), which "Add ground" gives the next tiles too
+// (new_ground). `project` and its project.json5 are changed. False with
+// `error`.
+inline constexpr const char* ground_grid_material = "grid.material.json5";
+inline constexpr const char* ground_grid_picture = "grid.png";
+inline constexpr double ground_grid_repeat = 20.0; // m
+bool write_first_ground(Project& project, std::string& error);
 
 // The route a project describes by itself: RouteID its id, Name its name,
 // RouteStart at its first tile's centre. A new project's route scene, and

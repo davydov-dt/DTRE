@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-signal-check <installation root> [route...] [--asm <file>] [--dump <file>] [--run [consist]]
 //
 // For each route (all routes by default): reads sigcfg.dat, compiles its
@@ -34,6 +38,7 @@
 #include <openrts/formats/shape_file.hpp>
 #include <openrts/formats/track_database.hpp>
 #include <openrts/formats/train_path.hpp>
+#include <openrts/simulation/signal_reading.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
 #include <openrts/simulation/train.hpp>
@@ -117,7 +122,7 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
             const auto& b = reference.heads()[h];
             // Heads whose runs read stale locals depend on how often they ran.
             if (signals.stats().always_run_heads && signals.reads_stale(static_cast<std::uint32_t>(h))) continue;
-            if (a.state != b.state || a.draw_state != b.draw_state) ++mismatches;
+            if (const auto x = simulation::reading_of(a), y = simulation::reading_of(b); x.state != y.state || x.draw_state != y.draw_state) ++mismatches;
         }
     };
     const auto start = std::chrono::steady_clock::now();
@@ -129,7 +134,7 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
         const auto& head = signals.heads()[h];
         std::printf("  head %u: type %s, item %u, node %u at %.1f %s, aspect %s draw %.0f\n", h,
                     head.type ? head.type->name.c_str() : "?", head.track_item, head.node, head.offset,
-                    head.forward ? "forward" : "backward", aspect_name(head.state), head.draw_state);
+                    head.forward ? "forward" : "backward", aspect_name(simulation::reading_of(head).state), simulation::reading_of(head).draw_state);
         for (const auto& [junction, branch] : head.links) {
             const auto* state = network->junction(junction);
             std::printf("    link: junction %u branch %u (selected %u, main %u)\n", junction, branch,
@@ -145,7 +150,7 @@ int run_route(const core::Vfs& vfs, const core::VirtualPath& route, const format
     }
     const auto first_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::map<std::string, int> by_aspect;
-    for (const auto& head : signals.heads()) ++by_aspect[aspect_name(head.state)];
+    for (const auto& head : signals.heads()) ++by_aspect[aspect_name(simulation::reading_of(head).state)];
     std::printf("  run: %zu heads, %zu always-run, %zu without script, %zu unplaced; first evaluation %.1f ms\n",
                 signals.stats().heads, signals.stats().always_run_heads, signals.stats().without_script,
                 signals.stats().unplaced, first_ms);

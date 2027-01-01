@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Opening what a locomotive DLL asked for (its ShellExecute, which the DLL
 // host never runs; TrainView::draw_shell_asks decides).
 #include <string>

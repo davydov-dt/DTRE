@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A platform's mesh (platform_body.hpp): bands along its edge (the coping,
 // the yellow line, the tactile strip, the top), the wall or the posts under
 // it, its ends, its railing. Everything is asked of the line at (along,

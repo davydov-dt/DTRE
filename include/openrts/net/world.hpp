@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -77,8 +81,8 @@ struct CarFile {
 // (5 m standing, 150 m at most): another player's switch there would move it
 // (testers 2026-11-21: a switch set back behind one train's tail ran
 // another train, standing on it, down the wrong track everywhere but on
-// its owner's computer).
-[[nodiscard]] std::vector<std::uint32_t> junctions_under(simulation::TrackNetwork& network, const simulation::Train& train);
+// its owner's computer). `ahead` false: only those it is on.
+[[nodiscard]] std::vector<std::uint32_t> junctions_under(simulation::TrackNetwork& network, const simulation::Train& train, bool ahead = true);
 
 // Sets a junction the way the server says, whatever holds it here (an RTS
 // client takes 0x460A as it comes, 0x4C3DE0). False for no such junction.

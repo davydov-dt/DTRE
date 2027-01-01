@@ -160,7 +160,7 @@ jobs:
               Copy-Item "docs/$name.md" "$out/sdk/editor/${name}_en.md"
           }
           # CHANGELOG.md: the menu's "What's new" reads it.
-          Copy-Item README.md, README_EN.md, INSTALL.md, INSTALL_EN.md, CHANGELOG.md, LICENSE, LICENSE-EXCEPTIONS.md $out
+          Copy-Item README.md, README_EN.md, INSTALL.md, INSTALL_EN.md, CHANGELOG.md, AUTHORS, LICENSE, LICENSE-EXCEPTIONS.md $out
           # DXC's terms beside its two DLLs.
           New-Item -ItemType Directory -Force "$out/licenses/dxc" | Out-Null
           Copy-Item dxc/LICENSE-MS.txt, dxc/LICENSE-LLVM.txt, dxc/LICENCE-MIT.txt "$out/licenses/dxc"
@@ -182,6 +182,7 @@ jobs:
           Copy-Item packs/snow/CREDITS.txt "$out/PACKS/openrts-snow-CREDITS.txt"
           Copy-Item packs/rails/CREDITS.txt "$out/PACKS/openrts-rails-CREDITS.txt"
           Copy-Item packs/cargo/CREDITS.txt "$out/PACKS/openrts-cargo-CREDITS.txt"
+          Copy-Item packs/people/CREDITS.txt "$out/PACKS/openrts-people-CREDITS.txt"
           # What people miss first: the VC++ runtime and the RTS installation.
           @(
             'openRTS - перед запуском / before you start',

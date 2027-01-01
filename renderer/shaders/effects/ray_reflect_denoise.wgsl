@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The reflections by rays' filter (after effects/ray_reflect_keep): three
 // passes of SVGF's edge-aware à-trous wavelet (Schied et al. 2017; Dammertz
 // et al. 2010), a 3 x 3 kernel 1, 2 and 4 pixels apart, as the sky's

@@ -1,0 +1,35 @@
+// The codes in the rails (АЛСН): the CIS profile (docs/native-signalling-implementation.md, "Codes in the rails").
+//
+// Apart from the aspect table: a code tells of what lies at the end of a piece of track, a signal or the border of a
+// block with no mast at all (АЛСО), so its rules know no lamp. Where that end has a mast, its lights may ask for more
+// care than these rules do (a mast without a green lens); the stricter of the two codes is sent.
+//
+// Read strictly when a program starts, as the aspect table: a word not known, a case with no rule, a rule nothing comes
+// to are errors.
+{
+  format: "openrts.signalling.coding",
+  version: 1,
+  profile: "cis",
+
+  // What is coded, where it depends on the road: careful answers, until those who know the road give theirs. A map's
+  // author has his own in signalling.json5 (docs/signalling-file.md, `coding`). A stretch's automatic block, a
+  // station's main tracks and the train routes that lead to and from them are always coded; shunting routes never.
+  coded: {
+    side_tracks: false,    // a station's tracks that are not main ones, and the whole of a route onto such a track
+    diverging: false,      // the way through a station's throat of a route that leaves the straight way (a dispatcher among
+                           // the testers, 2026-12-31: white past the signal, onto another main track and off a side one
+                           // too); over gentle switches alone, 1/18 and flatter, it is coded all the same
+    invitation: false,     // a route set by the invitation signal
+    semi_automatic: false, // a stretch with the semi-automatic block; false: openRTS does not say, the cab reads the signals
+  },
+
+  // What lies ahead: the first rule that fits. `permit`: what the end lets past (an exit signal open for shunting lets no
+  // train past). `speed`: past it, full or reduced. `next`: what is known of the signal after it.
+  rules: [
+    { name: "ahead.dark", when: { permit: "none" }, code: "none" },
+    { name: "ahead.closed", when: { permit: ["stop", "invitation", "shunting"] }, code: "red_yellow" },
+    { name: "ahead.reduced", when: { permit: "train", speed: "reduced" }, code: "yellow" },
+    { name: "ahead.next_closed", when: { permit: "train", next: "closed" }, code: "yellow" },
+    { name: "ahead.open", when: { permit: "train" }, code: "green" },
+  ],
+}

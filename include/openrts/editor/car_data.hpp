@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The consist editor's data of a car (docs/consist-editor.md, stage 3):
@@ -164,6 +168,11 @@ public:
     // `step`. "" done, else why not.
     std::string put_attach(const StockItem& item, const formats::CarAttach& attach, std::string_view was, const std::string& step);
     std::string take_attach(const StockItem& item, std::string_view name);
+    // What is said of the car's mirrors by hand (formats::CarMirror): this
+    // one, in place of what was said of the same node and point; nothing of
+    // `node` any more, but what the files under say. One step each; "" done.
+    std::string mark_mirror(const StockItem& item, const formats::CarMirror& mark);
+    std::string unmark_mirrors(const StockItem& item, std::string_view node);
     // Files of the project's Content are called otherwise now (first ->
     // second, paths in Content): what the companions on the disk were
     // changed to is taken in, the points not saved yet name them so too.
@@ -231,6 +240,10 @@ private:
     void carry_lamps(Car& car, const formats::WagonDefinition& was, const formats::WagonDefinition& is, formats::CarCompanion& companion, bool there);
     // The same of the points: made, changed and taken away.
     void carry_points(Car& car, const formats::WagonDefinition& was, const formats::WagonDefinition& is, formats::CarCompanion& companion, bool there);
+    // The same of the marks of its mirrors.
+    void carry_mirrors(const formats::WagonDefinition& was, const formats::WagonDefinition& is, formats::CarCompanion& companion);
+    // The marks of `node` ("" all) out of the companion, the content's own back.
+    void reset_mirrors(const Car& car, formats::CarCompanion& companion, std::string_view node);
     std::string put_point(Car& car, const formats::CarAttach& attach, std::string_view was, formats::CarCompanion& companion);
     // What another program wrote into the project's file since: taken, with
     // the values changed here over it. "" done.

@@ -194,6 +194,9 @@ Each answer goes into `docs/reverse/signals.md` with its confidence.
     `enabled`, speed limit, `signal_mode`, flash timer.
   - **Objects:** heads grouped by world signal, in head order (for
     `this_sig_*`).
+  - **What a head shows** is read in one place, `simulation/signal_reading`
+    (native-signalling-implementation.md, "Reading a signal"), and each head
+    says who answers for it: the map's script, or openRTS's signalling.
 - **VM** (`simulation/signal_vm`): runs one head's bytecode with locals
   zeroed, head fields as operands and built-ins through an interface.
 - **Built-ins on the network:**

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // MaDaDev's Brakes.dll parameters as openRTS's cab brake devices take them
 // (legacy_consist.hpp, BrakesParameters; docs/brakes-dll-replacement.md,
 // step 2; the parameters: docs/reverse/brakes-dll.md §2).

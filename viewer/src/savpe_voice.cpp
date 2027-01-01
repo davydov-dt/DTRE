@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "savpe_voice.hpp"
 
 #include <algorithm>
@@ -496,8 +500,8 @@ void SavpeVoice::set_power(const bool on) {
         announcer_.clear();
         std::cout << ui::tr("САВПЭ: switched off (its «Сеть» in the cab): it says nothing") << '\n';
     } else if (keyed_) {
-        std::cout << ui::tr("САВПЭ: switched on; it waits for ПУСК: the first ПУСК the welcome and the way to the next stop, ТЕСТ the pause off, "
-                            "the next stop 15 s before the departure")
+        std::cout << ui::tr("САВПЭ: switched on: the train entered at a stop gives the welcome and the time to its departure (none entered: the first "
+                            "ПУСК the welcome), ПУСК the way to the next stop, ТЕСТ the pause off, the next stop 15 s before the departure")
                   << '\n';
     } else {
         std::cout << ui::tr("САВПЭ: switched on") << '\n';

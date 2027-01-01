@@ -1,0 +1,20 @@
+openRTS: https://github.com/SmileDoge/openRTS
+
+Those whose code is in openRTS, from the history of the repository.
+Те, чей код вошёл в openRTS, по истории репозитория.
+
+SmileDoge
+    the project's author / автор проекта
+
+Davydov
+    level crossings: traffic, a train standing on a crossing
+    переезды: машины, поезд, стоящий на переезде
+
+noudoski-debug
+    world models let go of in time, fewer objects drawn by OpenGL
+    своевременное освобождение моделей мира, меньше лишней отрисовки в OpenGL
+
+The authors of the libraries under third_party are named there, the licence is
+in LICENSE and LICENSE-EXCEPTIONS.md.
+Авторы библиотек из third_party указаны там же; лицензия — в LICENSE и
+LICENSE-EXCEPTIONS.md.

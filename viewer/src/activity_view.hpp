@@ -1,6 +1,11 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -42,7 +47,31 @@ struct ActivityUncoupling {
     ActivityTrainId train{};
     std::size_t head{}, tail{};
     std::vector<ActivityCarRef> cut;
+    std::optional<ActivityTrainId> cut_id; // the part that went: the id it has now
 };
+
+// AssignService: how a train goes over to its new service.
+struct ActivityAssignment {
+    std::string type;       // NewType as written (STATIC, TRAFFIC, PLAYER...); empty: the service's own
+    bool new_path = false;  // NewPathLoad is there: without it the train keeps the path it has
+    std::string path;       // its path file; empty: the service's own path
+    std::string seek_next;  // NewPathSeekNext: the car whose place on the path counts (WAGON_FRONT...)
+};
+
+// UncoupleCars as an outcome: the train cut before car `index` (from 0).
+struct ActivityCutOrder {
+    ActivityTrainId train{};
+    std::int32_t start = 0;                    // StartNum: that many cars stay at the head; negative: go from the tail
+    std::optional<ActivityCarRef> start_car;   // StartID: the first car of the tail part
+    bool reversed = false;                     // the head part is the one that goes
+    bool shut_valves = false;                  // the end cocks at the cut closed
+    std::optional<ActivityTrainId> new_id;     // the part that goes
+    std::string new_type;                      // its kind (empty: its service's)
+    ActivityAssignment assignment;             // its path
+};
+
+// What fails a scenario by its FailActivityOn... words.
+enum class ActivityFailure : std::uint8_t { red_signal, stop_signal, forced_junction, coupling_break, derailed };
 
 // SetDefaultUncouple: what a cut from the train becomes (its NewID and
 // NewType); MainWagon, the car that always stays in the train's own part.
@@ -61,8 +90,8 @@ public:
     // The player is in the cab of the train (PlayerBoardsTrain).
     [[nodiscard]] virtual bool in_cab(ActivityTrainId train) const = 0;
     // The train at `at` within `radius` m on the ground (ReachLocation),
-    // `reach` as written: WAGON_ANY (any car; the default), WAGON_ALL,
-    // WAGON_FRONT, WAGON_BACK, WAGON_PLAYER (the player's car), PLAYER.
+    // `reach` as written: WAGON_ANY (any car), WAGON_ALL, WAGON_FRONT,
+    // WAGON_BACK, WAGON_PLAYER (the player's car), PLAYER, WAGON_NUM n.
     [[nodiscard]] virtual bool near(ActivityTrainId train, const formats::ActivityPoint& at, double radius, std::string_view reach) const = 0;
     // A car's state variable for WagonState (activity_WagonStateVariables:
     // Area WAGON / CABIN / SALON, the variable, Idx, SubIdx; pressures in
@@ -72,7 +101,30 @@ public:
     // Couplings since the last call: the trains that came together (CoupleCars).
     [[nodiscard]] virtual std::vector<std::pair<ActivityTrainId, ActivityTrainId>> take_couplings() = 0;
     // The train `from` is `to` from now on (AssignService).
-    virtual void reassign(ActivityTrainId from, ActivityTrainId to) = 0;
+    virtual void reassign(ActivityTrainId from, ActivityTrainId to, const ActivityAssignment& how) = 0;
+    // A train of that id is on the track.
+    [[nodiscard]] virtual bool has_train(ActivityTrainId /*train*/) const { return true; }
+    // The scenario's train the player drives now (nullopt: not known here).
+    [[nodiscard]] virtual std::optional<ActivityTrainId> player_train() const { return std::nullopt; }
+    // ReachEndPoint: how far the train's head is from its path's end, m
+    // (0: it stands there; nullopt without a path).
+    [[nodiscard]] virtual std::optional<double> to_path_end(ActivityTrainId /*train*/) const { return std::nullopt; }
+    // StopAtStation / DepartFromStation: the boarding at that stop of the
+    // train's timetable (from 0; -1 any) has begun / is over (`left`).
+    [[nodiscard]] virtual bool station_reached(ActivityTrainId /*train*/, std::int32_t /*station*/, bool /*left*/) const { return false; }
+    // RemoveTrain: off the track (out of the player's sight, unless its
+    // service has FORCE_REMOVAL).
+    virtual void remove_train(ActivityTrainId /*train*/) {}
+    // UncoupleCars; false: no such cars.
+    virtual bool uncouple(const ActivityCutOrder& /*order*/) { return false; }
+    // ApplyEmergencyBrake: the emergency valve of the player's train's car
+    // open for `time` s; not positive: every one shut.
+    virtual void emergency_brake(ActivityTrainId /*train*/, std::int32_t /*car*/, double /*time*/) {}
+    // SetSignalMode: the signals ahead of the train as for a shunting move, or as usual.
+    virtual void set_signal_mode(ActivityTrainId /*train*/, bool /*shunting*/) {}
+    // What the player's train has done since the last call of what
+    // FailActivityOn... may forbid.
+    [[nodiscard]] virtual std::vector<ActivityFailure> take_failures() { return {}; }
     // The signal at `at` (its world object) held as `value`, or back to its
     // script (nullopt; SignalOverride's Cancel). False: no signal there.
     virtual bool override_signal(const formats::ActivityPoint& at, const std::optional<simulation::SignalOverride>& value) = 0;
@@ -127,9 +179,10 @@ public:
 // its train's state is tracked, or once by CheckWagonState); the menu items
 // picked (OnMenuSelect, F8), the messages closed (OnCloseMessageBox) and
 // the services' starts (OnStart) fire theirs. An event runs its outcomes in
-// order, Suspend pausing it in game time (ActivateEvent resumes it), a modal
-// message holding it and the game till it is closed; it fires once unless
-// Permanent. A traffic train coming into play (ActivityWorld::take_started)
+// order at once, Suspend pausing it in game time (ActivateEvent resumes it),
+// a modal message holding the game and every pause till it is closed; it
+// fires once unless Permanent, and EnableEvent does not bring it back (RTS
+// 0x5C9DB4). A traffic train coming into play (ActivityWorld::take_started)
 // brings its service's events in; block points are released and enabled,
 // traffic slowed (ModifyVelocity) and stopped (WaitHere) through the world.
 // What is not run yet (SpawnTrain, tasks, saves...) the log names.
@@ -176,6 +229,18 @@ public:
     [[nodiscard]] Outcome outcome() const noexcept { return outcome_; }
     [[nodiscard]] std::size_t open_messages() const noexcept { return windows_.size(); }
     [[nodiscard]] ActivityTrainId player() const noexcept { return player_; }
+    // What the scenario waits for now: its events ready to fire and the ones
+    // in a Suspend (`suspended`: s of it left, 0: none), for the log of an
+    // automated run and the tests.
+    struct Waiting {
+        std::uint32_t service{};
+        const formats::ActivityEvent* event = nullptr;
+        double suspended{};
+        bool in_play = false; // a train of its service is in play
+    };
+    [[nodiscard]] std::vector<Waiting> waiting() const;
+    // The events that have fired so far, each counted once.
+    [[nodiscard]] std::size_t events_fired() const noexcept { return fired_.size(); }
     // A saved game: the scenario where it stands - its clock, each event's
     // state, the scripts waiting, the services in play, the cars tracked,
     // the journal and the messages open. load() puts it back over this
@@ -190,15 +255,18 @@ private:
         std::vector<std::string> buttons; // ID_OK, ID_CANCEL, ID_YES, ID_NO
         bool modal = false;
         float expires = 0.0f; // s left; 0: till closed
+        std::uint32_t colour = 0; // Colour ( AARRGGBB ): the text's; 0: the usual
     };
+    // The service number of the global events (a service may be 0 itself).
+    static constexpr std::uint32_t global_events = 0xFFFFFFFFu;
     struct EventState {
-        std::uint32_t service{}; // 0: a global event
+        std::uint32_t service{}; // global_events: a global event
         const formats::ActivityEvent* event = nullptr;
         bool enabled = true;
         std::int32_t level = 1;  // ActivationLevel: armed above 0
-        double armed_at{};       // the time it was enabled (ActivateByTimer)
+        double left{};           // ActivateByTimer: s of the game's time left, counted while enabled
         bool held = false;       // its condition held last time (a Permanent one fires as it comes true)
-        bool level_changed = false; // its level changed since the last look (OnActivationLevel)
+        bool completed = false;  // it has fired (a Permanent one never completes)
         // WagonState: each relation's last value (the dynamic ones), by car
         // (by_id, the train, the number) and the relation.
         std::map<std::tuple<bool, std::uint32_t, std::uint32_t, std::int32_t, std::size_t>, double> last;
@@ -213,28 +281,45 @@ private:
         std::uint32_t service{};
         ActivityTrainId train{};
         std::size_t next{};
-        double wait{}; // s of Suspend left (infinity: till ActivateEvent)
+        double wait{}; // s of Suspend left (1000000: till ActivateEvent, as RTS)
+        bool running = false; // its outcomes run now (an outcome of its may fire others)
     };
+    using ScriptAt = std::list<Script>::iterator;
+    // A train of the service: the player's, the first in play, the first written.
     [[nodiscard]] ActivityTrainId train_of(std::uint32_t service) const;
-    [[nodiscard]] bool armed(const EventState& state) const;
-    // Enabled, its level above 0, its service in play or not: what the start,
-    // a menu's item, a message closed, the clock and a timer ask (RTS
-    // 0x5C9C08, 0x5CC91C: every service's events).
-    [[nodiscard]] static bool ready(const EventState& state) { return state.enabled && state.level > 0; }
-    [[nodiscard]] bool in_play(std::uint32_t service) const { return service == 0 || services_.contains(service); }
+    // The trains whose doings the events of `service` are asked about: its
+    // trains in play; the player's for the global events.
+    [[nodiscard]] std::vector<ActivityTrainId> trains_of(std::uint32_t service) const;
+    // Enabled, not fired yet, its level above 0, its service in play or not:
+    // what the start, a menu's item, a message closed, the clock and a timer
+    // ask (RTS 0x5C9C08, 0x5CC91C: every service's events).
+    [[nodiscard]] static bool ready(const EventState& state) { return state.enabled && !state.completed && state.level > 0; }
+    [[nodiscard]] bool in_play(std::uint32_t service) const;
+    // As the log and a save write it: 0 for the global events.
+    [[nodiscard]] static std::uint32_t shown(const std::uint32_t service) { return service == global_events ? 0u : service; }
     // Service numbers as written: -1 the global events, -2 `own`.
     [[nodiscard]] std::uint32_t service_in(double written, std::uint32_t own) const;
-    [[nodiscard]] bool holds_now(EventState& state, ActivityWorld& world,
+    [[nodiscard]] bool holds_now(EventState& state, ActivityTrainId own, ActivityWorld& world,
                                  const std::vector<std::pair<ActivityTrainId, ActivityTrainId>>& couplings, bool check_once);
     [[nodiscard]] std::optional<bool> wagon_state(EventState& state, const formats::ActivityNode& condition, ActivityTrainId own,
                                                   ActivityWorld& world, bool check_once);
-    void fire(EventState& state);
-    void start_service(std::uint32_t service);
-    // Runs the scripts' outcomes till each waits or ends.
-    void step_scripts(ActivityWorld& world);
+    // The event's outcomes run at once, from the first or on from its Suspend.
+    void fire(EventState& state, ActivityTrainId train, ActivityWorld& world);
+    // The script's outcomes till a Suspend (it stays) or the last (it goes).
+    void run(ScriptAt script, ActivityWorld& world);
+    // The timers, the clock and the pauses, `step` s of the game's time on.
+    void count_down(double step, ActivityWorld& world);
+    // A train comes into play as one of its service: OnStart.
+    void start_train(ActivityTrainId train, ActivityWorld& world);
+    // OnActivationLevel, as RTS asks it at every change of a level.
+    void check_level(EventState& state, ActivityWorld& world);
     // Returns false when the script waits (a Suspend).
     bool run_outcome(Script& script, const formats::ActivityNode& outcome, ActivityWorld& world);
+    void assign(ActivityTrainId from, ActivityTrainId to, const ActivityAssignment& how, ActivityWorld& world);
     void say(const formats::ActivityNode& outcome);
+    void show(Window window);
+    // The scenario's end said: the window; its events go on (RTS 0x41B4F4).
+    void finish(Outcome outcome, const std::string& reason = {});
     // The events of the trains whose state CheckWagonState looks at now.
     void check_wagons(ActivityTrainId train, const CarSet& cars, ActivityWorld& world);
     // The cars a WagonRange / WagonList under `node` names in `train`.
@@ -246,8 +331,9 @@ private:
     bool started_ = false;
     double now_ = 0.0;
     std::vector<EventState> events_;
-    std::vector<Script> scripts_;
-    std::set<std::uint32_t> services_;      // services with a train in play
+    std::list<Script> scripts_;
+    std::set<ActivityTrainId> trains_;      // the scenario's trains in play
+    std::vector<std::pair<ActivityTrainId, ActivityTrainId>> renamed_; // AssignService, this update's: (was, is)
     std::map<ActivityTrainId, CarSet> tracked_; // StartWagonStateTracking
     const CarSet* checking_ = nullptr;          // CheckWagonState's cars while it looks
     std::vector<ActivityUncoupling> uncouplings_; // this update's (UncoupleCars)
@@ -273,6 +359,7 @@ private:
     bool journal_open_ = false;
     bool menu_open_ = false;
     std::set<std::string> not_run_;
+    std::set<const formats::ActivityEvent*> fired_; // since the start or the load
 };
 
 } // namespace openrts::viewer

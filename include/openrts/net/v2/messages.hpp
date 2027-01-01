@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <array>
@@ -10,6 +14,7 @@
 
 #include <openrts/net/v2/codec.hpp>
 #include <openrts/net/v2/ids.hpp>
+#include <openrts/net/voice.hpp>
 
 // Protocol v2's messages (docs/net.md, "Protocol v2"; the plan in
 // docs/net-protocol-v2.md). Step 1 has the session (hello, welcome, refuse,
@@ -56,7 +61,22 @@ namespace openrts::net::v2 {
 // Revision 7 (2026-12-28): the level crossings the interlocking closes and
 // opens (LevelCrossings), for the gates and lights a player sees; an older
 // client is not told them and closes them by its own rule, as before.
-inline constexpr std::uint32_t revision = 7;
+// Revision 8 (2026-12-30): a driver hands his speed recorder's tape in for
+// decoding (TapePart, TapeAnswer; docs/tape.md): an older server is sent
+// none. And how full the route's open stores are (Stores; docs/cargo.md): an
+// older client shows none of them. And what the route's works have in stock
+// (Works): an older client loads there without end, as anywhere. And a wrong
+// signal said by a player (SignalReport, SignalAnswer): sent only to a server
+// that has said it takes them. And the code in the rails under a train's ends where
+// openRTS codes them by sections (RailCodes): an older client's cab goes on
+// reading the signals' heads, which it has in every case. And whether a
+// player has a body, how it stands and where (PlayerBody): their figure is
+// drawn from it; an older peer is sent none and draws names alone, and a
+// player of an older one has a name alone.
+// And the station radio's channel beside the train radio's (net/voice.hpp, RadioChannel): a
+// client says which it hears (RadioChannels), a talk and a radio call go on
+// one of them; an older peer has the train radio's alone, as before.
+inline constexpr std::uint32_t revision = 8;
 inline constexpr std::uint32_t oldest_revision = 1;
 // The revision from which the server alone couples and cuts trains.
 inline constexpr std::uint32_t structure_by_server_revision = 2;
@@ -81,6 +101,22 @@ inline constexpr std::uint32_t compact_revision = 5;
 inline constexpr std::uint32_t voice_repeats_revision = 6;
 // The revision from which the level crossings' states are told (LevelCrossings).
 inline constexpr std::uint32_t level_crossings_revision = 7;
+// The revision from which a tape is handed in for decoding (TapePart).
+inline constexpr std::uint32_t tapes_revision = 8;
+// The revision from which the open stores' stocks are told (Stores).
+inline constexpr std::uint32_t stores_revision = 8;
+// The revision from which the works and their stocks are told (Works).
+inline constexpr std::uint32_t works_revision = 8;
+// The revision from which a player reports a wrong signal (SignalReport).
+inline constexpr std::uint32_t signal_reports_revision = 8;
+// The revision from which the codes in the rails are told (RailCodes).
+inline constexpr std::uint32_t rail_codes_revision = 8;
+// The revision from which a player's figure is told (PlayerBody).
+inline constexpr std::uint32_t player_body_revision = 8;
+// How far from a player others' figures are told them, m (farther a person is a few pixels).
+inline constexpr double player_body_reach = 2000.0;
+// The revision from which there is the station radio's channel (RadioChannels).
+inline constexpr std::uint32_t station_channel_revision = 8;
 
 enum class MessageType : std::uint32_t {
     hello = 1,   // client -> server, first
@@ -128,6 +164,23 @@ enum class MessageType : std::uint32_t {
     car_destinations = 40,  // server -> client
     // Revision 7: the level crossings the interlocking closes and opens.
     level_crossings = 41,   // server -> client
+    // Revision 8: a speed recorder's tape handed in for decoding.
+    tape_part = 42,         // client -> server: a piece of it
+    tape_answer = 43,       // server -> client: go on, taken, decoded, refused
+    // Revision 8: how full the open stores are.
+    stores = 44,            // server -> client
+    // Revision 8: the works of the route and what each has in stock.
+    works = 45,             // server -> client
+    // Revision 8: a signal that shows a wrong light, said by a player.
+    signal_report = 46,     // client -> server
+    signal_answer = 47,     // server -> client: such reports are taken here; one was written down, or not
+    // (48 to 79: the interlocking's with the consoles, net/v2/signalling.hpp.)
+    // Revision 8: the codes in the rails under the trains' ends.
+    rail_codes = 80,        // server -> client
+    // Revision 8: how a player's figure stands and where.
+    player_body = 81,       // both ways
+    // Revision 8: which of the radio's channels the client hears.
+    radio_channels = 82,    // client -> server
 };
 
 [[nodiscard]] std::string_view message_name(std::uint32_t type) noexcept;
@@ -272,13 +325,13 @@ struct StructureAsk {
 // server fills in who calls and from which train, sends it to those who
 // would hear his voice (the voice's rules: a dispatcher's radio zone, the
 // players' distance; net/voice.hpp) with how they hear it, and back to the
-// caller with `echo` and how many it reached. The channel and the addressee
-// are for the train radio's fuller model (closed channels, the shunting
-// radio within a station, a call to one dispatcher): the server takes the
-// train channel alone so far, a call to one nick goes to him alone.
-enum class RadioChannel : std::uint32_t {
-    train = 0, // the train radio's channel: the trains and the dispatchers (all there is so far)
-};
+// caller with `echo` and how many it reached. It goes on the channel its
+// caller chose, to those who hear that one (2026-12-31: the station radio's
+// beside the train radio's; before it, and to a server of an older revision,
+// the train radio's alone; a server drops a channel it does not know). The
+// addressee is for the train radio's fuller model (a call to one
+// dispatcher): a call to one nick goes to him alone.
+using net::RadioChannel;
 
 struct RadioCall {
     std::uint64_t caller{};  // the server's user id (none from a client)
@@ -296,6 +349,16 @@ struct RadioCall {
     std::uint32_t distance = 0xFFFFFFFFu;
     bool echo = false;       // the caller's own call back to him
     std::uint32_t heard{};   // with `echo`: how many it reached
+};
+
+// Revision 8: the radio's channels the client hears now (net/voice.hpp,
+// radio_channel_bit): a driver the one they are on, or both, a dispatcher's
+// console those switched on. Said when it changes; till it is said, the
+// train radio's alone. The server sends nobody a talk of another channel
+// (so the talks heard at once, net::voice_channels, are of those heard), and
+// a radio call's count is of those it did reach.
+struct RadioChannels {
+    std::uint32_t heard = radio_channel_bit(RadioChannel::train);
 };
 
 // Revision 2: a train's structure is the server's alone (step 3 of
@@ -495,6 +558,31 @@ struct PlayerPlace {
     float heading{};       // where he faces in it (rad about its up axis, 0 its +z)
 };
 
+// A player's figure (revision 8, 2026-12-31): whether they have one, how it
+// stands and where. PlayerPosition is the camera's place, which may be the
+// free camera's, high over the station: a figure drawn by it would hang in
+// the air. The client says it with its player_pos, at once when the figure
+// comes or goes, every 5 s while it stays; the server fills in the user and
+// hands it to the players of revision 8 within player_body_reach (its end,
+// `none`, to all of them).
+struct PlayerBody {
+    enum class Stance : std::uint8_t {
+        none = 0,     // no figure: the free camera, an outside view of nobody's
+        standing = 1, // or walking: which, the receiver sees by its moves
+        seated = 2,
+    };
+    std::uint32_t user{};  // the server's, who (a client's own: absent)
+    Stance stance = Stance::none;
+    std::uint32_t train{}; // the server's train they are in or on, 0 on the ground
+    std::uint32_t car{};   // its index in the train (the server's order)
+    // On the ground: the tile; the place is in it (as formats::RoutePosition).
+    std::int32_t tile_x{}, tile_z{};
+    // Standing: what is under the feet; seated: the seat. In a car: in its
+    // shape's space (m: x right, y up, z its front).
+    float x{}, y{}, z{};
+    float heading{}; // where the figure faces there (rad about the up axis, 0 +z)
+};
+
 // Where the cars go to be worked next (docs/cargo.md, "Destinations";
 // revision 5): the server's choice, or the host's and the dispatchers'. The
 // whole of it to a joiner after the world, with the route's places by
@@ -510,7 +598,7 @@ struct WorkPlace {
 
 struct CarDestination {
     CarId car{};
-    std::uint8_t action{}; // 0 nowhere, 1 to be loaded, 2 to be unloaded
+    std::uint8_t action{}; // 0 nowhere, 1 to be loaded, 2 to be unloaded, 3 off the map
     bool by_hand = false;  // with 0: left out by the host or a dispatcher
     std::uint32_t place{}; // 0 none
 };
@@ -534,6 +622,98 @@ struct LevelCrossingAt {
 struct LevelCrossings {
     bool whole = false; // all of them: forget what was told before
     std::vector<LevelCrossingAt> crossings;
+};
+
+// The codes in the rails (АЛСН) where openRTS's signalling codes them by
+// sections (docs/net.md, "The codes in the rails"): of a train's front end
+// and its rear one, each facing away from it. A train not told of, or told of
+// again with neither end given: its cab reads the signals ahead, as before.
+struct RailCodeAt {
+    bool given = false;
+    std::uint8_t code = 0;    // 0 none, 1 КЖ, 2 Ж, 3 З
+    std::int32_t border = -1; // m to where the block ends without a mast; -1: at a mast, or not known
+    friend bool operator==(const RailCodeAt&, const RailCodeAt&) = default;
+};
+
+struct TrainRailCodes {
+    TrainId train{};
+    RailCodeAt front, rear;
+};
+
+struct RailCodes {
+    bool whole = false; // all of them: forget what was told before
+    std::vector<TrainRailCodes> trains;
+};
+
+// The route's open stores (docs/cargo.md, "Open stores"), each by its
+// transfer in the world files, and how full it is, in thousandths.
+struct StoreAt {
+    std::int32_t tile_x{}, tile_z{};
+    std::uint32_t uid{};
+    std::uint32_t share{}; // 0..1000
+};
+
+struct Stores {
+    bool whole = false; // all of them: forget what was told before
+    std::vector<StoreAt> stores;
+};
+
+// The route's works (docs/cargo.md, "Works"): all of them as
+// industry::WorksStocks::whole writes them (forget what was told before), or
+// what some of their stocks are now.
+struct WorksStock {
+    std::uint32_t works{}, cargo{}; // their places in the whole's lists
+    std::uint64_t mass{};           // kg
+};
+
+struct Works {
+    std::optional<std::string> whole;
+    std::vector<WorksStock> stocks;
+};
+
+// A speed recorder's tape handed in for decoding (docs/tape.md, "Handed in
+// for decoding"; revision 8): the zip of the tape and its journal
+// (tape/archive.hpp) in pieces, one at a time, the next when the server has
+// answered with where to go on from, so the train's own messages and the
+// voice are never behind it.
+inline constexpr std::size_t tape_part_most = 32u << 10;
+struct TapePart {
+    std::uint32_t tape{};   // the client's number for it, from 1, never given twice in a connection
+    std::uint64_t total{};  // the zip's bytes
+    std::uint64_t offset{};
+    std::string data;       // tape_part_most at most
+};
+
+struct TapeAnswer {
+    enum class State : std::uint8_t {
+        go_on = 0,   // the pieces up to `next` are there
+        taken = 1,   // all of it is; being decoded
+        decoded = 2, // `text`: what was found (tape/report.hpp, report_text)
+        refused = 3, // `text`: why; nothing of it is kept
+    };
+    std::uint32_t tape{};
+    State state = State::go_on;
+    std::uint64_t next{};
+    std::string text;
+};
+
+// A signal that shows a wrong light (docs/server.md, "A wrong signal
+// reported"): where the player saw it, by its item of the track database, his
+// words, and what he expected there (an aspect's key of the interlocking's,
+// signalling/case_file.hpp; empty: not said).
+struct SignalReport {
+    std::uint32_t item{};
+    std::string words;
+    std::string expected;
+};
+struct SignalAnswer {
+    enum class State : std::uint8_t {
+        open = 0,    // such reports are taken on this server: said as the player joins
+        taken = 1,   // written down; `text`: which signal
+        refused = 2, // `text`: why not
+    };
+    State state = State::open;
+    std::string text;
 };
 
 // The switches as the server has them, several in one (revision 5): what
@@ -578,6 +758,7 @@ struct PlayerAt {
 [[nodiscard]] Bytes encode(const StructureDigest& m);
 [[nodiscard]] Bytes encode(const StructureAsk& m);
 [[nodiscard]] Bytes encode(const RadioCall& m);
+[[nodiscard]] Bytes encode(const RadioChannels& m);
 [[nodiscard]] Bytes encode(const CouplingAsk& m);
 [[nodiscard]] Bytes encode(const CutAsk& m);
 [[nodiscard]] Bytes encode(const StructureRefused& m);
@@ -593,8 +774,16 @@ struct PlayerAt {
 [[nodiscard]] Bytes encode(const FormClosed& m);
 [[nodiscard]] Bytes encode(const TrainSound& m);
 [[nodiscard]] Bytes encode(const PlayerPlace& m);
+[[nodiscard]] Bytes encode(const PlayerBody& m);
 [[nodiscard]] Bytes encode(const CarDestinations& m);
 [[nodiscard]] Bytes encode(const LevelCrossings& m);
+[[nodiscard]] Bytes encode(const RailCodes& m);
+[[nodiscard]] Bytes encode(const Stores& m);
+[[nodiscard]] Bytes encode(const SignalReport& m);
+[[nodiscard]] Bytes encode(const SignalAnswer& m);
+[[nodiscard]] Bytes encode(const Works& m);
+[[nodiscard]] Bytes encode(const TapePart& m);
+[[nodiscard]] Bytes encode(const TapeAnswer& m);
 [[nodiscard]] Bytes encode(const Junctions& m);
 [[nodiscard]] Bytes encode(const PlayerAt& m);
 
@@ -610,6 +799,7 @@ struct PlayerAt {
 [[nodiscard]] std::optional<StructureDigest> decode_structure_digest(ByteView body);
 [[nodiscard]] std::optional<StructureAsk> decode_structure_ask(ByteView body);
 [[nodiscard]] std::optional<RadioCall> decode_radio_call(ByteView body);
+[[nodiscard]] std::optional<RadioChannels> decode_radio_channels(ByteView body);
 [[nodiscard]] std::optional<CouplingAsk> decode_coupling_ask(ByteView body);
 [[nodiscard]] std::optional<CutAsk> decode_cut_ask(ByteView body);
 [[nodiscard]] std::optional<StructureRefused> decode_structure_refused(ByteView body);
@@ -627,8 +817,18 @@ struct PlayerAt {
 [[nodiscard]] std::optional<TrainSound> decode_train_sound(ByteView body);
 // None for a place that is not finite (a broken peer).
 [[nodiscard]] std::optional<PlayerPlace> decode_player_place(ByteView body);
+// None for a place that is not finite or a stance there is not.
+[[nodiscard]] std::optional<PlayerBody> decode_player_body(ByteView body);
 [[nodiscard]] std::optional<CarDestinations> decode_car_destinations(ByteView body);
 [[nodiscard]] std::optional<LevelCrossings> decode_level_crossings(ByteView body);
+[[nodiscard]] std::optional<RailCodes> decode_rail_codes(ByteView body);
+[[nodiscard]] std::optional<Stores> decode_stores(ByteView body);
+[[nodiscard]] std::optional<SignalReport> decode_signal_report(ByteView body);
+[[nodiscard]] std::optional<SignalAnswer> decode_signal_answer(ByteView body);
+[[nodiscard]] std::optional<Works> decode_works(ByteView body);
+// None for a piece longer than tape_part_most, or past its total.
+[[nodiscard]] std::optional<TapePart> decode_tape_part(ByteView body);
+[[nodiscard]] std::optional<TapeAnswer> decode_tape_answer(ByteView body);
 // None when its lists are not as long as each other.
 [[nodiscard]] std::optional<Junctions> decode_junctions(ByteView body);
 // None when its place is not player_at_bytes long.

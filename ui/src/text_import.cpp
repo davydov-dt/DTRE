@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The import of models and the shared materials in Russian: what the
 // importers say of a file (assets/import_message.hpp: every ImportText is
 // here, tests/ui_text_test.cpp goes over them), "%s" kept in their order;

@@ -457,9 +457,28 @@ shadow distance are submitted as shadow casters only
 (`ModelRenderer::submit_shadow_caster`). The depth passes are biased by the
 slope; the lookup pushes the point off its surface by a texel (more on
 slopes and with the softness) and filters 16 compares on a disc (a Vogel
-disc turned per pixel), its radius the softness in texels. Shadows fade in with the sun's height
-and strength and out over the last tenth of the distance; at night there
-are none.
+disc turned per pixel), its radius the softness in texels.
+
+The map sees the sun as a point, so a slit of some centimetres between two
+sections of a building threw a sharp bright line over a hundred metres of
+snow (a tester, 2026-12-30). The sun is half a degree wide: at that distance
+it is seen through such a slit only in part. A lit point is therefore looked
+at once more (`effects_shadow_chink`): nine compares on a ring of 0.2 m (1.5
+texels at least), only with casters so far off that the sun is as wide there
+as the ring, 21-43 m by the pixel's noise. Closed on nearly the whole ring,
+it is a slit and stays in the shadow; the shadows of trees and of buildings'
+edges, open on a third of the ring or more, are as before. Within some 21 m
+of the wall the line stays, as it does in life. Four runs each, 2560 x 1440,
+RTX 4070 Ti SUPER, a yard of Novokuznetsk: the main pass 6.53 ms without it,
+6.63 ms with it, the runs themselves 0.2 ms apart.
+
+Shadows go with
+the sun's strength, out over its last degree above the horizon (until
+2026-11-21 from 8 degrees down to 1 while its light stayed: a rising sun
+shone through walls, a cab's back wall cast nothing on the desk, testers),
+and out over the last tenth of the distance; at night there are none. A low
+sun's light is the clouds' too: where their shadow map does not reach (it
+fades out below some 7 degrees), the cover takes it (CloudShadow::low_sun).
 
 Settings (panel, under «Тени от солнца»; `--shadow-settings
 distance,size,cascades,softness` for one run):
@@ -666,6 +685,341 @@ colour: its distance is the land's end (4096 m, see Fog there), 0.6 of
 the light lost there before the edge; what it scatters in, and the land's
 end turns into, is that sky's horizon behind the point (`Effects.fog_ring`).
 
+## Signals, lamps and mist (2026-12-31)
+
+openRTS's own, the new renderer only: with RTS's renderer (F10) nothing of
+this is drawn. The aim: a damp night at a station and a morning over the
+grass, as one remembers them.
+
+### Signals light the track
+
+A signal's burning lens is a light source (`renderer/signal_lamp.hpp`,
+`SignalView::collect_lamps`); before, it was a glowing spot and the track
+before it stayed dark. GOST 11947-90 gives the least light of a lens set
+over a 10 cd lamp (at a mast red 1560 cd, yellow 3100, green 1950, blue 130,
+lunar white 2500): counted by a screen's red, green and blue that is one
+number for every colour within a factor of 1.4, so there is no table of
+colours. Two soft cones stand for a lens:
+
+- the beam, 600 cd on its axis, half at 4 degrees, nothing at 8, at most
+  150 m: it lights what stands far before the lens and glints on the rails;
+- the spill, 12 cd, half at 40 degrees, nothing at 60: a faint colour on the
+  ground at the mast's foot, seen from 120 m at most.
+
+A tenth of the light is white (a lens passes a broad band, the ballast keeps
+its own colour). The lenses join the clustered lights (above), throw no
+shadows, and fade out between 200 and 300 m from the eye. A route
+indicator's dots are one light. As the sky lights up they go out on the
+ground (`signal_lamps_at_dawn`): by day a lens lights nothing.
+
+Its own hood (2026-12-31): within 80 m of the eye, from 50 m on ever less, a
+third light, a small ball before the glass. The spill widens from the glass
+and leaves the hood's root dark, where a lens lights most. The hood is
+measured in the signal's shape (`lens_hood`: the nearest surface over the
+lens, once a light), and the ball ends just past it: the hoods of the dark
+lenses next to it stay dark; a lens without a hood and a route indicator's
+dots get none. It has no white in it, else the glints on a red lens's rim
+are white. Towards the day it goes with the square root of the light
+(`signal_hoods_by_day`): seen at dusk, hardly in the sun.
+
+### The lamps warm up and cool down
+
+What a signal shows changes at once in the signalling, and in the picture
+too with RTS's renderer. With the new one the picture follows as a filament
+does (`renderer/signal_filament.hpp`): the current warms it, it cools by what
+it radiates, `dx/dt = (current x^-1.2 - x^5) / 0.2 s`, x its temperature over
+the burning one's (2600 K). The light in red, green and blue by Wien's law,
+so a lamp going out turns yellow and red by itself. Lit, it is first seen
+after some 45 ms and is nine tenths there after 160; put out, a tenth of its
+red is left after 75 ms, a hundredth after 210, a thousandth after 430. The
+0.2 s is the heat a filament holds over the power it takes, worked out for
+the 12 V 15 and 25 W lamps of signals (0.17 and 0.23 s); no measured curve of
+theirs was found. A car's stop lamp, near in power, is seen after some 50 ms
+and nine tenths there after some 250
+([arXiv 2010.10584](https://arxiv.org/abs/2010.10584)).
+
+The lens, its far glint, its light on the track, in the mist and on its hood
+all take the same number. A flashing lamp keeps its signal's phase and turns
+both ways to the end in half a second.
+
+A lamp is a place on the mast and a colour, not a light's number in
+`sigcfg.dat`: one lens that two lights burn in turn does not blink. A mast
+that was not there a frame before (a tile just loaded, the camera moved
+elsewhere) shows its lamps as they burn; so do all of them for a second of
+the game after a save or a server's state is loaded. Paused, they stand
+still. A route has no word for a lamp of light diodes: all are taken for
+filaments.
+
+### The lamps' light in the air
+
+What the damp, the rain, the snow and the mist scatter of the lamps' and the
+signals' light towards the eye: a glow round a lamp, the cone of its beam
+(`renderer/lamp_air.hpp`, `effects/light_shafts_lamps.wgsl`). In dry clear
+air it is hardly seen. It takes the place of the headlights' four cones in
+rain and snow ([weather.md](weather.md)).
+
+Each lamp is a rectangle of the light shafts' half-size image, the screen
+bounds of the sphere its glow is seen in ([Mara and McGuire
+2013](https://jcgt.org/published/0002/02/05/)); in it the light along the
+pixel's view ray is summed at a few points spread evenly by the angle they
+are seen at from the lamp, so a near lamp has no steps and no noise
+([Kulla and Fajardo
+2012](https://fpsunflower.github.io/ckulla/data/egsr_2012_volume_paper.pdf);
+the idea of an analytic glow: Sun, Ramamoorthi, Narasimhan and Nayar, "A
+Practical Analytic Single Scattering Model for Real Time Rendering", 2005).
+At most 256 lamps, covering the image at most 24 times over: past that each
+glow is cut off nearer to its lamp. A lamp with a shadow map («Тени от
+фонарей») has its shadows in the air too. Every other texel of the small image
+keeps the nearest distance of its four pixels, the others the farthest, so a
+wire before a glow stays a thin dark line. Rain scatters less than its fog
+would: big drops let most of the light go on.
+
+### The mist
+
+A damp haze in all the air and a layer on the ground (`renderer/mist.hpp`,
+`common/mist.wgsl`). How thick: extinction = 3 / visibility, as the WMO's
+meteorological optical range (Guide to Instruments and Methods of
+Observation, WMO-No. 8, chapter 9). `mist_of` takes the season, the hour,
+the route's own sunrise and sunset (its environment file), the clouds, the
+rain, and what the rain of the last two hours left: it grows from the sunset
+on, is thickest at the sunrise and gone some three hours later; an autumn's
+is the thickest. While it rains the drops wash the air, and it is thinner. On a
+clear or fairly cloudy day there is none, and the picture is as before.
+
+The layer thins with height (14 to 26 m to a third) over the ground smoothed
+on some 500 m, so hills stand out of it; three slow waves 90 to 310 m long
+make it uneven. Along a ray it is summed in closed form: no steps, no noise,
+nothing to flicker. Two limits came from looking at it:
+
+- it gathers from some 90 m on (`mist_near`): as thick at 30 m as at 300 it
+  only soiled what stands near;
+- its optical depth never passes `Mist::most` (2.5; a morning's 0.6): the
+  land far off grows softer and lighter, never a wall.
+
+A thin mist is cold, as bright as the horizon opposite the sun; the thicker,
+the more of the horizon's own colour, warm towards a sun that is up.
+
+### The morning's mist and dew
+
+From some two hours before the sunrise to two and a half after it, after a
+clear night or a rain, and thinner at any hour for two hours after a rain
+(`Mist::patches`, `Mist::dew`;
+`renderer/ground_mist.hpp`, `effects/ground_mist.wgsl`): thin patches a metre
+or two high over the grass, the ditches and the hollows.
+
+- **Where.** A map of the ground round the eye, 256 x 256 cells of 3 m, made
+  anew every 48 m: more in a hollow, less on a rise, a third of it over the
+  tracks' beds, some places more than others. Its heights are read some a
+  frame and the rest is done on another thread, so no frame waits for it. The
+  patches are a picture made in the code; they stand on the route's ground and drift by the game's clock.
+- **How.** At half the frame's size each pixel's ray is marched in 20 steps
+  out to 320 m, each step summed exactly over the layer's height and the
+  picture read as coarse as the step's way through the layer and weighed to
+  its low end: no bands, no noise, no rings when looked at from above, soft
+  where it meets the ground or a thing. The sky's light and the sun's, with its
+  shadows (asked twice a step, at the same places for every pixel), light it.
+  The damp air shines towards the low sun with the horizon's colour, over what
+  stands behind it by two fifths at most: the clouds and the houses there stay
+  seen. It is laid over the frame before the anti-aliasing. Inside the cab there is none.
+- **Dew.** Over what lies on the ground within 60 m, before the mist: on a
+  track's bed a film (the ballast and the sleepers a little darker from above,
+  shining towards the horizon by Fresnel's law; Lagarde, [Water drop 3b:
+  Physically based wet
+  surfaces](https://seblagarde.wordpress.com/2013/04/14/water-drop-3b-physically-based-wet-surfaces/)),
+  on the grass a bright rim against the sun and, near by, fine points. It is a
+  pass of its own: in the scene's shader it took a pixel past 128 registers
+  ([shaders.md](shaders.md)), for every card and all day.
+
+All of it goes by the server's clock, season and weather alone, so all
+players of a network game see the same mist.
+
+**The exposure.** The auto exposure measures the frame without the mist
+(`GroundMistRenderer::bare`, some 640 pixels wide): the eye gets used to the
+land, not to the veil before it. Measured with it, the ground near by came
+out up to a fifth darker than without a mist.
+
+**What it costs** (RTX 4070 Ti SUPER, 2560 x 1440, uncapped, a new player's
+settings, the whole frame on the card in ms, two runs each):
+
+| | a station by night, 45 lamps in view | a morning at a throat |
+|---|---|---|
+| before | 2.85 | 3.04 |
+| the mist alone | 2.91 | 3.05 |
+| and the morning's mist with the dew | | 3.41 |
+| as a new player has it (and the signals' light) | 3.42 | 3.36 |
+| and the lamps' light in the air | 4.38 | |
+
+Two runs of the same settings differ by up to 0.09.
+
+By passes: the patches' march 0.06 to 0.12, laying them and the dew over the
+frame 0.09 to 0.11, the frame for the exposure 0.02, the lamps' light in the
+air 0.71. By day none of them runs.
+
+## Wet surfaces
+
+2026-12-31. After a rain and in it the ballast, the sleepers, concrete,
+asphalt, boards, roofs, rails and trains are wet: darker, smoother, with the
+sky and the lamps in them; puddles stand on the platforms and in the hollows.
+Two parts, so that the light is not counted twice:
+
+- **Where it is wet** (`renderer/wet_places.hpp`, `effects/wet_mask.wgsl`): a
+  compute pass after the depth pre-pass, before the scene, at the frame's
+  size. For each pixel: how wet, how full a puddle, the tilt of the drops'
+  rings.
+- **What the water does** (`common/wet.wgsl`): the scene's shader reads that
+  pixel and changes the surface before it is lit, so the sun, the sky's
+  reflection, every lamp and signal with its shadow shine in the wet as in any
+  smooth surface. The same rule for all, by what the surface is (after Lagarde,
+  [Water drop 3b: Physically based wet
+  surfaces](https://seblagarde.wordpress.com/2013/04/14/water-drop-3b-physically-based-wet-surfaces/)):
+  the rougher, the more porous and the darker; a metal does not darken; on a
+  wall under half of what is on the flat. The film's roughness is 0.34 (a
+  ballast is still stones), a puddle's 0.11, its reflectance water's (0.02). A
+  RTS texture has no heights, so the stones' tops are taken by its brightness
+  against the mean round it: they shine and stand out of a puddle, the gaps do
+  not. On a track's bed the stones hide most of the sky from each other (a
+  fifth of its reflection is left: with all of it the ballast came out grey and
+  grainy, lighter than dry), so it is dark. The bare ground soaks the water in:
+  a tenth of the gloss. Leaves and grass (a flat green face too, by the mean
+  colour of its texture round the place) darken a little and shine no more than
+  dry. Wires and what is one pixel wide stay dry: under the lamps they were
+  strings of sparks.
+
+How wet the scene is goes by the weather and the hour alone
+([weather.md](weather.md)); a clear night's damp and dew give up to 0.3
+(`scene_wet`). In winter and while it snows there is none: the ground is under
+snow (the rails and swept platforms too; a thaw is not told apart).
+
+**Dry beneath a roof.** What the sky does not see stays dry: a height map from
+straight above, 256 m round the eye in 1024 x 1024 texels, with the shapes'
+near pieces; what is thinner than 0.7 m (a wire, a mast, a branch) does not
+shelter. It is the pass of the snow's shelters, drawn anew 16 m on or after
+3 s (cars roll in under a canopy and out). In the eye's own room (a cab) all
+is dry.
+
+**Puddles** follow a picture made in the code that stands on the route's
+ground, on flat places only: on what is built (a platform, a bridge) as on a
+table, on the ground more in a hollow and less on a rise, on a track's bed
+about a third (the ballast lets the water through). The hollows, and how high
+the tracks lie (what stands above a track's bed is a platform, not ballast),
+are from the morning mist's map (`GroundMistMap::wet_halves`). None on a train. The drops' rings
+are drawn within 30 m while it rains.
+
+On the ground (not on what is built) a puddle's edge is ragged and soft, by the
+same picture nine times as fine, as tufts stand out of it; it is a little
+smaller. Seen at a low angle it mirrors what stands round it, grass, a bank,
+trees, not the sky: without tracing anything its gloss fades with the angle
+(from 17 degrees down to none level with it). Until then a field's puddles were
+light grey sheets, like snow. A platform stands clear: its puddles keep all the
+sky.
+
+**Lamps in the water.** A lamp in a puddle is far brighter than the picture can
+show: its middle burnt white and its glow lay on the walls beside. While it is
+wet all the lamps' light a surface sends to the eye is held back by one curve
+with its colour kept (`SceneWet::held`: 1 comes out 0.8, 10 1.35, 100 2.1; the
+cab's and salons' own lamps are not touched), more the wetter it is. By night a
+puddle's water leans a little to the eye and from it, so a lamp in it is a
+broken streak towards the eye, not a round spot; by day it lies level.
+
+**Not on OpenGL**, as all the experimental renderer
+([renderer-capabilities.md](renderer-capabilities.md)): its settings are greyed
+there, the viewer's panel and the start menu say why.
+
+What it does not do: a tree's crown that is one solid model shelters like a
+roof; the inside of another car seen through its window from outside is wet if
+its model has no roof; reflections by rays go by the dry surface; a road's
+wheels leave no tracks. A material file can switch it (`wet`,
+[pbr-materials.md](pbr-materials.md)).
+
+**What it costs** (RTX 4070 Ti SUPER, 2560 x 1440, uncapped, a new player's
+settings, wet and dry in turn every 8 s in one run, the whole frame on the card
+in ms, five or six turns each):
+
+| | dry | wet |
+|---|---|---|
+| a station by night, all of it wet, 45 lamps in view | 4.15 | 4.33 |
+| rain by day at a throat (three runs) | 3.54, 3.54, 3.51 | 3.78, 3.77, 3.73 |
+| a morning's dew there (before the puddles' edges and the lamps' curve) | 3.96 | 4.15 |
+
+The pass takes 0.11, the scene's shader 0.07 to 0.11; the shelters' map 0.02
+once in 3 s. In dry weather nothing runs. Measured in separate runs
+the figures say little: the main pass alone differs by up to 0.65 from one
+start to the next, with the wet and without.
+
+## Side mirrors (2026-12-31)
+
+A train's side mirror reflects what a real one does: the train behind, the
+track, the ground, the objects beside it, a train going by, the sky, the
+lamps by night. From the cab, where they are for, and from outside. Which
+faces are mirrors is found in the model, or said by hand
+([car-editor.md](car-editor.md), "Side mirrors").
+
+**The view.** The eye is mirrored in the glass's plane; its picture is a
+window as large as the glass, and the nearest depth is the glass itself, so
+nothing behind the mirror gets into it (`renderer/side_mirrors.hpp`,
+`mirror_view`). The window is narrow: few objects are in it. The driver's own
+mirrors are turned for the chair they sit in, on foot for the place by it, 35
+degrees at most: many models have them straight, and from the seat such a one
+shows the cab's own wall. From there the train runs off to a point a third of
+the glass from its inner edge. The model's glass stays where it is, only what
+it reflects by is turned.
+Every other mirror reflects by its own glass.
+
+**Before the frame.** Each mirror is drawn into its own image and submitted
+before anything of the frame is (`viewer/side_mirror_views`), with the
+frame's own pipelines: the frame then writes all its numbers after them. So
+the temporal AA, DLSS, the motion vectors, the exposure, the light in the
+air and the rays never see that view. In it there is no ambient occlusion,
+no shadow cascade of its own, no light by rays, no wet or fogged glass, no
+grass, smoke or rain; the shadows are the last frame's where they reach, the
+lamps are RTS's own rings. Then the image is laid on the glass in the main
+pass, after what is solid, and marked for the temporal AA as the rain is:
+what is in a mirror has no motion of its own.
+
+**In the cab** the car's outside is not drawn; its mirrors with their arms
+now are. A mirror whose glass is one part with half of the car's body gives
+its glass alone.
+
+**Which.** Those near, seen from their front, in view and large enough on the
+screen; at most two are drawn in a frame, up to four take turns, the others
+keep the material of the model. One behind the body of its own car is not
+drawn. Towards the limits the reflection fades into that material. Objects
+smaller than four pixels of the image are left out.
+
+| | Ordinary | Detailed |
+|---|---|---|
+| how near | 25 m | 45 m |
+| the glass on the screen, at least | 14 pixels | 10 pixels |
+| the image, for a pixel of the screen | 1.25 | 2 |
+| its side, at most | 512 | 1024 |
+| the world's objects in it | 600 m | 1500 m |
+
+"Side mirrors" in the graphics settings (`side_mirrors` in
+`viewer_state.ini`: -1 as the renderer has it, 0 off, 1 ordinary, 2
+detailed); ordinary by default in openRTS's renderer, off in RTS's, which
+draws them as well when they are switched on. For one run the `--effects`
+words `mirrors0`, `mirrors1`, `mirrors2`. `OPENRTS_TEST_MIRROR_TURNS=<s>`
+(timings): the mirrors on and off in turn within one run, so many seconds
+each, the frame's times written at each turn's end.
+
+What it does not do: a mirror in a mirror; other players' figures and the
+mods' objects are not in it; the ground behind the eye has the shadows of the
+last frame's cascades only where they reach.
+
+**What it costs** (2026-12-31; RTX 4070 Ti SUPER, Ryzen 7 9800X3D, 2560x1440,
+MSAA 4x, openRTS's renderer, one mirror in view from the driver's seat, on and
+off in turn every 3 s; two runs, the second on a busier computer):
+
+| | CPU | GPU, its pass | the whole frame longer by |
+|---|---|---|---|
+| ordinary, a curve on the line | 0.34-0.36 ms | 0.30-0.33 ms | 0.30-0.31 ms |
+| ordinary, a station with people | 0.50-0.51 ms | 0.35-0.39 ms | 0.33-0.37 ms |
+| detailed, the same station | 0.60-0.62 ms | 0.45-0.50 ms | 0.41-0.45 ms |
+
+Switched on with no mirror in view: 0.006 ms of the CPU, no pass. Half of the
+CPU's time is wgpu's, closing and submitting the pass, for each mirror: two in
+a frame are to cost about twice as much (not measured).
+
 ## Settings
 
 The viewer panel (experimental renderer): «Тени от солнца», «Все источники
@@ -674,6 +1028,22 @@ remembered in `viewer_state.ini` (`effect_shadows`, `effect_clusters`,
 `effect_ao`, `effect_aerial`; the occlusion's quality `effect_ao_quality`), the two ranges above (`light_range`,
 `headlight_reach`), the ground bounce (`ground_bounce`, see below) and the light in the cab by day (`indoor_light`, below).
 `--effects shadows,clusters,ao,aerial,shafts | none` sets them for one run; `show-ao` shows the occlusion itself as the colour.
+
+The signals, the lamps and the mist: «Светофоры светят на путь и на свои
+козырьки» (`signal_lamps`), «Плавные огни светофоров» (`gradual_signals`),
+«Свет фонарей в воздухе» (`lamp_air`, off;
+`lamp_air_strength` 0..4), «Дымка» (`mist`, 0..3, 1; 0: none), «Утренний
+туман и роса» (`ground_mist`). For one run `--effects` words: `lampair` turns
+the light in the air on, `nosignals`, `atonce` (the signals' lamps),
+`nomist` and `nolowmist` turn the rest off. `OPENRTS_TEST_SIGNAL_TURNS=<s>`
+(automated captures): every signal dark and as it is in turn, so many seconds
+of the game each.
+
+The wet: «Мокрые поверхности» (`wet_surfaces`) and «Лужи» (`puddles`); words
+`nowet`, `nopuddles`. `OPENRTS_TEST_WET=<0..1>` (automated checks): so much of
+a rain gone by, with a weather that stands still (`--weather`).
+`OPENRTS_TEST_WET_TURNS=<s>` (timings): the wet on and off in turn within one
+run, so many seconds each, the frame's times written at each turn's end.
 
 The start menu's Graphics tab shows every one of them too, grouped, with
 its load on the CPU and the GPU, and five presets (2026-11-09,
@@ -693,10 +1063,15 @@ its own: off, 2x, 4x, 8x; 2x and 8x where the video card takes them, else
 | ambient occlusion | off | low | high | high | high |
 | lamp shadows | 0 | 1 | 3 | 8 | 8 |
 | cloud shadows | off | on | on | on | on |
+| signals light the track, the mist | off | on | on | on | on |
+| the morning's mist and dew | off | off | on | on | on |
+| wet surfaces, puddles | off | off | on | on | on |
+| the lamps' light in the air | off | off | as chosen | as chosen | as chosen |
 | shadows by rays | as chosen | as chosen | as chosen | as chosen | on |
 | the sky's light by rays | off | off | off | off | 2 rays a pixel, 100 m |
 | the light thrown back by rays | off | off | off | off | on |
 | its light kept in the world (off the screen, hidden) | on | on | on | on | on |
+| side mirrors | off | the default | the default | the default | detailed |
 
 "Watt-burning" (2026-12-02, its name bold and red in the menu and the
 panel): everything at its most, for the strongest video cards; the rays

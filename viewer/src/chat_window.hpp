@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #ifdef OPENRTS_HAS_IMGUI
@@ -72,6 +76,7 @@ private:
         std::string nick;
         bool dispatcher = false;
         bool aloud = false;                   // he talks aloud, not on the radio
+        net::RadioChannel channel = net::RadioChannel::train;
         std::optional<net::VoicePlace> place; // heard directly, from there
         audio::AudioEngine::StreamId stream = 0;
         net::VoiceCollector in;
@@ -98,14 +103,31 @@ private:
     // Opus and the radio at the signal chosen, to a stream of its own.
     void hear_myself(audio::AudioEngine* sound, const float* fresh, std::size_t count);
     void close_myself(audio::AudioEngine* sound);
-    // Who is talking now, a line each ("Player "A" is talking, 5.68 km away").
-    [[nodiscard]] std::vector<std::string> talkers(double now) const;
+    // Who is talking now, a line each ("Player "A" is talking, 5.68 km
+    // away"), the station radio's channel named, the train radio's too when
+    // both are heard.
+    struct Talker {
+        std::string text;
+        bool station = false;
+    };
+    [[nodiscard]] std::vector<Talker> talkers(const NetSession& net, double now) const;
     // The keys: 0 the mouse's forward side button, 1 Backspace, 2 Right Ctrl.
     [[nodiscard]] bool key_held(int key) const;
     [[nodiscard]] static const char* key_name(int key);
     [[nodiscard]] int aloud_key() const; // talk_key_'s numbering
     void draw(NetSession& net, audio::AudioEngine* sound, double now);
-    void draw_settings(double now, audio::AudioEngine* sound);
+    void draw_settings(const NetSession& net, double now, audio::AudioEngine* sound);
+    // The radio's channel (net/voice.hpp, RadioChannel; 2026-12-31): the one
+    // chosen, by its button beside the radio's or Shift+Delete, for our
+    // talks and calls; on a server without the station radio's (an older
+    // openRTS, protocol 1) the train radio's whatever is chosen, and the
+    // choice is kept. Heard: a player's own one, or both when so set; a
+    // console's those switched on, each at its volume.
+    [[nodiscard]] net::RadioChannel channel(const NetSession& net) const;
+    [[nodiscard]] std::uint32_t channels_heard(const NetSession& net) const;
+    void switch_channel(const NetSession& net, double now);
+    // Its button's label: the channel, or why there is none to choose.
+    [[nodiscard]] static const char* channel_label(const NetSession& net, net::RadioChannel channel);
     void open_microphone();
 
     int last_frame_ = -1;
@@ -144,6 +166,12 @@ private:
     // a console's (the setting shown then alone).
     bool hear_dispatchers_ = false;
     bool console_ = false;
+    net::RadioChannel channel_ = net::RadioChannel::train; // chosen ("voice_channel")
+    bool hear_both_ = false;                               // a player's: both channels ("voice_hear_both")
+    bool hear_train_ = true, hear_station_ = true;         // a console's ("voice_hear_train", "voice_hear_station")
+    int train_volume_ = 100, station_volume_ = 100;        // a console's, % ("voice_train_volume", "voice_station_volume")
+    double channel_shown_until_ = -1.0; // named over the folded or hidden chat till then
+    bool channel_said_ = false;         // a server's first frame: its lack of the channel chosen said, or the channel shown
     std::vector<std::string> mic_names_;
     bool mics_listed_ = false;
     // The talk.
@@ -154,6 +182,7 @@ private:
     std::vector<float> captured_; // taken from the microphone, not sent yet
     bool talking_ = false;
     bool talking_aloud_ = false; // this talk aloud, not on the radio
+    net::RadioChannel talking_channel_ = net::RadioChannel::train; // this talk's
     std::optional<formats::RoutePosition> origin_;
     double hold_until_ = 0.0; // the key let go: the talk goes on 0.2 s (its last syllable)
     std::uint16_t sequence_ = 0;

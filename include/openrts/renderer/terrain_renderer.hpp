@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -189,8 +193,9 @@ public:
     // Moves the scene origin (tile offsets are computed per frame from it).
     void set_origin(const formats::RoutePosition& origin);
     // `effects`: SceneEffects::bind_group (nullptr: a built-in one, every effect off).
+    // `grass`: false leaves it out (a side mirror's view).
     void render(WGPURenderPassEncoder pass, const glm::mat4& view_projection, const ModelLighting& lighting,
-                WGPUBindGroup effects = nullptr);
+                WGPUBindGroup effects = nullptr, bool grass = true);
     // Depth only, for SceneEffects: every loaded tile from `view_projection`
     // in depth slot `slot` (< 14).
     void render_depth(WGPURenderPassEncoder pass, std::uint32_t slot, const glm::mat4& view_projection, DepthPassKind kind);

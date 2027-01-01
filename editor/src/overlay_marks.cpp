@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The overlays' layers of marks and lines (docs/editor.md 3.4): a .gpx or
 // .kml taken into the project, what the "Map overlays" window and MCP show
 // of it, the camera over a mark or a line. mark_layers.* draws them.

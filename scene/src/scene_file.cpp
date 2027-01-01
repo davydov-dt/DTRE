@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/scene/scene_file.hpp>
 
 #include <algorithm>
@@ -154,9 +158,11 @@ void write_object(std::string& out, const Object& of, const bool strict, const b
         out += "        {\n";
         const auto* type = component.find("type");
         const bool copy = type && type->is_string() && type->string == "Prefab";
+        const bool block = type && type->is_string() && type->string == "Block";
         for (std::size_t m = 0; m < component.members.size(); ++m) {
             const auto& [name, value] = component.members[m];
-            if (copy && name == "overrides" && value.is_array()) {
+            // A line each: what a copy changed, a block's faces.
+            if (((copy && name == "overrides") || (block && (name == "faces" || name == "rounds") && !value.items.empty())) && value.is_array()) {
                 out += "          " + key(name) + "[\n";
                 for (std::size_t n = 0; n < value.items.size(); ++n)
                     out += "            " + json5::write(value.items[n], write) + comma(n, value.items.size()) + "\n";

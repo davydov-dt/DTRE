@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Light shafts (openRTS's own, the HDR experimental path; RTS never had
@@ -23,10 +27,13 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 #include <webgpu/webgpu.h>
+
+#include <openrts/renderer/model_renderer.hpp>
 
 namespace openrts::renderer {
 
@@ -66,6 +73,17 @@ struct LightShaftFrame {
     float fog_end = 3000.0f;     // m: RTS's fog distance (the haze thickens the dust)
     std::optional<LightShaftRoom> room;
     LightShaftBeams beams;
+    // The lamps' and the signals' light in the air (lamp_air.hpp): the
+    // frame's lights (LightRings::all) and how much the air scatters of
+    // theirs per metre (0: none); their strength by day and how full the day
+    // is (SceneEffectStats). In place of `beams`.
+    std::span<const SceneLight> lamps;
+    // The mist's layer (SceneMist) comes on top; `air_strength` 0..4 as made 1.
+    float air = 0.0f;
+    SceneMist mist;
+    float air_strength = 1.0f;
+    float lamp_strength = 1.0f;
+    float daylight = 0.0f;
     // The frame's motion (MotionVectors, the frame's size) when the TAA or
     // DLSS ran this frame: the shafts then keep a history of their own, the
     // jitter's flicker averaged away (null: none).
@@ -89,6 +107,13 @@ public:
     // The texture render() last gave the view of (RGBA16Float), for a
     // capture's report; null before.
     [[nodiscard]] WGPUTexture texture() const noexcept;
+    // The lamps whose light in the air render() last drew, and their
+    // rectangles' area in images.
+    struct LampAirStats {
+        std::size_t lamps = 0;
+        float covered = 0.0f;
+    };
+    [[nodiscard]] LampAirStats lamp_air() const noexcept;
 
 private:
     struct Impl;

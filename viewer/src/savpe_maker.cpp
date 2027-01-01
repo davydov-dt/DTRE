@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "savpe_maker.hpp"
 
 #include <algorithm>
@@ -629,8 +633,8 @@ bool SavpeTimetableWindow::draw(const Now& now) {
         else if (now.keyed && !now.started && now.informer) {
             if (now.number) ImGui::TextWrapped("%s", tr("The informer waits for its button «ИНФОРМАТОР»: it gives the welcome."));
         } else if (now.keyed && !now.started)
-            ImGui::TextWrapped("%s", tr("The САВПЭ waits for ПУСК: it gives the welcome and counts the way to the next stop; "
-                                        "then ТЕСТ takes the pause (the star) off, the next stop comes 15 s before the departure."));
+            ImGui::TextWrapped("%s", tr("The САВПЭ waits for a train: made here or entered on its keys at a stop, it gives the welcome and the time to the departure. "
+                                        "ТЕСТ takes the pause (the star) off, the next stop comes 15 s before the departure; ПУСК counts the way to it."));
         // Whose voices it says: the train's own recordings, or why not, or
         // that nothing voices it (testers 2026-12-21).
         if (!now.voices.empty()) ImGui::TextWrapped("%s", now.voices.c_str());

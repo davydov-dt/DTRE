@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The game's log in Russian: the scene, the activity, the renderer (viewer/src/viewer_scene.cpp, activity_view.cpp, cargo_view.cpp, signal_view.cpp, thunder_view.cpp, road_traffic.cpp, particle_effects.cpp, train_extra_sounds.cpp, renderer/src). The key is the English text as the
 // code writes it (tr, trf), printf conversions kept in their order.
 
@@ -44,6 +48,8 @@ constexpr TextPair texts[] = {
      "свободная камера: ПКМ — обзор, WASD — движение, Q/E — вверх и вниз, Shift — быстрее, F — включить или выключить"},
     {"saved game: %s: %s", "сохранение: %s: %s"},
     {"saved game: %s", "сохранение: записано %s"},
+    {"saved game: the open stores: %s", "сохранение: открытые склады: %s"},
+    {"an open store's model %s: %s", "модель открытого склада %s: %s"},
     {"saved game: %s put back (%zu junctions thrown)", "сохранение: %s загружено (переведено стрелок: %zu)"},
     {"loading: %d s, train settled %s, %zu of its shapes; tiles %zu, models %zu, uploads %zu, terrain %zu",
      "загрузка: %d с, поезд на месте: %s, его моделей ещё %zu; тайлов %zu, моделей %zu, загрузок на видеокарту %zu, земли %zu"},
@@ -123,6 +129,9 @@ constexpr TextPair texts[] = {
 
     // viewer/src/road_traffic.cpp, particle_effects.cpp
     {"road traffic: %s", "движение на дорогах: %s"},
+    {"people: %s: %s", "люди: %s: %s"},
+    {"players' figures: %zu, %zu drawn", "фигуры игроков: %zu, видно %zu"},
+    {"platform people: %zu platforms, %zu worked out, %zu people, %zu drawn", "люди на платформах: платформ %zu, разобрано %zu, людей %zu, видно %zu"},
     {"car shape '%s': %s", "модель автомобиля '%s': %s"},
     {"effect texture %s: %s", "текстура эффекта %s: %s"},
 

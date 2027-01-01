@@ -1,5 +1,10 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/tape/view.hpp>
 
+#include <openrts/tape/archive.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -10,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <limits>
 #include <string_view>
 #include <system_error>
@@ -216,6 +222,16 @@ const std::vector<simulation::TapeRecord> no_records;
 void TapeViewer::open(const fs::path& file) {
     fs::path path = file;
     if (const auto tape = tape_of_journal(file)) path = *tape;
+    if (is_archive(file)) {
+        std::error_code none;
+        std::string error;
+        const auto out = unpack_tape(file, fs::temp_directory_path(none) / "openrts-tapes" / file.stem(), error);
+        if (!out) {
+            std::cerr << utf8(file) << ": " << error << std::endl;
+            return;
+        }
+        path = *out;
+    }
     select(path, written_lately(path));
 }
 
@@ -409,19 +425,6 @@ std::string TapeViewer::report(const fs::path& rolling) const {
     return text;
 }
 
-std::string TapeViewer::value_text(const Finding& f) const {
-    const std::string_view check = f.rule < rules_.size() ? std::string_view(rules_[f.rule].check) : std::string_view();
-    if (check == "overspeed" || check == "set_overspeed" || check == "klub_curve") return trf("+%.1f km/h", f.value);
-    if (check == "brake_steps" || check == "brake_efficiency" || check == "ep_check") return trf("%.2f kgf/cm2", f.value);
-    if (check == "brake_efficiency_due") return trf("%.1f km", f.value);
-    if (check == "brake_efficiency_profile") return trf("%+.1f per mille", f.value);
-    if (check == "brake_release") return f.value >= 0.0 ? trf("+%.2f kgf/cm2", f.value) : std::string();
-    if (check == "stop" || check == "epk_off" || check == "no_map" || check == "wheel_slip" || check == "wheel_slide" ||
-        check == "standing_unbraked" || check == "moving_unbraked" || check == "brake_test")
-        return duration_text(static_cast<std::size_t>(f.value));
-    return trf("%.0f km/h", f.value);
-}
-
 std::string TapeViewer::findings_text() const {
     std::string out;
     const auto& records = this->records();
@@ -431,7 +434,7 @@ std::string TapeViewer::findings_text() const {
         const auto& rule = rules_[f.rule];
         out += trf("%zu. %s, %s: %s [%s, %s]: %s", k + 1, clock_text(records[f.line].game_time).c_str(),
                    place_text(records[f.line], f.line < distances_.size() ? distances_[f.line] : 0.0).c_str(), tr(rule.title.c_str()),
-                   whose_text(rule, kind_).c_str(), value_text(f).c_str(), f.text.c_str());
+                   whose_text(rule, kind_).c_str(), finding_value_text(f, rules_).c_str(), f.text.c_str());
         out += '\n';
     }
     return out;
@@ -597,6 +600,10 @@ void TapeViewer::draw_bar(const ViewHost& host) {
     ui::same_line_for(tr("Analysis, table, rules"));
     ImGui::Checkbox(tr("Analysis, table, rules"), &panels_);
     if (reader_) draw_kind();
+    if (host.hand_in && reader_ && (rolling_.empty() || reader_->path() != rolling_)) {
+        ui::same_line_for(tr("Send for decoding"));
+        if (ImGui::Button(tr("Send for decoding"))) host.hand_in(reader_->path());
+    }
 }
 
 // The kind of traffic the rules take the tape for: the brake journal's, or
@@ -1164,7 +1171,7 @@ void TapeViewer::draw_findings() {
             ui::wrapped_text(tr(rule.title.c_str()));
             ui::wrapped_hint(whose_text(rule, kind_).c_str());
             ImGui::TableSetColumnIndex(4);
-            ImGui::TextUnformatted(value_text(f).c_str());
+            ImGui::TextUnformatted(finding_value_text(f, rules_).c_str());
             ImGui::TableSetColumnIndex(5);
             ui::wrapped_text(f.text.c_str());
         }

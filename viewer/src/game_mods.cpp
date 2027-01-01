@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "game_mods.hpp"
 
 #include <algorithm>
@@ -547,9 +551,19 @@ std::vector<mods::DrawnObject> GameMods::drawn_objects() const {
     for (const auto* host : {impl_->client.get(), impl_->servers.get()}) {
         if (!host) continue;
         auto some = host->drawn_objects();
+        for (auto& o : some) o.of_server = host == impl_->servers.get();
         out.insert(out.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
     }
     return out;
+}
+
+void GameMods::animations_said(std::vector<mods::AnimationNews> news) {
+    if (news.empty()) return;
+    const auto servers = std::stable_partition(news.begin(), news.end(), [](const auto& n) { return !n.of_server; });
+    std::vector<mods::AnimationNews> theirs(std::make_move_iterator(servers), std::make_move_iterator(news.end()));
+    news.erase(servers, news.end());
+    if (impl_->client && !news.empty()) impl_->client->animations_said(std::move(news));
+    if (impl_->servers && !theirs.empty()) impl_->servers->animations_said(std::move(theirs));
 }
 
 std::vector<mods::DrawnLight> GameMods::drawn_lights() const {

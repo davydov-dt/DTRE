@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // RTS's cargo and loading in the game (docs/cargo.md, docs/reverse/cargo.md):
@@ -27,6 +31,7 @@
 #include <openrts/formats/cargo.hpp>
 #include <openrts/formats/sound.hpp>
 #include <openrts/formats/route_world.hpp>
+#include <openrts/industry/works.hpp>
 #include <openrts/renderer/model_library.hpp>
 #include <openrts/renderer/model_renderer.hpp>
 #include <openrts/renderer/route_streamer.hpp>
@@ -147,6 +152,11 @@ public:
     void draw_ui(TrainView& trains);
     [[nodiscard]] bool window_open() const noexcept { return window_.has_value(); }
     void close_window();
+    // The route's works (works_view.hpp), nullptr none: a pickup of one loads
+    // its cargoes from its stock and no more, what is unloaded there comes to it.
+    void set_works(industry::WorksStocks* works) noexcept { works_ = works; }
+    // Those a pickup of which is switched on here.
+    [[nodiscard]] std::vector<std::size_t> works_on() const;
     [[nodiscard]] std::size_t pickups() const noexcept { return pickups_.size(); }
     [[nodiscard]] std::string report() const;
     // The pickups among the visible ones within `range` m of `eye`: where
@@ -251,6 +261,14 @@ private:
     // The trigger pickup.sms gives a crane's work by the loading type done
     // (221 boxes .. 229 fridge; +1 unloading).
     static std::uint32_t crane_trigger(std::uint32_t loading, bool unloading);
+    // The works of the pickup and what it has of such a cargo (a kind's id or
+    // an object's), kg; nullopt: it is none of a works', there is no end of it.
+    [[nodiscard]] std::optional<std::size_t> works_at(const Key& key) const;
+    [[nodiscard]] std::optional<double> works_stock(const Key& key, std::string_view cargo) const;
+    // It is a works', and that cargo none of its: not loaded, not unloaded there.
+    [[nodiscard]] bool works_refuses(const Key& key, std::string_view cargo) const;
+    // The car worked at that pickup: the network hears of it, a works too.
+    void changed(const Key& key, TrainView& trains, std::size_t unit, std::size_t car, const std::vector<industry::StoreLoad>& before);
     void animate(float elapsed, TrainView& trains);
 
     std::shared_ptr<const core::Vfs> vfs_;
@@ -276,6 +294,7 @@ private:
     std::vector<core::VirtualPath> stream_models_asked_;
     std::vector<std::future<renderer::StreamedModelAsset>> model_loading_;
     std::optional<Window> window_;
+    industry::WorksStocks* works_ = nullptr;
 };
 
 } // namespace openrts::viewer

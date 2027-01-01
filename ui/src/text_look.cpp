@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The map editor's look in Russian (ui/look.hpp; editor/src/host.cpp: the
 // tabs' titles, the interface's scale): the key is the English text as the
 // code writes it (tr, trf), printf conversions kept in their order.
@@ -46,7 +50,7 @@ constexpr TextPair texts[] = {
     {"The folder for the project", "Папка для проекта"},
     {"The project's folder", "Папка проекта"},
     {"The ground here has no cover (grey): the \"Paint a layer\" brush lays a material.",
-     "Земля здесь без покрытия (серая): кисть «Рисовать слоем» кладёт материал."},
+     "Земля здесь без покрытия (серая): кисть «Покрытие» кладёт материал."},
     {"the folder is not found", "папка не найдена"},
     {"project.json5 does not read", "project.json5 не читается"},
     {"just now", "только что"},

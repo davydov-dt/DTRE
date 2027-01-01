@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A station's schematic diagram (docs/native-signalling-implementation.md,
@@ -42,9 +46,10 @@ enum class Branch : std::uint8_t { stem, plus, minus };
 // A switch: its point, a point on each of its three ways, where its number
 // goes, and where along its plus branch the normal position's stroke lies
 // (in grid units from the point; a switch whose number faces another's sets
-// it further along). other_side: its number on the other side of the point
-// (its place mirrored through the point; the stroke stays), away from
-// another label (the builder).
+// it further along). between: its number and the stroke by it on the plus
+// branch's other side, between it and the minus, away from another label (the
+// builder); other_side: where that does not do either, the number alone on
+// the other side of the point (its place mirrored through the point).
 struct SwitchGlyph {
     std::string number;
     Point at;
@@ -53,11 +58,16 @@ struct SwitchGlyph {
     Point minus;
     float stroke_from = 0.32f;
     float stroke_to = 1.0f;
+    bool between = false;
     bool other_side = false;
     // A trap switch («сбрасывающая», «СС»): its plus leads into a short dead end, drawn as a stub with no stop; its
     // number is red with «СС» after it (a console's photograph from a dispatcher among the testers, 2026-12-29).
     bool trap = false;
     [[nodiscard]] std::string text() const { return trap ? number + "СС" : number; } // as drawn
+    // `between`: how far along the plus branch the number's middle must stand for the whole of it to clear the minus's
+    // line. u, m: the plus's and the minus's directions as drawn; off: the number's middle off the plus's line; half: half
+    // the number's box; all in one unit.
+    [[nodiscard]] static double clear_of_minus(Point u, Point m, double off, Point half) noexcept;
 };
 
 enum class SignalKind : std::uint8_t { entry, exit, block, shunt, route };

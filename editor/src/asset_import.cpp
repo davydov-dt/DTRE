@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "asset_import.hpp"
 
 #include <openrts/assets/model_loader.hpp>
@@ -154,7 +158,7 @@ void AssetImport::update(const ImportFrame& frame) {
         } else if (window.find("###editor_assets") != std::string_view::npos && !frame.assets_folder.empty()) {
             batch.folder = content_path(project->content(), frame.assets_folder);
         }
-        bring(std::move(batch));
+        if (!frame.take || !frame.take(window, batch.files)) bring(std::move(batch));
     }
     step();
     put_on_map();
@@ -741,6 +745,7 @@ void AssetImport::draw_card(Card& card, const float width) {
         settings.two_sided = both;
         change(card, settings, {{"two_sided", both ? "true" : ""}});
     }
+    if (on_map && frame_.mast_points) frame_.mast_points(card.source);
     // What it lacks: the first few, the others asked for.
     const auto count = model.notes.size() + card.left.size();
     const auto shown = card.all_notes ? count : (std::min<std::size_t>)(count, 3);

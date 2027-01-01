@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The infrastructure as a text's value (include/openrts/signalling/canonical.hpp): what a real
 // route's console is sent instead of the files it would build the graph from. Rows of numbers,
 // -1 for «none»: the nodes, edges, sections, switches, signals, stations and stretches; the
@@ -5,6 +9,7 @@
 // search's limits sent along, and the hash says whether both ends found the same.
 
 #include <openrts/signalling/canonical.hpp>
+#include <openrts/signalling/variants.hpp>
 
 #include <openrts/ui/text.hpp>
 
@@ -109,6 +114,74 @@ struct Row {
     }
 };
 
+[[nodiscard]] Value settings_row(const std::vector<SwitchSetting>& way) { // two cells a switch
+    Value v = canon::array();
+    for (const auto& w : way) {
+        v.items.push_back(id_value(w.sw));
+        v.items.push_back(canon::number(w.minus ? 1 : 0));
+    }
+    return v;
+}
+[[nodiscard]] Value hump_value(const Hump& h) {
+    Value v = canon::object();
+    Value whole = canon::array();
+    whole.items = {id_value(h.station), canon::number(h.dir), id_value(h.head), id_value(h.gate)};
+    canon::put(v, "hump", std::move(whole));
+    Value approaches = canon::array();
+    for (const auto& a : h.approaches) {
+        Value r = canon::array();
+        r.items = {canon::text(a.track), id_value(a.section), id_value(a.signal), id_value(a.pull_up), canon::number(a.lights), ids_value(a.along), settings_row(a.way), ids_value(a.sections)};
+        approaches.items.push_back(std::move(r));
+    }
+    canon::put(v, "approaches", std::move(approaches));
+    Value tracks = canon::array();
+    for (const auto& t : h.tracks) {
+        Value r = canon::array();
+        r.items = {canon::text(t.number), id_value(t.section), settings_row(t.way)};
+        tracks.items.push_back(std::move(r));
+    }
+    canon::put(v, "tracks", std::move(tracks));
+    Value brakes = canon::array();
+    for (const auto& b : h.brakes) {
+        Value ids = canon::array(), over = canon::array();
+        for (const auto id : b.retarders) ids.items.push_back(canon::number(id));
+        for (const auto t : b.tracks) over.items.push_back(canon::number(t));
+        Value r = canon::array();
+        r.items = {canon::number(b.position), std::move(ids), id_value(b.section), std::move(over), canon::number(b.force), canon::number(b.held ? 1 : 0)};
+        if (b.rest) r.items.push_back(canon::number(1));
+        brakes.items.push_back(std::move(r));
+    }
+    canon::put(v, "brakes", std::move(brakes));
+    canon::put(v, "tree", ids_value(h.tree));
+    canon::put(v, "switches", ids_value(h.switches));
+    canon::put(v, "signals", ids_value(h.signals));
+    canon::put(v, "sections", ids_value(h.sections));
+    Value air = canon::array();
+    air.items = {canon::number(h.air.starts), canon::number(h.air.full), canon::number(h.air.closes), canon::number(h.air.lift), canon::number(h.air.refill)};
+    canon::put(v, "air", std::move(air));
+    return v;
+}
+
+// A group signal: the mast, then a row for each of its tracks. What its ways have on them the reader finds itself.
+[[nodiscard]] Value group_value(const GroupSignal& g) {
+    Value ways = canon::array();
+    for (const auto& w : g.ways) {
+        Value over = canon::array(); // two cells a switch: it, and 1 minus + 2 a flank one
+        for (const auto& s : w.switches) {
+            over.items.push_back(id_value(s.sw));
+            over.items.push_back(canon::number((s.minus ? 1 : 0) + (s.flank ? 2 : 0)));
+        }
+        Value path = canon::array();
+        for (const auto e : w.path) path.items.push_back(canon::number(e));
+        Value r = canon::array();
+        r.items = {id_value(w.track), canon::number(w.dir), canon::number((w.train ? 1 : 0) + (w.shunting ? 2 : 0)), ids_value(w.sections), std::move(over), std::move(path)};
+        ways.items.push_back(std::move(r));
+    }
+    Value v = canon::array();
+    v.items = {id_value(g.signal), std::move(ways)};
+    return v;
+}
+
 [[nodiscard]] std::size_t count_of(const Value& root, const char* key) {
     const auto* v = root.find(key);
     return v && v->is_array() ? v->items.size() : 0;
@@ -187,7 +260,9 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         for (const auto& t : s.tracks) {
             Value track = canon::array();
             track.items = {canon::text(t.name), canon::number(t.normal_dir), ids_value(t.sections), ids_value(t.signals)};
-            if (t.one_way) track.items.push_back(canon::number(1));
+            // One-way, then semi-automatic: each written only where it or what follows it is set.
+            if (t.one_way || t.semi_automatic) track.items.push_back(canon::number(t.one_way ? 1 : 0));
+            if (t.semi_automatic) track.items.push_back(canon::number(1));
             tracks.items.push_back(std::move(track));
         }
         Value r = canon::array();
@@ -226,6 +301,8 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         for (const auto id : in.through) list.items.push_back(id_value(id));
         canon::put(root, "through", std::move(list));
     }
+    // The masts of the four-aspect blocks. A program before rules 28 passes the word over.
+    if (!in.four_aspect.empty()) canon::put(root, "four_aspect", ids_value(in.four_aspect));
     // The tracks trains come to the end of by the database's word alone: the section, the way.
     if (!in.open_tracks.empty()) {
         Value list = canon::array();
@@ -258,6 +335,24 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         }
         canon::put(root, "traps", std::move(list));
     }
+    // The gentle switches. A program before 2026-12-31 passes the word over.
+    if (std::any_of(in.switches.begin(), in.switches.end(), [](const Switch& w) { return w.gentle; })) {
+        Value list = canon::array();
+        for (std::size_t i = 0; i < in.switches.size(); ++i)
+            if (in.switches[i].gentle) list.items.push_back(id_value(static_cast<SwitchId>(i)));
+        canon::put(root, "gentle", std::move(list));
+    }
+    // The joints that do not clear: the switch, is it on its minus way, the section past the joint, its first edge, the
+    // way out over that. A program before rules 28 passes the word over.
+    if (!in.tight.empty()) {
+        Value list = canon::array();
+        for (const auto& j : in.tight) {
+            Value r = canon::array();
+            r.items = {id_value(j.sw), canon::number(j.minus ? 1 : 0), id_value(j.section), edge_value(j.edge), canon::number(j.dir)};
+            list.items.push_back(std::move(r));
+        }
+        canon::put(root, "tight", std::move(list));
+    }
     // The level crossings: the name, the station, how far before it a train is told of, then an edge and where along
     // it, a pair a track. A program before rules 22 passes the word over.
     if (!in.road_crossings.empty()) {
@@ -273,19 +368,80 @@ Value infrastructure_value(const Infrastructure& in, const RouteSearch& search) 
         }
         canon::put(root, "road_crossings", std::move(list));
     }
+    // The map's author's rules (AuthorRules), each list only where he has some: the routes by their number in the table,
+    // which is found again where this is read. A program before level 13 passes the word over.
+    if (!in.author.empty()) {
+        Value author = canon::object();
+        if (!in.author.routes.empty()) {
+            Value list = canon::array();
+            for (const auto& of : in.author.routes) {
+                Value add = canon::array();
+                for (const auto& w : of.add) {
+                    add.items.push_back(id_value(w.sw));
+                    add.items.push_back(canon::number(w.minus ? 1 : 0));
+                }
+                Value r = canon::array();
+                r.items = {id_value(of.route), canon::number(of.off ? 1 : 0), canon::number(of.speed_kmh), std::move(add), ids_value(of.remove)};
+                list.items.push_back(std::move(r));
+            }
+            canon::put(author, "routes", std::move(list));
+        }
+        if (!in.author.tracks.empty()) {
+            Value list = canon::array();
+            for (const auto& of : in.author.tracks) {
+                Value r = canon::array();
+                r.items = {id_value(of.section), canon::number(of.use)};
+                list.items.push_back(std::move(r));
+            }
+            canon::put(author, "tracks", std::move(list));
+        }
+        if (!in.author.bans.empty()) {
+            Value list = canon::array();
+            for (const auto& ban : in.author.bans) {
+                Value when = canon::array(); // four cells a condition: what, its object, and two numbers of it
+                for (const auto& w : ban.when) {
+                    using What = AuthorRules::When::What;
+                    when.items.push_back(canon::number(static_cast<double>(w.what)));
+                    when.items.push_back(w.what == What::occupied ? id_value(w.section) : w.what == What::position ? id_value(w.sw) : w.what == What::route_set ? id_value(w.route) : id_value(w.stretch));
+                    when.items.push_back(canon::number(w.what == What::position ? (w.minus ? 1 : 0) : w.what == What::direction ? w.track : 0));
+                    when.items.push_back(canon::number(w.what == What::direction ? w.dir : 0));
+                }
+                Value r = canon::array();
+                r.items = {id_value(ban.signal), id_value(ban.route), canon::text(ban.text), std::move(when)};
+                list.items.push_back(std::move(r));
+            }
+            canon::put(author, "bans", std::move(list));
+        }
+        canon::put(root, "author", std::move(author));
+    }
+    // The hump yards (Hump). A program before level 14 passes the word over.
+    if (!in.humps.empty()) {
+        Value list = canon::array();
+        for (const auto& h : in.humps) list.items.push_back(hump_value(h));
+        canon::put(root, "humps", std::move(list));
+    }
+    // The group signals (GroupSignal): the same.
+    if (!in.groups.empty()) {
+        Value list = canon::array();
+        for (const auto& g : in.groups) list.items.push_back(group_value(g));
+        canon::put(root, "groups", std::move(list));
+    }
     return root;
 }
 
-std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructure>& out) {
+namespace {
+
+[[nodiscard]] std::string bad(const char* what, const std::size_t row) {
+    return trf("the line's infrastructure: %s %zu does not read", what, row);
+}
+
+// All but the routes and the links found with them.
+[[nodiscard]] std::string read_track(const Value& root, Infrastructure& in, RouteSearch& search) {
     if (!root.is_object()) return tr("the line's infrastructure is not an object");
-    const auto bad = [](const char* what, const std::size_t row) { return trf("the line's infrastructure: %s %zu does not read", what, row); };
     const std::size_t n_nodes = count_of(root, "nodes"), n_edges = count_of(root, "edges"), n_sections = count_of(root, "sections"),
                       n_switches = count_of(root, "switches"), n_signals = count_of(root, "signals"), n_stations = count_of(root, "stations"),
                       n_stretches = count_of(root, "stretches");
     if (n_nodes == 0 || n_edges == 0 || n_stations == 0) return tr("the line's infrastructure has no track");
-    auto infra = std::make_shared<Infrastructure>();
-    auto& in = *infra;
-    RouteSearch search;
     if (const auto* v = root.find("search")) {
         Row r(*v);
         search.max_edges = static_cast<std::uint32_t>(r.whole());
@@ -427,7 +583,9 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
                     track.sections = tr_row.ids<SectionId>(n_sections);
                     track.signals = tr_row.ids<SignalId>(n_signals);
                     if (!tr_row.ok) r.ok = false;
-                    track.one_way = tr_row.ok && tr_row.at < t.items.size() && t.items[tr_row.at].is_number() && t.items[tr_row.at].number != 0;
+                    const auto said = [&](const std::size_t at) { return tr_row.ok && at < t.items.size() && t.items[at].is_number() && t.items[at].number != 0; };
+                    track.one_way = said(tr_row.at);
+                    track.semi_automatic = said(tr_row.at + 1);
                     s.tracks.push_back(std::move(track));
                 }
             } else {
@@ -475,6 +633,14 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
             ++i;
         }
     i = 0;
+    if (const auto* list = root.find("four_aspect"); list && list->is_array())
+        for (const auto& item : list->items) {
+            const bool ok = item.is_number() && item.number >= 0 && item.number < static_cast<double>(n_signals) && std::floor(item.number) == item.number;
+            if (!ok) return bad("mast of a four-aspect block", i);
+            in.four_aspect.push_back(static_cast<SignalId>(static_cast<std::uint32_t>(item.number)));
+            ++i;
+        }
+    i = 0;
     if (const auto* list = root.find("open_tracks"); list && list->is_array())
         for (const auto& item : list->items) {
             Row r(item);
@@ -507,6 +673,31 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
             ++i;
         }
     i = 0;
+    if (const auto* list = root.find("gentle"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Value one = canon::array();
+            one.items = {item};
+            Row r(one);
+            const auto id = r.id<SwitchId>(n_switches);
+            if (!r.ok || id == SwitchId::none) return bad("gentle switch", i);
+            in.switches[ix(id)].gentle = true;
+            ++i;
+        }
+    i = 0;
+    if (const auto* list = root.find("tight"); list && list->is_array())
+        for (const auto& item : list->items) {
+            Row r(item);
+            TightJoint j;
+            j.sw = r.id<SwitchId>(n_switches);
+            j.minus = r.whole() != 0;
+            j.section = r.id<SectionId>(n_sections);
+            j.edge = r.edge(n_edges);
+            j.dir = r.whole() < 0 ? std::int8_t{-1} : std::int8_t{+1};
+            if (!r.ok || j.sw == SwitchId::none || j.section == SectionId::none || j.edge == no_edge) return bad("joint that does not clear", i);
+            in.tight.push_back(j);
+            ++i;
+        }
+    i = 0;
     if (const auto* list = root.find("road_crossings"); list && list->is_array())
         for (const auto& item : list->items) {
             Row r(item);
@@ -526,8 +717,368 @@ std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructur
             in.road_crossings.push_back(std::move(c));
             ++i;
         }
-    if (auto error = find_routes(in, search); !error.empty()) return error;
+    return {};
+}
+
+// The hump yards.
+[[nodiscard]] std::string read_humps(const Value& root, Infrastructure& in) {
+    const auto* list = root.find("humps");
+    if (!list || !list->is_array()) return {};
+    std::vector<Hump> humps;
+    const auto way = [&](Row& r) {
+        std::vector<SwitchSetting> out;
+        const auto* cells = r.next();
+        if (!cells || !cells->is_array() || cells->items.size() % 2 != 0) {
+            r.ok = false;
+            return out;
+        }
+        Row w(*cells);
+        while (w.ok && w.at < cells->items.size()) {
+            SwitchSetting set;
+            set.sw = w.id<SwitchId>(in.switches.size());
+            set.minus = w.whole() != 0;
+            if (set.sw == SwitchId::none) w.ok = false;
+            out.push_back(set);
+        }
+        r.ok = r.ok && w.ok;
+        return out;
+    };
+    std::size_t i = 0;
+    for (const auto& item : list->items) {
+        Hump h;
+        bool ok = item.is_object();
+        const auto rows = [&](const char* key, const auto& read) {
+            const auto* rows_of = ok ? item.find(key) : nullptr;
+            if (!rows_of || !rows_of->is_array()) {
+                ok = false;
+                return;
+            }
+            for (const auto& row : rows_of->items) {
+                Row r(row);
+                read(r);
+                ok = ok && r.ok;
+            }
+        };
+        const auto cells = [&](const char* key) -> const Value& {
+            static const Value none = canon::array();
+            const auto* v = item.is_object() ? item.find(key) : nullptr;
+            return v ? *v : none;
+        };
+        {
+            Row r(cells("hump"));
+            h.station = r.id<StationId>(in.stations.size());
+            h.dir = r.whole() < 0 ? std::int8_t{-1} : std::int8_t{+1};
+            h.head = r.id<SwitchId>(in.switches.size());
+            h.gate = r.id<SectionId>(in.sections.size());
+            ok = ok && r.ok && h.station != StationId::none && h.head != SwitchId::none && h.gate != SectionId::none;
+        }
+        rows("approaches", [&](Row& r) {
+            Hump::Approach a;
+            a.track = r.text();
+            a.section = r.id<SectionId>(in.sections.size());
+            a.signal = r.id<SignalId>(in.signals.size());
+            a.pull_up = r.id<SignalId>(in.signals.size());
+            a.lights = static_cast<std::uint8_t>(r.whole());
+            a.along = r.ids<SignalId>(in.signals.size());
+            a.way = way(r);
+            a.sections = r.ids<SectionId>(in.sections.size());
+            if (a.signal == SignalId::none) r.ok = false;
+            h.approaches.push_back(std::move(a));
+        });
+        rows("tracks", [&](Row& r) {
+            Hump::Track t;
+            t.number = r.text();
+            t.section = r.id<SectionId>(in.sections.size());
+            t.way = way(r);
+            if (t.section == SectionId::none) r.ok = false;
+            h.tracks.push_back(std::move(t));
+        });
+        rows("brakes", [&](Row& r) {
+            Hump::Brake b;
+            b.position = static_cast<std::uint8_t>(r.whole());
+            b.retarders = r.ids<std::uint32_t>(0xFFFFFFFFu);
+            b.section = r.id<SectionId>(in.sections.size());
+            b.tracks = r.ids<std::uint16_t>(h.tracks.size());
+            b.force = static_cast<std::int32_t>(r.whole());
+            b.held = r.whole() != 0;
+            if (r.at < r.v.items.size()) b.rest = r.whole() != 0;
+            h.brakes.push_back(std::move(b));
+        });
+        const auto ids = [&](const char* key, auto& out, const std::size_t limit) {
+            Value row = canon::array();
+            row.items = {cells(key)};
+            Row r(row);
+            out = r.ids<typename std::decay_t<decltype(out)>::value_type>(limit);
+            ok = ok && r.ok;
+        };
+        ids("tree", h.tree, in.switches.size());
+        ids("switches", h.switches, in.switches.size());
+        ids("signals", h.signals, in.signals.size());
+        ids("sections", h.sections, in.sections.size());
+        {
+            Row r(cells("air"));
+            for (auto* n : {&h.air.starts, &h.air.full, &h.air.closes, &h.air.lift, &h.air.refill}) *n = static_cast<std::int32_t>(r.whole());
+            ok = ok && r.ok;
+        }
+        if (!ok || h.approaches.empty() || h.tracks.empty()) return bad("hump", i);
+        humps.push_back(std::move(h));
+        ++i;
+    }
+    in.set_humps(std::move(humps));
+    return {};
+}
+
+// The group signals.
+[[nodiscard]] std::string read_groups(const Value& root, Infrastructure& in) {
+    const auto* list = root.find("groups");
+    if (!list || !list->is_array()) return {};
+    std::vector<GroupSignal> groups;
+    for (std::size_t i = 0; i < list->items.size(); ++i) {
+        Row row(list->items[i]);
+        GroupSignal g;
+        g.signal = row.id<SignalId>(in.signals.size());
+        const auto* ways = row.next();
+        if (!row.ok || g.signal == SignalId::none || !ways || !ways->is_array() || ways->items.empty()) return bad("group signal", i);
+        for (const auto& item : ways->items) {
+            Row r(item);
+            GroupSignal::Way w;
+            w.track = r.id<SectionId>(in.sections.size());
+            w.dir = r.whole() < 0 ? std::int8_t{-1} : std::int8_t{+1};
+            const auto kinds = r.whole();
+            w.train = (kinds & 1) != 0;
+            w.shunting = (kinds & 2) != 0;
+            w.sections = r.ids<SectionId>(in.sections.size());
+            const auto* over = r.next();
+            if (!over || !over->is_array() || over->items.size() % 2 != 0) return bad("group signal", i);
+            for (Row s(*over); s.at < over->items.size();) {
+                SwitchSetting set;
+                set.sw = s.id<SwitchId>(in.switches.size());
+                const auto how = s.whole();
+                set.minus = (how & 1) != 0;
+                set.flank = (how & 2) != 0;
+                if (!s.ok || set.sw == SwitchId::none) return bad("group signal", i);
+                w.switches.push_back(set);
+            }
+            w.path = r.ids<std::uint32_t>(in.edges.size());
+            if (!r.ok || w.track == SectionId::none || w.sections.empty() || w.path.empty()) return bad("group signal", i);
+            g.ways.push_back(std::move(w));
+        }
+        groups.push_back(std::move(g));
+    }
+    in.set_groups(std::move(groups));
+    return {};
+}
+
+// The author's rules, once the routes are there.
+[[nodiscard]] std::string read_author(const Value& root, Infrastructure& in) {
+    const auto* author = root.find("author");
+    if (!author || !author->is_object()) return {};
+    AuthorRules rules;
+    const auto rows = [&](const char* key, const auto& read) {
+        std::size_t i = 0;
+        if (const auto* list = author->find(key); list && list->is_array())
+            for (const auto& item : list->items) {
+                Row r(item);
+                if (!read(r) || !r.ok) return i;
+                ++i;
+            }
+        return static_cast<std::size_t>(-1);
+    };
+    constexpr auto fine = static_cast<std::size_t>(-1);
+    const auto a = rows("routes", [&](Row& r) {
+        AuthorRules::OfRoute of;
+        of.route = r.id<RouteId>(in.routes.size());
+        of.off = r.whole() != 0;
+        of.speed_kmh = static_cast<std::int32_t>(std::clamp<std::int64_t>(r.whole(), 0, 1000));
+        if (const auto* list = r.next(); list && list->is_array() && list->items.size() % 2 == 0) {
+            Row w(*list);
+            while (w.ok && w.at < list->items.size()) {
+                SwitchSetting set{w.id<SwitchId>(in.switches.size()), w.whole() != 0, true};
+                if (set.sw == SwitchId::none) w.ok = false;
+                of.add.push_back(set);
+            }
+            r.ok = r.ok && w.ok;
+        } else {
+            r.ok = false;
+        }
+        of.remove = r.ids<SwitchId>(in.switches.size());
+        const bool in_order = rules.routes.empty() || rules.routes.back().route < of.route;
+        rules.routes.push_back(std::move(of));
+        return in_order && rules.routes.back().route != RouteId::none;
+    });
+    if (a != fine) return bad("route of the author's", a);
+    const auto b = rows("tracks", [&](Row& r) {
+        AuthorRules::OfTrack of;
+        of.section = r.id<SectionId>(in.sections.size());
+        of.use = static_cast<std::uint8_t>(r.whole() & 0xFF);
+        rules.tracks.push_back(of);
+        return of.section != SectionId::none;
+    });
+    if (b != fine) return bad("track of the author's", b);
+    const auto c = rows("bans", [&](Row& r) {
+        AuthorRules::Ban ban;
+        ban.signal = r.id<SignalId>(in.signals.size());
+        ban.route = r.id<RouteId>(in.routes.size());
+        ban.text = r.text();
+        const auto* list = r.next();
+        if (!list || !list->is_array() || list->items.empty() || list->items.size() % 4 != 0) return false;
+        Row w(*list);
+        while (w.ok && w.at < list->items.size()) {
+            using What = AuthorRules::When::What;
+            AuthorRules::When when;
+            const auto what = w.whole();
+            if (what < 0) return false;
+            if (what > static_cast<int>(What::direction)) { // a condition of a later program: its words are all that is known of the ban here
+                ban.when.clear();
+                break;
+            }
+            when.what = static_cast<What>(what);
+            if (when.what == What::occupied) when.section = w.id<SectionId>(in.sections.size());
+            else if (when.what == What::position) when.sw = w.id<SwitchId>(in.switches.size());
+            else if (when.what == What::route_set) when.route = w.id<RouteId>(in.routes.size());
+            else when.stretch = w.id<StretchId>(in.stretches.size());
+            const auto first = w.whole(), second = w.whole();
+            if (when.what == What::position) when.minus = first != 0;
+            if (when.what == What::direction) {
+                when.track = static_cast<std::uint8_t>(first);
+                when.dir = second < 0 ? std::int8_t{-1} : std::int8_t{+1};
+                if (when.stretch == StretchId::none || first < 0 || static_cast<std::size_t>(first) >= in.at(when.stretch).tracks.size()) return false;
+            }
+            if (when.section == SectionId::none && when.sw == SwitchId::none && when.route == RouteId::none && when.stretch == StretchId::none) return false;
+            ban.when.push_back(when);
+        }
+        r.ok = r.ok && w.ok;
+        rules.bans.push_back(std::move(ban));
+        return rules.bans.back().signal != SignalId::none;
+    });
+    if (c != fine) return bad("ban of the author's", c);
+    in.set_author(std::move(rules));
+    return {};
+}
+
+// A route's yes and no, one number in its row.
+enum RouteBits : std::uint32_t { track_end = 1, diverging = 2, wrong_track = 4, dead_end = 8, behind_signal = 16, beyond_entry = 32 };
+
+} // namespace
+
+std::string infrastructure_from(const Value& root, std::shared_ptr<Infrastructure>& out) {
+    auto infra = std::make_shared<Infrastructure>();
+    RouteSearch search;
+    if (auto error = read_track(root, *infra, search); !error.empty()) return error;
+    if (auto error = find_routes(*infra, search); !error.empty()) return error;
+    infra->finish();
+    if (auto error = read_author(root, *infra); !error.empty()) return error;
+    if (auto error = read_humps(root, *infra); !error.empty()) return error;
+    if (auto error = read_groups(root, *infra); !error.empty()) return error;
+    out = std::move(infra);
+    return {};
+}
+
+Value infrastructure_whole_value(const Infrastructure& in) {
+    auto root = infrastructure_value(in, {});
+    std::erase_if(root.members, [](const auto& member) { return member.first == "search"; });
+    // By signal: the sections past it, before it, of its approach; the next signal; is it one onto a depot's tracks.
+    Value links = canon::array();
+    for (const auto& s : in.signals) {
+        Value r = canon::array();
+        r.items = {id_value(s.ahead), id_value(s.behind), ids_value(s.approach), id_value(s.next), canon::number(s.inward ? 1 : 0)};
+        links.items.push_back(std::move(r));
+    }
+    canon::put(root, "links", std::move(links));
+    Value pairs = canon::array(); // by switch: the other one of its crossover
+    for (const auto& w : in.switches) pairs.items.push_back(id_value(w.pair));
+    canon::put(root, "pairs", std::move(pairs));
+    Value routes = canon::array();
+    for (const auto& route : in.routes) {
+        Value switches = canon::array(); // three numbers a switch
+        for (const auto& w : route.switches)
+            for (const double n : {static_cast<double>(ix(w.sw)), w.minus ? 1.0 : 0.0, w.flank ? 1.0 : 0.0}) switches.items.push_back(canon::number(n));
+        Value path = canon::array();
+        for (const auto e : route.path) path.items.push_back(edge_value(e));
+        const std::uint32_t bits = (route.track_end ? track_end : 0u) | (route.diverging ? diverging : 0u) | (route.wrong_track ? wrong_track : 0u) |
+                                   (route.dead_end ? dead_end : 0u) | (route.behind_signal ? behind_signal : 0u) | (route.beyond_entry ? beyond_entry : 0u);
+        Value r = canon::array();
+        r.items = {canon::text(route.key), canon::text(found_name(in, route)), canon::number(static_cast<double>(route.kind)), canon::number(static_cast<double>(route.cls)),
+                   id_value(route.station), id_value(route.start), id_value(route.end_signal), id_value(route.next_signal), ids_value(route.sections),
+                   std::move(switches), std::move(path), id_value(route.destination), id_value(route.beyond), id_value(route.stretch),
+                   canon::number(route.stretch_track), canon::number(route.dir), canon::number(bits)};
+        routes.items.push_back(std::move(r));
+    }
+    canon::put(root, "routes", std::move(routes));
+    return root;
+}
+
+std::string infrastructure_whole_from(const Value& root, std::shared_ptr<Infrastructure>& out) {
+    auto infra = std::make_shared<Infrastructure>();
+    auto& in = *infra;
+    RouteSearch search;
+    if (auto error = read_track(root, in, search); !error.empty()) return error;
+    const auto* links = root.find("links");
+    const auto* pairs = root.find("pairs");
+    const auto* routes = root.find("routes");
+    if (count_of(root, "links") != in.signals.size() || count_of(root, "pairs") != in.switches.size() || !routes || !routes->is_array())
+        return tr("the line's infrastructure has not its routes");
+    for (std::size_t i = 0; i < in.signals.size(); ++i) {
+        Row r(links->items[i]);
+        auto& s = in.signals[i];
+        s.ahead = r.id<SectionId>(in.sections.size());
+        s.behind = r.id<SectionId>(in.sections.size());
+        s.approach = r.ids<SectionId>(in.sections.size());
+        s.next = r.id<SignalId>(in.signals.size());
+        s.inward = r.whole() != 0;
+        if (!r.ok) return bad("signal's links", i);
+    }
+    Row pair(*pairs);
+    for (std::size_t i = 0; i < in.switches.size(); ++i) in.switches[i].pair = pair.id<SwitchId>(in.switches.size());
+    if (!pair.ok) return bad("crossover", 0);
+    for (std::size_t i = 0; i < routes->items.size(); ++i) {
+        Row r(routes->items[i]);
+        Route route;
+        route.key = r.text();
+        route.name = r.text();
+        const auto kind = r.whole(), cls = r.whole();
+        route.station = r.id<StationId>(in.stations.size());
+        route.start = r.id<SignalId>(in.signals.size());
+        route.end_signal = r.id<SignalId>(in.signals.size());
+        route.next_signal = r.id<SignalId>(in.signals.size());
+        route.sections = r.ids<SectionId>(in.sections.size());
+        if (const auto* list = r.next(); list && list->is_array() && list->items.size() % 3 == 0) {
+            Row w(*list);
+            while (w.ok && w.at < list->items.size()) {
+                SwitchSetting set;
+                set.sw = w.id<SwitchId>(in.switches.size());
+                set.minus = w.whole() != 0;
+                set.flank = w.whole() != 0;
+                if (set.sw == SwitchId::none) w.ok = false;
+                route.switches.push_back(set);
+            }
+            r.ok = r.ok && w.ok;
+        } else {
+            r.ok = false;
+        }
+        route.path = r.ids<std::uint32_t>(in.edges.size());
+        route.destination = r.id<SectionId>(in.sections.size());
+        route.beyond = r.id<SectionId>(in.sections.size());
+        route.stretch = r.id<StretchId>(in.stretches.size());
+        route.stretch_track = static_cast<std::uint8_t>(r.whole());
+        route.dir = r.whole() < 0 ? std::int8_t{-1} : std::int8_t{+1};
+        const auto bits = static_cast<std::uint32_t>(r.whole());
+        route.track_end = (bits & track_end) != 0;
+        route.diverging = (bits & diverging) != 0;
+        route.wrong_track = (bits & wrong_track) != 0;
+        route.dead_end = (bits & dead_end) != 0;
+        route.behind_signal = (bits & behind_signal) != 0;
+        route.beyond_entry = (bits & beyond_entry) != 0;
+        if (!r.ok || kind < 0 || kind > 1 || cls < 0 || cls > 2 || route.start == SignalId::none || route.station == StationId::none) return bad("route", i);
+        route.kind = static_cast<RouteKind>(kind);
+        route.cls = static_cast<RouteClass>(cls);
+        if (!route.beyond_entry) in.stations[ix(route.station)].routes.push_back(static_cast<RouteId>(i));
+        in.routes.push_back(std::move(route));
+    }
     in.finish();
+    if (auto error = read_author(root, in); !error.empty()) return error;
+    if (auto error = read_humps(root, in); !error.empty()) return error;
+    if (auto error = read_groups(root, in); !error.empty()) return error;
     out = std::move(infra);
     return {};
 }

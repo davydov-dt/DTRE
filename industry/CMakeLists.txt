@@ -7,7 +7,9 @@ add_library(openrts_industry STATIC
     src/industries.cpp
     src/destination.cpp
     src/destinations.cpp
-    src/load.cpp)
+    src/load.cpp
+    src/stores.cpp
+    src/works.cpp)
 openrts_configure_target(openrts_industry)
 target_link_libraries(openrts_industry PUBLIC openrts_simulation openrts_assets openrts_formats openrts_core
-                                       PRIVATE openrts_signalling_derive)
+                                       PRIVATE openrts_signalling_derive openrts_text)

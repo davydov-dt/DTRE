@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/project/build.hpp>
 #include <openrts/project/files.hpp>
 #include <openrts/project/references.hpp>
@@ -7,6 +11,7 @@
 #include <openrts/project/walk.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -17,6 +22,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include <openrts/assets/block_model.hpp>
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/prefab.hpp>
@@ -38,6 +44,8 @@
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/shape_description.hpp>
 #include <openrts/formats/shape_file.hpp>
+#include <openrts/formats/png_file.hpp>
+#include <openrts/project/block_models.hpp>
 #include <openrts/project/materials.hpp>
 #include <openrts/track/components.hpp>
 #include <openrts/ui/text.hpp>
@@ -335,6 +343,9 @@ struct Job {
 
 // The project's prefabs as its scenes are built with them: each file read
 // once, whichever thread is the first to need it.
+// Whether a scene's file may have a block (a word most have nowhere).
+bool names_a_block(const std::string_view text) { return text.find("\"Block\"") != std::string_view::npos; }
+
 class Prefabs {
 public:
     explicit Prefabs(fs::path content)
@@ -354,6 +365,14 @@ public:
         const std::lock_guard lock(mutex_);
         for (const auto& [name, path] : used) key.add(std::string_view(name)).add(file(path).hash);
     }
+    // Whether one of them, or one inside it, has a block.
+    [[nodiscard]] bool with_blocks(const std::set<std::string>& named) {
+        std::set<std::string> used;
+        for (const auto& path : named)
+            for (const auto& one : get(path)->uses) used.insert(one);
+        const std::lock_guard lock(mutex_);
+        return std::any_of(used.begin(), used.end(), [&](const std::string& path) { return file(path).blocks; });
+    }
 
 private:
     struct File {
@@ -361,6 +380,7 @@ private:
         bool missing = false;
         std::string error;
         core::Hash128 hash{};
+        bool blocks = false;
     };
 
     const File& file(const std::string& path) {
@@ -372,6 +392,7 @@ private:
         const auto read = scene::prefab_file(relative) ? read_file_text(content_ / from_utf8(relative)) : FileText{};
         if (read.text) {
             out.hash = core::hash128(*read.text);
+            out.blocks = names_a_block(*read.text);
             auto loaded = scene::load_scene(*read.text, assets::world_registry());
             if (loaded.ok()) out.scene = std::move(loaded.scene);
             else out.error = loaded.error;
@@ -510,6 +531,16 @@ std::optional<ImportSettings> parse_import_settings(const std::string_view text,
         } else if (key == "on_ground") {
             if (!value.is_boolean()) return bad(value, "on_ground: true or false expected");
             s.on_ground = value.boolean;
+        } else if (key == "mast") {
+            const auto point = [&](const char* name) -> std::optional<std::array<double, 2>> {
+                const auto* at = value.is_object() ? value.find(name) : nullptr;
+                if (!at || !at->is_array() || at->items.size() != 2 || !at->items[0].is_number() || !at->items[1].is_number() || !(at->items[1].number > 0.0)) return std::nullopt;
+                return std::array{at->items[0].number, at->items[1].number};
+            };
+            const auto messenger = point("messenger"), contact = point("contact");
+            if (!messenger || !contact) return bad(value, "mast: { messenger: [m, m], contact: [m, m] } expected, the heights over 0");
+            s.mast_messenger = *messenger;
+            s.mast_contact = *contact;
         } else if (key == "max_size") {
             if (!value.is_number() || value.number < 0) return bad(value, "max_size: a size in texels expected");
             s.max_size = static_cast<std::uint32_t>(value.number);
@@ -530,6 +561,12 @@ std::optional<ImportSettings> parse_import_settings(const std::string_view text,
     return s;
 }
 
+std::string import_mast_text(const std::array<double, 2>& messenger, const std::array<double, 2>& contact) {
+    std::ostringstream out;
+    out << "{ messenger: [" << messenger[0] << ", " << messenger[1] << "], contact: [" << contact[0] << ", " << contact[1] << "] }";
+    return out.str();
+}
+
 std::string import_settings_text(const ImportSettings& s) {
     std::ostringstream out;
     const auto say = [&](const char* key, const auto& value) { out << "  " << key << ": " << value << ",\n"; };
@@ -542,6 +579,7 @@ std::string import_settings_text(const ImportSettings& s) {
     if (s.scale != 1.0f) say("scale", s.scale);
     if (s.on_ground) say("on_ground", "true");
     if (s.two_sided) say("two_sided", "true");
+    if (s.mast_contact[1] > 0.0 && s.mast_messenger[1] > 0.0) say("mast", import_mast_text(s.mast_messenger, s.mast_contact));
     if (!s.mirror_z) say("mirror_z", "false");
     if (!s.lod_distances.empty()) {
         out << "  lod_distances: [";
@@ -590,6 +628,13 @@ bool write_file_atomically(const fs::path& file, const std::string_view bytes, c
         return false;
     }
     fs::rename(temporary, file, ec);
+    // The game reads the old one this moment (a tile streamed in while the
+    // route is built): Windows gives its place when it is closed.
+    std::error_code there;
+    for (int tries = 0; ec && tries < 10 && fs::is_regular_file(file, there); ++tries) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        fs::rename(temporary, file, ec);
+    }
     if (ec) {
         fs::remove(temporary, ec);
         return false;
@@ -999,10 +1044,10 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
         }
         // A file a model's importer looked for, or a place where it would
         // find an image before the one it has; a shared material a model's
-        // material file names.
-        const auto old = job.rule == Rule::model || job.rule == Rule::material ? db.entries.find(shown_name(job.source)) : db.entries.end();
+        // material file, or a scene's block, names.
+        const auto old = job.rule == Rule::model || job.rule == Rule::material || job.rule == Rule::scene ? db.entries.find(shown_name(job.source)) : db.entries.end();
         if (old == db.entries.end()) return false;
-        const auto folder = folder_of(job.source.path);
+        const auto folder = job.rule == Rule::scene ? std::string() : folder_of(job.source.path);
         bool hit = false;
         const auto look = [&](const std::string_view file) {
             const auto name = under_content(folder, file);
@@ -1023,7 +1068,8 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
     Prefabs prefabs(content);
     std::vector<Result> results(wanted.size());
     std::atomic<std::size_t> next{0}, done{0};
-    std::mutex progress_mutex;
+    std::mutex progress_mutex, plain_picture_mutex;
+    bool plain_picture_written = false;
     const auto run = [&](const Job& job) -> Result {
         Result r;
         r.state.source = job.source;
@@ -1064,10 +1110,12 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
         fs::path description;
         const auto model_kind = job.rule == Rule::model ? assets::model_file(utf8(job.file.filename())) : assets::ModelFile::none;
         const bool imported_model = job.rule == Rule::model && model_kind != assets::ModelFile::msts;
-        const auto source_folder = folder_of(job.source.path);
+        // (A scene names its blocks' materials from Content/.)
+        const auto source_folder = job.rule == Rule::scene ? std::string() : folder_of(job.source.path);
         // A scene's (a prefab's) prefabs, its text read for them already.
         std::set<std::string> named;
         json5::ParseResult tree;
+        bool with_blocks = false;
         if (imported_model) {
             key.add(std::uint64_t{model_rule_version})
                 .add(std::string_view(assets::importer_name(model_kind)))
@@ -1109,6 +1157,11 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
                 tree = json5::parse(*bytes);
                 if (tree.ok()) named = prefabs_named(*tree.value);
                 if (!named.empty()) prefabs.add_to(key, named);
+            }
+            // Its blocks, a tile's: made into models.
+            if (in_route.starts_with("scenes/tiles/") && (names_a_block(*bytes) || (!named.empty() && prefabs.with_blocks(named)))) {
+                with_blocks = true;
+                key.add(std::uint64_t{block_rule_version}).add(std::uint64_t{assets::block_model_version}).add(std::uint64_t{assets::model_container_version});
             }
         } else if (job.rule == Rule::prefab) {
             prefabs.add_to(key, {job.source.path});
@@ -1155,8 +1208,9 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
         };
         const auto known = db.entries.find(shown_name(job.source));
         r.key = own_key;
-        if (imported_model || job.rule == Rule::material)
-            r.key = key_with(known != db.entries.end() ? known->second.beside : std::vector<Beside>{}, [&](const Beside& b) { return place_now(job.source.path, b); },
+        if (imported_model || job.rule == Rule::material || with_blocks)
+            r.key = key_with(known != db.entries.end() ? known->second.beside : std::vector<Beside>{},
+                             [&](const Beside& b) { return place_now(with_blocks ? std::string() : job.source.path, b); },
                              [&](const std::string& place) -> std::optional<core::Hash128> {
                                  const auto* file = beside_file(source_folder, place);
                                  const auto contents = file ? read_file(*file) : std::nullopt;
@@ -1444,6 +1498,48 @@ BuildReport build_project(const Project& project, const BuildOptions& options) {
                     if (!file.issues.empty())
                         note(std::to_string(file.issues.size()) + " notes on the signals' names, the first: " + track::track_build_issue_message(file.issues.front()));
                 }
+            }
+            // A tile's blocks: the models of them, in the scene as objects.
+            if (const auto tile = with_blocks ? assets::parse_tile_scene_name(utf8(job.file.filename())) : std::nullopt) {
+                auto merged = merge_blocks(*loaded.scene, tile->first, tile->second, read_beside);
+                for (const auto& look : merged.materials) r.beside.push_back({.file = look.name, .written = {}, .read = true, .found = look.found});
+                r.key = key_of_given();
+                const auto write_beside = [&](const std::string& name, const std::string& contents) {
+                    const auto file = report.output / from_utf8(name);
+                    fs::create_directories(file.parent_path(), ec);
+                    if (write_file_atomically(file, contents)) {
+                        more_outputs.push_back(name);
+                        return true;
+                    }
+                    r.state.state = SourceState::State::failed;
+                    r.state.message = name + ": cannot be written";
+                    return false;
+                };
+                for (auto& file : merged.files) {
+                    file.model.origin.source = lower(file.name);
+                    file.model.origin.key = r.key;
+                    if (!write_beside(file.name + ".orc", assets::write_container(assets::model_container(file.model)))) return r;
+                }
+                if (!merged.files.empty()) {
+                    // The plain faces' picture, one for the route.
+                    const std::lock_guard lock(plain_picture_mutex);
+                    const auto name = std::string(block_models_folder) + std::string(plain_block_image) + ".orc";
+                    if (plain_picture_written && fs::exists(report.output / from_utf8(name), ec)) {
+                        more_outputs.push_back(name);
+                    } else {
+                        const auto& plain = *assets::plain_block_picture();
+                        auto texture = assets::import_image(formats::encode_png(plain.width, plain.height, plain.pixels), ".png");
+                        texture.origin.source = lower(name.substr(0, name.size() - 4));
+                        if (!write_beside(name, assets::write_container(assets::texture_container(texture)))) return r;
+                        plain_picture_written = true;
+                    }
+                }
+                const auto note = [&](const std::string& text) { r.state.message += (r.state.message.empty() ? "" : "; ") + text; };
+                for (const auto& look : merged.materials) {
+                    if (!look.found) note("the material " + look.name + " of a figure is not there: its faces are plain");
+                    else if (!look.error.empty()) note(look.error);
+                }
+                if (!merged.empty.empty()) note(std::to_string(merged.empty.size()) + " figures with nothing in them, the first: " + merged.empty.front());
             }
             const auto built = scene::build_scene(*loaded.scene);
             assets::Container c;

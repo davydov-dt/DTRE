@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The body of fn mod_shade(in: ModInput) -> vec4<f32> (docs/mods-api.md
 // §1.17). in.params[0].x: the strength, 0..1 (the mod's setting).
 // A soft blur across: 5 reads a pixel, 16 at most.

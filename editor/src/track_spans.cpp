@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The Track objects tool's platforms, sidings and level crossings
 // (docs/editor.md stage 5, part 4): placed by a click on the track, the
 // chosen one's values, a platform's or siding's span drawn along the track;

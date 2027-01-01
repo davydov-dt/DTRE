@@ -1,0 +1,31 @@
+// An example mod for docs/mods-api.md §1.21, the module `anim` (built
+// 2026-12-31): a model with bones of the mod's own and its animation graph.
+// It runs now (openrts-server --mod water_crane, the mod in
+// MODS_OPENRTS/water_crane; in single player from MODS_OPENRTS too).
+//
+// server/main.luau puts a water crane, a world object, where the settings
+// say; components/Crane.luau is its component ("water_crane/Crane"): the
+// server turns the crane out over the track while a train stands beside it,
+// each player's game plays that by models/crane.animgraph.json5.
+// The model was made by openRTS's tools/mods/make_water_crane.py.
+{
+  id: "water_crane",
+  name: "Гидроколонка",
+  version: "1.0.0",
+  api: "1.0",
+  description: "Гидроколонка у пути: поворачивается к остановившемуся поезду, рукав качается на ветру. Пример модуля anim: своя модель с костями и свой граф анимации.",
+  license: "GPL-3.0-or-later",
+
+  // Shown to the server's admin before the mod runs.
+  //   world: the world's objects (world.Create)
+  permissions: ["world"],
+
+  // MOD.Settings.X, .Y, .Z, .Heading, .Reach in Luau.
+  settings: {
+    x: { default: 0, label: "Место: X (м маршрута, на восток)" },
+    y: { default: 0, label: "Место: Y (м, высота)" },
+    z: { default: 0, label: "Место: Z (м маршрута, на север)" },
+    heading: { default: 0, label: "Поворот, градусы", min: 0, max: 360 },
+    reach: { default: 30, label: "Поворачивается к поезду ближе, м", min: 5, max: 500 },
+  },
+}

@@ -1,0 +1,10 @@
+// The interlocking's corrections for Kuban_RTS (docs/native-signalling-implementation.md,
+// "Trap switches"): the safety and catch dead ends the map names in its track labels, those with no
+// signal out of them. With one it is a siding to draw out onto, and its switch an ordinary one (a
+// dispatcher among the testers, 2026-12-30). By the switch's junction in the world ("tile x,tile z,uid").
+{
+  trap_switches: {
+    // Track 31, «улавливающий тупик».
+    "Тимашевский обход": ["-4519,14587,7945"],
+  },
+}

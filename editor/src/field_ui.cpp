@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "field_ui.hpp"
 
 #include <openrts/editor/host.hpp>
@@ -357,16 +361,28 @@ bool take_back_button(const bool beside) {
     return ImGui::SmallButton(look::label(look::Icon::undo, tr("Revert")).c_str());
 }
 
-bool edit_members(const reflect::TypeInfo& type, const std::span<void* const> objects, const FieldOptions& options) {
-    if (objects.empty()) return false;
+bool begin_fields(const char* id) {
     // The line between the columns only while it is dragged: the labels
     // and the fields stand in two even columns without it.
-    if (!ImGui::BeginTable("##fields", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoBordersInBodyUntilResize))
+    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoBordersInBodyUntilResize))
         return false;
     ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthStretch, 0.42f);
     ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch, 0.58f);
+    return true;
+}
+
+void end_fields() { ImGui::EndTable(); }
+
+void field_row(const std::string& label, const std::string& unit, const FieldOptions& options) { row_label(label, unit, options); }
+
+bool edit_field(const reflect::Member& member, const std::span<void* const> addresses, const FieldOptions& options) {
+    return edit_value(member.type, addresses, label_of(member), member.meta, options, 0);
+}
+
+bool edit_members(const reflect::TypeInfo& type, const std::span<void* const> objects, const FieldOptions& options) {
+    if (objects.empty() || !begin_fields()) return false;
     const bool changed = edit_structure(type, objects, options, 0);
-    ImGui::EndTable();
+    end_fields();
     return changed;
 }
 

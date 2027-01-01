@@ -124,7 +124,8 @@ map with no factor anywhere takes 1; without a map nothing glows.
 | `shadow_mode` | `"auto"`, `"opaque"`, `"mask"`, `"transmission"`, `"none"` | how it casts the shadows by rays (below) |
 | `shadow_transmission` | [r, g, b], 0..1 | `transmission`'s light let by (0.8 grey by default) |
 | `alpha_mode` | `"opaque"`, `"mask"`, `"blend"` | solid, cut out or see-through (below); without it as RTS's data has it |
-| `double_sided`, `wet` | | read, not applied yet (a warning says so) |
+| `wet` | true, false | `false`: the rain never wets it; `true`: it gets wet as any surface though it reflects nothing itself; without it by the common rule ([Wet surfaces](experimental-effects.md#wet-surfaces)) |
+| `double_sided` | | read, not applied yet (a warning says so) |
 
 Files are relative to the material file's folder (no absolute paths, no
 drive letters), PNG or ACE. An unknown key, a value out of range or of the
@@ -555,7 +556,6 @@ less than 5 % of what is cut away is left as it is.
 ## Not yet
 
 - `double_sided` (the pipelines are RTS's).
-- Wetness (`wet`): the rain's darkening and gloss.
 - DDS maps (an ACE of openRTS's block formats is read, `docs/reverse/ace.md`).
 - Materials of transfers and forests; the ground's height and snow maps.
 - glTF back into a shape (export only).

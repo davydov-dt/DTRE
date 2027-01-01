@@ -1,4 +1,8 @@
-﻿#include <openrts/simulation/track_traveller.hpp>
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include <openrts/simulation/track_traveller.hpp>
 
 #include <algorithm>
 #include <cmath>

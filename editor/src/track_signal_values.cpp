@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The Track objects tool's signals: what RTS keeps of each (docs/editor.md,
 // 2026-12-28): its letter, UnitFlags and DefaultAspect (the route
 // database's SignalUnit), its sigcfg.dat shape and its heads' types, the
@@ -559,6 +563,7 @@ void TrackObjectTools::signals_ui(const std::vector<ObjectKey>& keys) {
     if (ahead) signal_values_ui(keys, false, true);
     if (ahead && behind) look::section(tr("Its heads the other way"));
     if (behind) signal_values_ui(keys, true, !ahead);
+    if (one && signal_ui) signal_ui(key);
     // Where it stands.
     if (one) {
         ImGui::Spacing();

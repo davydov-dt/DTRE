@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The canonical form of the interlocking's state and commands
@@ -17,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace openrts::signalling {
 
@@ -187,8 +192,20 @@ namespace openrts::signalling {
 // ends as before.
 // Rules 25 (2026-12-29): the trap switches (Switch::trap): the normal position into the dead end, no route there, back to
 // it by themselves (rules 1 to 24: switches like any other). A line with none, the made-up one among them, ends as before.
+// Rules 26 (2026-12-31): a depot's place after a hyphen is its station's park, and a station ends at its author's marker
+// of an access track; receptions over switches behind a signal that faces them, as the route's database has them. A
+// line with none, the made-up one among them, ends as before.
+// Rules 27 (2026-12-31): the semi-automatic block (state.hpp, LineBlock): a departure by the neighbour's consent, one
+// train between the stations, the stretch closed until its arrival is given; its distant signals burn both ways (rules 1
+// to 26: a stretch like one with an automatic block, its direction changed by a consent). A line with none, the made-up
+// one among them, ends as before.
 inline constexpr int format_version = 3;
-inline constexpr int rules_version = 25;
+// Rules 28 (2026-12-31): a trap switch of a track that joins a route's way is the route's flank one: thrown into its
+// dead end with it, kept there while the route's section it protects is locked, and a route or a directive that needs it
+// otherwise is refused (flanks.hpp; rules 27: only the other switch of a crossover was). And past a joint with a signal
+// that stands nearer to a switch than its two ways are clear of one another (Infrastructure::tight) nothing may stand
+// when a route is set by the switch's other way. A line with neither, the made-up one among them, ends as before.
+inline constexpr int rules_version = 28;
 
 [[nodiscard]] core::json5::Value state_value(const State& state, const Infrastructure& infra);
 // Empty on success, else what is wrong.
@@ -201,12 +218,18 @@ inline constexpr int rules_version = 25;
 // Reads it, finds the routes and finishes it (its hash is then the sender's, or the two
 // programs differ). The error; empty when `out` is the infrastructure.
 [[nodiscard]] std::string infrastructure_from(const core::json5::Value& value, std::shared_ptr<Infrastructure>& out);
+// The same with its routes and the links found with them (a test made of a case, signal_test.hpp): it is read again as
+// it stands, whatever way a later program derives a station and finds its routes.
+[[nodiscard]] core::json5::Value infrastructure_whole_value(const Infrastructure& infra);
+[[nodiscard]] std::string infrastructure_whole_from(const core::json5::Value& value, std::shared_ptr<Infrastructure>& out);
 
 // The text of a canonical value: one object a line where objects hold objects.
 [[nodiscard]] std::string canonical_text(const core::json5::Value& value);
 // xxh3-128 of a text, 32 hex digits.
 [[nodiscard]] std::string hash_text(std::string_view text);
 [[nodiscard]] std::string state_hash(const State& state, const Infrastructure& infra);
+// The lines of two canonical texts that differ: "- " what was, "+ " what is.
+[[nodiscard]] std::vector<std::string> text_difference(const std::string& before, const std::string& after, std::size_t limit = 40);
 
 // A command as a recording's line holds it: its objects by key.
 [[nodiscard]] core::json5::Value command_value(const Command& command, const Infrastructure& infra);

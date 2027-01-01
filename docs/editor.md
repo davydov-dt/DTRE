@@ -7,7 +7,7 @@ objects (2026-12-08); 3.2, the terrain tile's format and the height
 sampler (2026-12-09) and its CDLOD renderer (2026-12-11); 3.3, the
 terrain tools, 3.4, the map overlays, and 3.5, the terrain converter
 (2026-12-18); stage 4, parts 1–7, and stage 5, parts 1–5 (2026-12-18); stage 6's
-prefabs (2026-12-25); the rest of stages 6–8 and
+prefabs (2026-12-25); the signalling's author level (2026-12-31); the rest of stages 6–8 and
 the acceptance test planned (2026-12-20). Each has "Built" under it. The order in which openRTS's
 map editor is built, on the design in `scene.md` (objects and components,
 scenes in JSON5) and `assets.md` (assets, importing, building). Each stage
@@ -110,7 +110,9 @@ looked at and given what the F12 inspector does.
   rate, the picture's corner the game's.
 - The editor always runs with the HDR frame. A material view chosen in
   the old renderer turns the new one on (said in the log; F10 turns it
-  back); only on OpenGL it cannot, and the View menu says so.
+  back); only on OpenGL it cannot, and the View menu says so. On OpenGL
+  the editor draws without MSAA: the marks on the ground read the depth,
+  and a multisampled one cannot be read there.
 - The chosen lamp's gizmo is the toolbar's: Moving (W) for its arrows,
   Turning (E) for its rings, World/Local beside them; the F12 inspector's
   small "Tools" window is not shown in the editor. The Play tab has none of
@@ -602,7 +604,7 @@ length and cut step from the model's description.
   project.json5   name, route id, first tile, mounts (ORTSAddMountRoutePath), where to build, converted_from, folders for dropped files by type, new_ground
   Scenes/         route.scene.json5, tiles/<x>_<z>.scene.json5, (stage 4) track.scene.json5
   Content/        what ROUTES/<id>/ holds: SHAPES, TEXTURES (+seasons/NIGHT), TERRTEX, ENVFILES, SOUND, MATERIALS,
-                  own Models/, Textures/, raw MSTS data (TDB, tsection.dat, sigcfg/sigscr, PATHS, ACTIVITIES, TILES …)
+                  own Models/, Textures/, Ground/ (the ground's covers, 3.3), raw MSTS data (TDB, tsection.dat, sigcfg/sigscr, PATHS, ACTIVITIES, TILES …)
   Trains/         the project's consists and its cars' data, in folders as the game's TRAINS ("The project's consists and cars", below)
   Terrain/        stage 3        Overlays/  the editor's only
   Trash/          removed tiles' files (3.3), not built
@@ -613,7 +615,8 @@ length and cut step from the model's description.
 differ from the default.
 - Textures: colour or data, compression, mipmaps, largest size.
 - Models: scale, axes, tangents, LOD distances; an OBJ's or an FBX's
-  unit and which way is up (3.1).
+  unit and which way is up (3.1); a contact line's mast's points (`mast:
+  { messenger: [m, m], contact: [m, m] }`, part 9 of the track).
 - Sounds: loops, 3D.
 
 **Building:** Ctrl+B in the editor, `openrts-build <project>`, or
@@ -1168,8 +1171,9 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
     metallic-roughness (and the older specular-glossiness) as the model's
     own PBR layer, the base colour texture drawn; a glass seen through by
     its transmission is blended; a double-sided material's triangles drawn
-    from behind too; a skinned mesh as it stands; translation and rotation
-    animations at 30 frames a second. Tangents are made by MikkTSpace as
+    from behind too; a skeleton with its weights and clips (`animation.md`;
+    a placed object stands at rest, a mod's plays); translation and rotation
+    animations of nodes at 30 frames a second. Tangents are made by MikkTSpace as
     for every model.
   - **Textures' places:** each by its uv set and its shift, turn and tiling
     (`KHR_texture_transform`), two ways of laying on one material: the
@@ -1181,8 +1185,8 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
     map of either (glTF's numbers where a file says nothing) is taken as
     matte: openRTS's metals only reflect the sky, and such a model was
     black in its shade.
-  - left out with a warning: morph targets, scale animation, a skeleton's
-    movement. A file that needs Draco's or meshopt's compression, or an
+  - left out with a warning: morph targets, scale animation of nodes (a
+    skeleton's is kept). A file that needs Draco's or meshopt's compression, or an
     extension openRTS cannot do without, is refused, the extension named.
   - Z is mirrored and the winding reversed (`mirror_z: false` in its
     `.import.json5` keeps the axes as they are).
@@ -1239,7 +1243,8 @@ Built 2026-12-09 as shared lamps, a prefab's (the user's choice): see
     in the interface's language. `openrts.model_import` spoils and cuts
     files of each: OBJ and its `.mtl`, binary and text FBX, `.glb`, `.gltf`
     and its `.bin`; `openrts.bmp_tga` does the same to BMP and TGA.
-  - Not taken: skeletons' movement, morph targets, cameras and lights;
+  - Not taken: an FBX's skeletons' movement (a glTF's is, `animation.md`),
+    morph targets, cameras and lights;
     several images layered on one material (one is drawn).
   - Checked on one wagon written by Blender 5.3 as OBJ, FBX, glTF and
     GLB: the same sizes, sides, nodes and materials.
@@ -1859,6 +1864,37 @@ with it). Before, new tiles came only from a heightmap's import.
   tiles there, the removed ones gone, the trash listed, put back refused
   over a made tile, then put back after removing it (the converted tile's
   `.t` and `_y.raw` back in `Content/TILES`); delete for good.
+
+**Built 2026-12-31 (covers, the first ground):**
+- **The covers' folder**, `Content/Ground` (`Project::ground()`, the drop
+  folder `ground`), made with a project; an older project gets it with its
+  first cover. A picture put there is a cover at once: its
+  `<name>.material.json5` is written beside it (the picture, roughness
+  0.9, no metal) and built; a set by its names (`moss_color.png`,
+  `moss_normal.png`) is one cover. PNG, JPG, TGA, BMP, ACE.
+- **The Paint brush** (`editor/ground_covers.*`) shows what it paints
+  with: the cover's picture, name and metres a repeat, then the covers
+  as tiles: the folder's, TERRTEX's materials, those the ground has from
+  elsewhere, all the project's materials by a tick box. "Add a
+  picture..." or pictures let go on the window (or on the picture of the
+  world while painting) are copied into the folder: one step of the undo.
+  A material dragged from the Materials window is taken too. The tool's
+  line names the cover.
+- **"Fill tile X, Z"** covers the tile in the middle of the view (looking
+  far off, the one the camera is over) all over, one step; its heights,
+  water and holes stay; its edge is drawn green while the button is under
+  the mouse.
+- **A new project's ground** is no longer empty: its start tile flat under
+  a grid drawn by the program (`Ground/grid.*`: squares of 10 m, lines
+  each metre), the same grid `new_ground` for "Add ground". Relief from
+  geodata takes the place of that tile while nothing was done to it.
+  Older projects are not touched.
+- **MCP:** `terrain_covers` (the list; `add`, `choose`, `all`),
+  `terrain_fill` (a tile, a cover, its repeat). Tests:
+  `editor_ground_covers`.
+- A layer's own roughness and occlusion maps are not read by the ground
+  (its shader takes the colour, the normals and one packed ORM map), so a
+  set's separate ones are left out.
 
 ### 3.4 Map overlays (the editor's only, never built into a route)
 
@@ -3773,6 +3809,36 @@ the ground):**
   where it was put when the others are placed again ("Back to its own
   place" lets it go). Each change is one step of the undo. With another
   tool on, it is shown whole along its wires, not in a box.
+- **Masts by hand** (built 2026-12-31): over the list of the lines stand
+  "A stretch", "A mast" and "Hang the wires".
+  - "A mast": a click beside the track places one there, on the cursor's
+    side, at the distance from the axis set in the window (farther off
+    behind a platform and clear of a track beside; red, with why, where
+    there is no room). It stands with its bracket and carries no wires.
+    Over a finished stretch it goes into it, the wires over it; with Ctrl
+    it stands apart.
+  - "Hang the wires": the masts clicked in turn, up to 100 m apart, along
+    the rails; each click after the first is a step of the undo. A mast
+    alone and a stretch's end take the wires; two stretches joined so are
+    one, with the longer one's settings and name. Esc ends it.
+  - They are one stretch then, as any other: `TrackCatenary` with one mast
+    is a mast alone. Masts by hand are not placed again by the settings,
+    and each moves alone, an end too (by up to 100 m from its neighbour).
+    At the end of such a stretch the wires end on the bracket; "The wires
+    end on its bracket" taken off brings them down to the mast, with its
+    stays, as at a laid stretch's end.
+  - A chosen mast of any stretch: "Take it out" (it stands alone, the
+    wires close up), "Delete the mast" (the Delete key too), and a model
+    of its own instead of the line's.
+- **The points of a mast's model** (built 2026-12-31): where the messenger
+  and the contact wire are fixed on it, metres from the mast's axis
+  towards the track and over the rail heads. Ticked in the window and in
+  the model's import card, they are four numbers, and two dots on the
+  chosen mast, dragged in the picture. They are kept beside the model
+  (`mast` in its `.import.json5`, 2.3) and go to every line with it; the
+  line keeps a copy for the build. Without them the wires are where
+  openRTS's bracket would have them, as before. openRTS's own mast shows
+  its two dots at once.
 - **The wires**: the contact wire runs straight between the masts, pulled
   0.3 m aside in turn on the straight, 0.4 m to the outside in a curve;
   the messenger over it hangs in a parabola, a dropper at most every
@@ -3795,11 +3861,15 @@ the ground):**
   database would leave the tracks without a stretch dead.
 - **The Problems list** (the kind "Contact lines"): a mast or a span
   without rails, a mast nearer than 3.1 m to a track, a span longer than
-  the curve lets it be.
+  the curve lets it be, a contact wire more than half a metre off the
+  track's middle by its model's points.
 - **MCP:** `contact_lines` (each with its settings, problems, masts),
   `contact_line_draw` (`start`, `end`, settings), `contact_line_edit`
   (settings, ends, `again`), `contact_line_mast` (`place`, `side`, `away`,
-  `free`); deleted as any object (`objects_edit`).
+  `free`, `model`, `mast_turn`, `brackets`, `on_bracket`, `take_out`,
+  `delete`), `contact_mast_place` (one mast, into the stretch over it or
+  `alone`), `contact_line_hang` (`masts` in turn), `contact_mast_points` (a
+  model's points); deleted as any object (`objects_edit`).
 - **Not done**: gantries and flexible cross-spans; overlaps between two
   stretches and neutral sections; points' crossing wires. Wires of a
   converted route are its models as before: nothing is drawn from
@@ -3808,8 +3878,9 @@ the ground):**
   over tiles' borders, what the renderer makes of them) and
   `editor_catenary` (a stretch past a platform, a turnout and a crossing;
   two and three tracks abreast; refusals; settings, a mast, an end,
-  undone and redone to the byte; the rails moved and taken away; MCP;
-  built: current under the wire, none past its end; the project's own
+  undone and redone to the byte; masts by hand placed, hung, joined, taken
+  out, put in, deleted, by the mouse too; a model's points; the rails
+  moved and taken away; MCP; built: current under the wire, none past its end; the project's own
   files left alone).
 
 **Built 2026-12-28, part 10 (a signal's RTS values):**
@@ -3875,6 +3946,159 @@ the ground):**
   the rest byte for byte), `editor_signal` (the window, the undo, MCP,
   Problems), `track_scene` with a content root (every installed route's
   units there and back).
+
+## Signalling: the author's level (built 2026-12-31)
+
+The interlocking works from the track and the signals alone
+(`native-signalling-implementation.md`, "The derivation"). Here its author
+sees what it made of the map, is asked what it could not tell, and tries
+the lights out. It is one window, "Signalling" (menu "Route" > "Build the
+signalling", `show_window` `signalling`), docked beside the Log. Sections,
+flank switches, route tables, speeds, bans open in the same window on their
+wish: "Signalling: in detail" below. For map authors in plain words:
+`plain/map-signalling.md`.
+
+**"Build the signalling".**
+- The same line as the server makes of the built route
+  (`signalling/route/*`, `build_route_line`), of the track scene as it is
+  now, unsaved edits in it. The project's build is not needed for it; the
+  installed route shown by the game is, as for every tool of the track.
+- It is made on a thread of its own: the window goes on, "Cancel" ends it
+  (a diagram being drawn too). After the first time it follows the map by
+  itself, 0.4 s after the last change of the track, an answer at once.
+- What is made again: the route's graph (stations, routes, blocks), whole,
+  as it is quick; the diagrams, nine tenths of the work, only of the
+  station being checked, and only when that station changed
+  (`LineExtras::drawn`).
+
+| Route | Stations, routes | The graph | One station changed | Every diagram |
+| --- | --- | --- | --- | --- |
+| Kuban | 14, 3014 | 0.15 s | 0.12 s | 1.2 s |
+| Pavlovsk | 28, 5212 | 0.20 s | 0.20 s | 4.8 s |
+| Novokuznetsk | 42, 9177 | 0.49 s | 0.32 s | 5.9 s |
+| Uspensk | 28, 4638 | 0.13 s | 0.13 s | 11.7 s |
+
+  One station's diagram: 0.1 to 1.6 s, the largest (Uspensk's Успенская)
+  10 s. In the editor on Kuban: 0.2 s on its thread; the window's own share is
+  under 15 ms, and the track's build, which every change of the track costs
+  already (56 ms). Memory: 50 MB more.
+
+**The list.** On the left the stations and stretches with the number of
+their questions, on the right the questions, a row each: what, where, the
+answers, the proposed one first and marked. A click on a row takes the
+camera there and chooses the signal. "Does not matter" sets a question
+aside ("Set aside: N", "Ask again").
+
+| Question | The answers |
+| --- | --- |
+| a signal with no letter | the next free one of the station: "Name it Н3" (none for a signal of a stretch: its number is its kilometre's) |
+| what is the signal for | the purposes; what openRTS holds it for first |
+| no route leads from a signal | it is not in the signalling |
+| a track with no number | the next free number |
+| a station made by its platforms, its tracks without numbers | a number; or a siding's name put on the track |
+| the station ends with no entry signal | — |
+| what is the block of a stretch | automatic, semi-automatic (four aspects, by the cab signal alone: in the Inspector) |
+| does each track carry one way only | one way, both ways |
+| too many ways between two signals | the row says how many were left out |
+| the map has changed under an edit | keep mine, take the found one |
+
+  Heads whose lamps are under the ground, as the maps' hidden helpers have
+  them, are no signals to ask about, nor are those of level crossings.
+
+**The author's edits** go into the project's `Content/signalling.json5`
+(`signalling-file.md`) with the next save, and into the autosave; letters
+and tracks' numbers are the map's own, in the track scene.
+- Each is `{ set, was }`: what the author set and what openRTS had derived.
+  Building again never takes an edit off. When the derived value is
+  another one by then, the edit is held, not applied, and is a question.
+- In the editor an edit belongs to the signal's object: a signal moved,
+  into another tile too, keeps its edit, a deleted one brought back has it
+  again. One whose signal is gone when the file is read is a question.
+- Undo and redo are the editor's own, together with the objects'.
+- What the file holds besides (zones, other words, comments) stays as it
+  was. A file that does not read is not written over: the window says so.
+
+**A signal in the Inspector.** Its card, "Signal", is the first: the letter
+(two for a signal facing both ways), and under "In the signalling" the
+purpose, the block of its stretch and, with two tracks or more, how trains
+run on each. By each value: "found by the map", "by default" or "set by
+hand", there with "Take the found one: …".
+
+**"Check the lights"** (a station's button).
+- A click on a signal, then on a track, in the world or on the diagram: the
+  route is set in an interlocking of its own (`signal_trial.hpp`), a train
+  stands as many free blocks past the signal as "Free ahead: 0 1 2 3" says,
+  and the masts in the world burn as in the game: through
+  `server/src/signalling_lights.cpp`, the pick of the lamps the server uses.
+- Above the diagram: what the signal shows and by what ("in, over a
+  diverging switch, the next signal is open"). A mast without such lamps:
+  "The mast has no such lamps, it burns: …".
+- The diagram is the consoles' (`diagram/`), its clicks too.
+- Esc, "Back to the questions", another project: the game's own lights
+  come back.
+
+**MCP:** `signalling_build`, `signalling_questions` (`go_to`),
+`signalling_answer`, `signalling_edit` (purpose, letter, block, one way),
+`signalling_check`; `show_window` `signalling`.
+
+**Not done:**
+- the console's simulator on the unsaved map ("sit at the console"): build
+  the route and run `openrts-arm --sim --route <id>`;
+- a stretch's "no wire" is not hatched on the check's diagram;
+- the stations' names and borders, the sections' joints by hand;
+- signals left in the tiles, not in the track scene, cannot have edits;
+- a question set aside about a signal is asked again once the signal is
+  moved into another tile.
+
+Tests: `editor_signalling` (a line of two stations made from nothing by the
+editor's commands, its routes, the questions, twelve pictures of lamps on
+the masts, saved and opened again, a signal moved, a switch deleted, the
+conflict), `signalling_author` (with a game folder: each route's line from
+the diagrams of before is the one made from nothing), `signalling_file`.
+
+## Signalling: in detail (built 2026-12-31)
+
+What the interlocking made of a station, and the author's own values over
+it. The first screen stays as it was: a station chosen has one more button,
+"In detail" (`editor/src/signalling_details.cpp`). Esc goes back.
+
+| Page | What is on it |
+| --- | --- |
+| Routes | the table: on, from and to and through what, kind, switches, speed, automatic working; a search ("Н → 3", "9-", "shunting") and the kinds. Of the one chosen: its sections, length, what cannot be set together with it and why; "On the map", "Check the lights" |
+| Tracks and sections | what each is, switches, length, whom a track is for |
+
+"Everything" adds:
+
+| Page | What is on it |
+| --- | --- |
+| Routes | flank switches (found, by hand, offered and how many routes an offered one would keep out), what has to be free beside, the approach |
+| Tracks and sections | the codes in the rails |
+| What signals show | each signal's aspects with the next one closed, asking for less speed, open; the lamps the masts have not; the note on the map's own table of aspects |
+| Bans | "do not open, if…": the conditions from lists, the reason in the author's words |
+
+- **The author's edits**, one step of the undo each: a route on or off, its speed, a
+  flank switch added or taken off; whom a track is for, its codes; a ban. All
+  go into `signalling.json5` with `was` (`signalling-file.md`), and building
+  again never takes them off. What is by hand is blue, with "Take the found
+  values" by it.
+- **"Changed by hand: N"** under the questions, once there is one: the list of
+  all of them on the map, the way to each and back to the found value. An edit
+  the map has changed under is yellow there and a question.
+- **Layers** (the map and the diagram): the sections in their colours, those
+  occupied in "Check the lights", what the chosen route hangs on (its track, the
+  flank switches, what is beside, the approach). They are off in the plain
+  check until the details have been opened.
+- The station's diagram is in the window where there is room, else by its
+  button; a click on a section or a signal chooses it in the tables.
+- **A table of aspects of the map's own** (`aspects` in the file) is read,
+  checked and compared with openRTS's; it is not used: programs of a network
+  game with another table would show other lights.
+
+MCP: `signalling_station` (the pages; `go_to` takes the camera there), `signalling_rule` (a route's, a
+track's values, a ban), `signalling_edits` (all that is by hand; take one
+back). Tests: `editor_signalling` (every kind of edit made, undone, saved,
+opened again, a signal moved, a track renumbered, taken back),
+`signalling_own_rules`, `signalling_author`.
 
 ## Before stage 6: a small acceptance run (plan, 2026-12-20)
 
@@ -4704,7 +4928,8 @@ Still planned:
 **Built 2026-12-25, part 3 (the Track tool's aids: a ruler, a track
 beside, a curve between straights; players' suggestion, 2026-12-22):**
 
-- **Where:** three buttons in the Track window under its modes:
+- **Where:** three buttons in the Track window right under its modes,
+  above the library (below it until 2026-12-31, where they were not found):
   "Ruler", "Track beside", "Curve between straights". One is taken up at
   a time (a second press, another mode or Esc puts it down; Esc first
   drops what was begun). While one is, the clicks in the Edit picture
@@ -4760,7 +4985,8 @@ beside, a curve between straights; players' suggestion, 2026-12-22):**
   posts and crossings are kept by their metres from the start). The new track is one alignment from the one end to the other,
   joined to both; its heights run from the first's end to the second's,
   their grades kept at the ends (vertical curves of the Track window's
-  radius, less where there is little room); its cant is 0. Refused with
+  radius, less where there is little room); its outer rail's cant is the
+  window's, 0 unless set ("A curve in parts" below). Refused with
   the reason in the window: parallel straights, a place on a curve, one
   straight twice, a radius or transitions too long for the turn or for
   the straights, an end that is joined already. Shown before it is laid
@@ -4770,7 +4996,7 @@ beside, a curve between straights; players' suggestion, 2026-12-22):**
 - **MCP:** `track_measure` (from, to, snap; `show`: the ruler taken up
   with the two points), `track_beside` (from, to, gap, side, preview),
   `track_curve_between` (first, second, radius, transition,
-  transition_out, preview). A preview lays nothing; with the Track tool
+  transition_out, cant, in_parts, beside, beside_gap, preview). A preview lays nothing; with the Track tool
   chosen it is shown in the picture as after the clicks (Enter there
   lays it).
 - **Files:** `editor/src/track_aids.*`; `TrackTools::more_ui` (what the
@@ -4792,6 +5018,66 @@ beside, a curve between straights; players' suggestion, 2026-12-22):**
   at R 600 with transitions of 80 m between two straights 77 m and 127 m
   short of it (joined to both), then 1.94 km of second track 4.1 m
   beside (R 595.9, three points, 0.5 mm off).
+
+**Built 2026-12-31 (a curve in parts, its cant, a second track, moving
+track; players' suggestion):**
+
+- **Cant in "Curve between straights":** the field "Cant, mm". The outer
+  rail rises along the transitions and holds round the arc; the run-out
+  (mm a metre) is written beside it. The rules are the project's own for
+  alignments (`track_limits`): the greatest cant and the steepest
+  run-out; with no transitions there is nowhere for it to rise, said
+  before it is laid.
+- **The second track at once:** below, "Second track": none, left or
+  right, and the spacing in the curve. Only the sides are given where
+  both straights have free straights of a second track beside them; the
+  second arc is about the first one's centre, its radius and transitions
+  fitted to its own straights and shown. A line of several tracks
+  (`TrackBundle`) works as one straight: a curve is laid for each of its
+  tracks. All of it is one step of the undo. Once laid the window has "A
+  track beside this curve": "Track beside" with this curve taken whole.
+  The same button is on any curve's card.
+- **What a curve is made of:** the Inspector shows a drawn track's plan
+  as a strip and rows: straight, transition, arc, with their lengths,
+  radii and cant. A row (or a second click on the chosen curve in the
+  picture) chooses a part: it is lit, and its length, radius and cant are
+  edited apart. The part's start stays; the curve's end, if it moves,
+  parts from its neighbour, which is said.
+- **Taking apart and putting together:** "Take apart" makes several of
+  one alignment: straights, transitions and arcs, each an object of its
+  own joined to its neighbours. "Put together" makes one alignment of the
+  parts chosen in a row (or of the whole curve). Place, heading,
+  curvature, cant and height at the joints are the same: 0.1 mm in plan
+  and 0.05 mm of cant, else it is not done. Track objects, posts and
+  signals go to the part they stand on, their place in the world the
+  same. "Lay it in parts" in the curve's window does it as it is laid,
+  and is remembered. Old projects do not change: in the file these are
+  the same `TrackAlignment`.
+- **Move and Rotate:** the tools work with track and with the objects on
+  it as with ordinary objects (they had no arrows before). The arrows
+  stand on the track itself where it is seen. The turn is about the
+  vertical. Chosen track moves with what stands on it. A joint with a
+  neighbour not chosen parts: an orange ring at each and "Joints parted:
+  N" while dragging, and a line after; with a chosen neighbour it stays.
+  A free end that comes to another free end lands on it by the magnet (a
+  green ring, "Joints made: N"), its place and a small turn fitted; no
+  magnet with Ctrl. An object on the track moved by hand stays on the
+  track (within 10 m) with its offset. One movement is one step of the
+  undo, the joints with it.
+- **Scale** is not for track: there is one gauge. The tool's line says so.
+- **The chosen track** is outlined along its ballast, a line at each edge
+  and one across each end (the active one yellow, the others blue), not by
+  its model's box: of a line of several tracks and of a switch the edges
+  all round. Its points are as close as the curve asks; far off, where the
+  edges are one line, the axis alone (`editor/src/track_outline.*`).
+- **MCP:** `track_parts`, `track_part_edit`, `track_take_apart`,
+  `track_put_together`, `track_move` (objects, east, up, north, turn,
+  about, magnet).
+- **Files:** `track/parts.*` (an alignment's parts, put together and
+  taken apart without the editor), `editor/src/track_parts.*`,
+  `editor/src/track_move.*`, `editor/src/track_aids.*`.
+- **Checks:** `openrts.track_parts`, `openrts.editor_track_parts`,
+  `openrts.editor_track_aids`.
 
 **Built 2026-12-26, part 4 (roads):**
 
@@ -5007,6 +5293,78 @@ beside, a curve between straights; players' suggestion, 2026-12-22):**
   points, gates, a hill and a road under it, the track moved, the built
   route, MCP).
 
+**Built 2026-12-31 (figures):**
+
+- **Create → Figure:** a cube, a plane, a wedge, a cylinder, a sphere,
+  stairs. It follows the mouse over the ground and the other figures; a
+  click puts it, Shift puts one more, Esc puts it away. Afterwards it is an
+  object like any other: chosen, moved, turned, copied, put into a prefab,
+  undone.
+- **The size** is in metres, never a scale, so a picture is not stretched:
+  the fields of the Inspector's "Figure" card, or the small squares at the
+  figure's sides in the Select and the Scale tool (Ctrl turns the snapping
+  round). The other side and the pictures stay where they are. The gizmo of
+  the Scale tool is left for groups and models.
+- **The material** is one of the project's own (3.1): dragged from the
+  "Materials" window onto a face (Ctrl: onto the whole figure), or chosen in
+  the card for the face chosen with one more click on it. A picture lies by
+  metres: how many one covers, its shift and its turn; "Fit to the face"
+  lays it once over the whole face. A face with no material is light grey
+  with a line every metre. A material renamed or moved takes the figures'
+  faces along; one deleted leaves its name in the scene, and the build says so.
+- **The data** is the scene's `Block` (`scene.md`, "Blocks"): faces, not a
+  kind of figure, so a cube and a drawn block are the same thing.
+- **In the built route** there are no figures: the tile's blocks are put
+  together into ordinary models, `Blocks/<x>_<z>_<n>.s` (in the squares of
+  128 m, by their materials), so an older game shows them too. Faces that
+  lie wholly against or inside other blocks are left out. The materials are
+  written into the models. A scene without blocks is built as before, byte for byte.
+- **Drawn** by both renderers as any object is, with shadows; a material's
+  see-through and cut-out modes work without the experimental path as well.
+- **Not yet:** the game's traveller on foot and the camera pass through
+  figures as they do through every model; a face lying over part of another
+  is not cut, only whole hidden faces go.
+- **MCP:** `figures_list`, `figure_create` (kind, size, place, material),
+  `figure_edit` (size, sides, a face's material, step, shift, turn, `fit`).
+- **Files:** `scene/src/block.cpp` (the geometry), `assets/src/block_model.cpp`
+  (what is drawn), `project/src/block_models.cpp` (the built models),
+  `editor/src/block_tools.cpp` (the menu, the handles, the card, MCP),
+  `editor/src/picture_view.hpp`.
+- **Checks:** `openrts.scene_block` (the geometry, the pictures by metres,
+  reading and writing), `openrts.project_block_models` (put together, hidden faces,
+  a build and an incremental one, bytes), `openrts.editor_figures` (put,
+  dragged, a material dropped, undone, a prefab, MCP).
+
+**Built 2026-12-31 (blocks):**
+
+- **The Block tool** (O) draws a block over a grid: drag the base (or click
+  its two corners), move up for the height, click. The grid's step is 0.1,
+  0.25, 0.5 or 1 m, by the window's buttons or by `[` and `]`; Ctrl: a
+  centimetre. The sizes are shown at the edges. Over the ground the grid is
+  the tile's, over a block's face it is that face's, so blocks fit together.
+- **Faces:** a face is dragged out or in; with Shift a new block comes out
+  of it. **Edges** and **Corners:** a click takes one, Shift adds one, the
+  arrows move them. A block stays convex: a move that would bend it
+  inwards is not made, and the tool's line says why.
+- **Cut:** a line drawn over a face cuts the block straight in; both parts
+  stay, or one (the other is shown red).
+- **The window** has the rest: pull a face out by metres, make a block
+  hollow with walls of a given thickness (a chosen face stays open), make a
+  cylinder's or a sphere's sides flat so that its corners can be moved.
+- **"Save as a model":** the chosen blocks become `Models/<name>.glb` with
+  its materials file beside it, an ordinary model of the project; once it is
+  built it takes their place. Undone in two steps: the blocks back, then the
+  model's files gone.
+- **No cutting of one block out of another** (no CSG): walls and openings
+  are made of several blocks.
+- **MCP:** `block_edit` (`corners`, `move_face`, `move_corners`,
+  `make_flat`, `cut`, `extrude`, `hollow`, `save_model`), `set_tool` with
+  `block`, `block_mode` and `grid`.
+- **Files:** `editor/src/block_edit.cpp` (the tool, the window, MCP),
+  `assets/src/block_export.cpp` (the model's file).
+- **Checks:** the same three tests: drawing, faces, edges and corners by
+  the mouse, a cut, a hollow box, a saved model in the blocks' place.
+
 ## The acceptance test: a whole route (plan, 2026-12-20)
 
 openRTS has a route editor of its own once this goes through with no
@@ -5170,7 +5528,7 @@ by stage 3 (when the tools edit):
   rewritten), `assets_moved_outside` (files moved in Explorer),
   `assets_view` (what the "Assets" window shows), `asset_reimport`,
   `build_route`, `route_convert`, `asset_picture`; (2026-12-25)
-  `pack_route` (the built route to `<id>.zip`), `project_new` (an empty
+  `pack_route` (the built route to `<id>.zip`), `project_new` (a new
   project, opened), `project_recover` (2.6), `materials_list`, `material_read`, `material_edit`,
   `material_apply`, `material_drop` (3.1), `asset_import`,
   `asset_import_settings` (2.3);
@@ -5183,7 +5541,8 @@ by stage 3 (when the tools edit):
     `terrain_stroke` (every brush, painting too), `terrain_import`,
     `terrain_overlay`; (2026-12-20) `terrain_add_tiles`,
     `terrain_remove_tile`, `terrain_trash`, `terrain_trash_restore`,
-    `terrain_trash_delete`, `terrain_new_ground`; (2026-12-21)
+    `terrain_trash_delete`, `terrain_new_ground`; (2026-12-31)
+    `terrain_covers`, `terrain_fill`; (2026-12-21)
     `terrain_geodata` (stage 7); (2026-12-27) `terrain_overlay` with layers
     of marks and lines (3.4);
 - stage 4: connectors near a point, a section to a connector, a free
@@ -5206,19 +5565,28 @@ by stage 3 (when the tools edit):
   `train_path_reverse` (part 6); `play_control` with `path` and
   `from: "view"` (part 7); `terrain_to_track`, `track_draw` with
   `profile` and `max_grade` (part 8); `contact_lines`, `contact_line_draw`,
-  `contact_line_edit`, `contact_line_mast` (part 9).
+  `contact_line_edit`, `contact_line_mast`, `contact_mast_place`,
+  `contact_line_hang`, `contact_mast_points` (part 9).
 - stage 6: assets. Built (2026-12-25): `prefab`, `asset_used_by`,
   `asset_needs`, `asset_move`, `assets_moved_outside`, `assets_view`.
 - stage 8: a brush's stroke, a row of objects, the track's aids. Built
   (2026-12-25): `scatter_state`, `scatter_stroke`, `scatter_preview`
   (part 1); `row_place` (part 2); `track_measure`, `track_beside`,
-  `track_curve_between` (part 3); `road_draw`, `road_finish`, `road_set`,
+  `track_curve_between` (part 3); `track_parts`, `track_part_edit`,
+  `track_take_apart`, `track_put_together`, `track_move` (2026-12-31, a
+  curve in parts and moving track); `road_draw`, `road_finish`, `road_set`,
   `road_list` (2026-12-26, part 4); `platform_list`, `platform_place`,
   `platform_finish`, `platform_set` (2026-12-26, part 5); `fence_list`,
-  `fence_draw`, `fence_finish`, `fence_set` (2026-12-26, part 6).
+  `fence_draw`, `fence_finish`, `fence_set` (2026-12-26, part 6);
+  `figures_list`, `figure_create`, `figure_edit`, `block_edit` (2026-12-31,
+  figures and blocks).
+- signalling. Built (2026-12-31): `signalling_build`,
+  `signalling_questions`, `signalling_answer`, `signalling_edit`,
+  `signalling_check`, `signalling_station`, `signalling_rule`,
+  `signalling_edits`.
 - cars (`car-editor.md`). Built (2026-12-25): `car_data`,
   `car_data_set`, `car_data_reset`, `car_data_save`; `car_open`,
-  `car_tree`, `car_view`, `car_place`, `car_attach`.
+  `car_tree`, `car_view`, `car_place`, `car_attach`, `car_mirror`.
 
 **Resources:** the editor's documents, a tile's scene, the log. Built
 (2026-12-09): `openrts://editor/state`, `openrts://editor/log`,
@@ -5227,6 +5595,10 @@ by stage 3 (when the tools edit):
 `openrts://editor/scene/{tile_x}/{tile_z}` (`resources/templates/list`;
 `…/scene/route` the route's scene, `…/scene/track` the track scene): a
 live scene as its file has it, the unsaved edits in it.
+
+**Graphs** (2026-12-31): `graph_open`, `graph_read`, `graph_edit`,
+`graph_check`, `graph_history`, `graph_view`, `graph_preview`:
+`graph-editor.md`, "MCP".
 
 **Texts:** interface and log strings through `tr()`/`trf()`, in Russian
 first. The tools' descriptions for the model are in English.
@@ -5345,9 +5717,13 @@ splines.
   brought to the track (part 8).
   `track/src/catenary.cpp`, `catenary_lay.cpp`, `way.cpp`,
   `renderer/src/catenary_shape.cpp`, `project/src/catenary_power.cpp` and
-  `editor/src/catenary_tools.cpp`: the contact line (part 9).
+  `editor/src/catenary_tools.cpp`, `catenary_masts.cpp`: the contact line
+  (part 9).
   `project/src/signal_units.cpp` and
   `editor/src/track_signal_values.cpp`: a signal's RTS values (part 10).
+- `signalling/route/author.cpp`, `signal_trial.cpp`,
+  `signalling/src/signalling_file.cpp` and `editor/src/signalling_*.cpp`:
+  the signalling ("Signalling: the author's level").
 - `assets/src/scatter.cpp`, `editor/src/scatter.cpp`,
   `editor/src/fill_row.cpp`, `editor/src/fill_tools.cpp`: the scatter
   brush and the rows of objects (stage 8, parts 1 and 2);
@@ -5358,6 +5734,11 @@ splines.
   `track/src/platform_*.cpp`, `editor/src/platform_lay.cpp`,
   `editor/src/platform_tools.cpp`: platforms (stage 8, part 5).
   `track/src/fence*.cpp`, `editor/src/fence_tools.cpp`: fences (part 6).
+  `scene/src/block.cpp`, `assets/src/block_model.cpp`, `block_export.cpp`,
+  `project/src/block_models.cpp`, `editor/src/block_tools.cpp`,
+  `block_edit.cpp`: figures and blocks.
+- `graph/src/canvas.cpp`, `editing.cpp`, `editor/src/graph_*.cpp` and
+  `anim_graph.cpp`: the Graph window (`graph-editor.md`).
 - `project/src/autosave.cpp`, `project/src/file_lock.cpp` and
   `editor/src/autosave.cpp`: the autosave (2.6).
 - New modules: `scene/`, `editor/`, `mcp/`, `track/`,

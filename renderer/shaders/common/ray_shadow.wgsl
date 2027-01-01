@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The shadows by rays (ray_scene.hpp): effects/ray_shadow's mask, a value a
 // pixel of the camera's pre-pass, packed (scene_effects.cpp, ray_mask_format).
 @group(2) @binding(14) var ray_mask: texture_2d<u32>;

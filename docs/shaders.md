@@ -204,6 +204,33 @@ gives a pipeline's registers, the size of its code and its disassembly. The
 SPIR-V is naga's from the module put together as above, the pipeline's
 constants filled in.
 
+The slits in the sun's shadows (2026-12-30, `effects_shadow_chink`: every lit
+pixel looks nine times more, by one read in a loop) by the same way, for an
+RX 6800 (`NAVI21:gfx1030`, the PC's own driver; 26.12.1's file for the RX 580
+was not at hand): the short shader takes 128 / 126 / 128 registers with it and
+without, the whole one 128 / 147 / 168, the ground's 128; the code is 3 %
+longer. For that chip v0.75.1's took 150 / 147 / 162 and v0.78.0's 168 each,
+so the step the RX 580 met is seen there too.
+
+The mist (2026-12-31, `common/mist`: 240 words more in `openrts.pixel_cost`,
+whose limits were raised for it): after every light, so the registers are as
+before, 128 / 126 / 128 the short shader and 128 / 147 / 168 the whole one;
+the code is 2 to 4 % longer. The morning's dew was tried in the same shader
+and taken out: with it the short one took 145 to 150, whichever part of it
+was left. It is a pass of its own now (`effects/ground_mist.wgsl`, `fs_dew`),
+drawn on such a morning only.
+
+The wet surfaces (2026-12-31, `common/wet`: two reads and some 450 words more
+in `openrts.pixel_cost`, whose limits were raised for it): what costs
+registers, the search for where it is wet (the shelters' map, the puddles'
+picture, the rings), is a compute pass before the scene; the scene's shader
+reads one pixel of it and changes the surface's numbers before any light. The
+short shader takes 128 / 128 / 128 registers with it, the whole one 128 / 148 /
+168, the ground's 128 (121 before); the code is 3 to 4 % longer. While nothing is wet one branch skips it. One more
+number kept from there to the sky's reflection (how much of it a bed's stones
+leave) took the whole one to 146 to 150, so it keeps none: there the stones'
+gloss is less for the lamps too.
+
 Two tests keep it so:
 
 - `openrts.pixel_cost` reads the WGSL as a compiler would (the constants

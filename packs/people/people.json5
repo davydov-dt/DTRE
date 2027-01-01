@@ -1,0 +1,23 @@
+// Who stands on the platforms, and in which seasons. Made by tools/people/make_people.py.
+{
+  "version": 1,
+  "platform": [
+    {"figure": "man_checked", "seasons": ["summer"], "colours": 3},
+    {"figure": "man_phone", "seasons": ["summer"], "colours": 3},
+    {"figure": "man_old", "seasons": ["summer", "spring", "autumn"], "colours": 3},
+    {"figure": "man_office", "seasons": ["summer"], "colours": 3},
+    {"figure": "woman_skirt", "seasons": ["summer"], "colours": 3},
+    {"figure": "woman_jeans", "seasons": ["summer"], "colours": 3},
+    {"figure": "woman_older", "seasons": ["summer", "spring", "autumn"], "colours": 3},
+    {"figure": "woman_hoodie", "seasons": ["summer", "spring", "autumn"], "colours": 3},
+    {"figure": "man_jacket", "seasons": ["spring", "autumn"], "colours": 3},
+    {"figure": "woman_coat", "seasons": ["spring", "autumn"], "colours": 3},
+    {"figure": "man_down", "seasons": ["winter"], "colours": 3},
+    {"figure": "man_coat", "seasons": ["winter"], "colours": 3},
+    {"figure": "man_ushanka", "seasons": ["winter"], "colours": 3},
+    {"figure": "man_winter_phone", "seasons": ["winter"], "colours": 3},
+    {"figure": "woman_down", "seasons": ["winter"], "colours": 3},
+    {"figure": "woman_winter_phone", "seasons": ["winter"], "colours": 3},
+    {"figure": "woman_winter_older", "seasons": ["winter"], "colours": 3}
+  ]
+}

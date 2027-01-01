@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Windows' power throttling off for this process (power_throttling.hpp).
 // Nothing of openRTS but its header: the DLL hosts (dllhost/, a project of
 // their own, 32 and 64 bits) build this file as it is.

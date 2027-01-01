@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The consoles' other windows in work, each filled from the mirrored state
@@ -41,6 +45,12 @@ namespace openrts::dispatch {
 // what follows the digits; one without digits after them all.
 [[nodiscard]] bool train_number_before(std::string_view a, std::string_view b);
 
+// The lights of a stretch track's block signals at the joints 1…blocks-1 of its picture, left to right, for the way the
+// track runs now (LineStretchTrack::lamps): what the state says they show. Each joint has its own signal's; where none
+// stands there, or the picture has another number of blocks than the track, the nearest one's. None: no signal that way.
+[[nodiscard]] std::vector<std::string> block_lights(const signalling::Infrastructure& infra, const signalling::State& state, signalling::StretchId stretch,
+                                                    std::uint8_t track, int blocks);
+
 class LineDesk {
 public:
     explicit LineDesk(Client& client);
@@ -68,9 +78,14 @@ private:
     [[nodiscard]] std::optional<signalling::StationId> chosen_station() const;
     [[nodiscard]] std::optional<std::pair<signalling::StretchId, std::uint8_t>> chosen_track() const;
 
+    // The chosen track's block signals: why each shows what it shows (why_block.hpp).
+    [[nodiscard]] std::optional<Block> block_signals(signalling::StretchId stretch, std::uint8_t track) const;
+
     Client& client_;
     LineView view_;
     Console bar_;
+    bool signals_open_ = false; // that list is unfolded, and one of it
+    signalling::SignalId why_of_ = signalling::SignalId::none;
     std::vector<std::uint64_t> sent_;
     std::string notice_;
     Tone notice_tone_ = Tone::info;

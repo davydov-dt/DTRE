@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "host_internal.hpp"
 
 #include <algorithm>
@@ -516,6 +520,7 @@ void ModHost::Impl::drop(Mod& mod, const ModState state, std::string why) {
     // Its documents, forms, sounds and keys (stage 3) first: their handlers go
     // below; a player's own objects it made (stage 4).
     view_mod_gone(*this, mod);
+    anim_mod_gone(*this, mod);
     objects_mod_gone(*this, mod);
     native_mod_gone(*this, mod);
     for (auto& [_, event] : events) {
@@ -572,6 +577,7 @@ void ModHost::Impl::push_module(lua_State* caller, Mod& mod, const std::string& 
     else if (name == "sound") push_sound(l, *this, mod);
     else if (name == "input") push_input(l, *this, mod);
     else if (name == "render") push_render(l, *this, mod);
+    else if (name == "anim") push_anim(l, *this, mod);
     else if (const auto extra = extra_modules.find(name); extra != extra_modules.end()) {
         extra->second(l);
         if (lua_istable(l, -1)) lua_setreadonly(l, -1, true);
@@ -1130,6 +1136,7 @@ ModHost::ModHost(const Side side, const Limits limits) : impl_(std::make_unique<
     open_world(i);
     open_net(i);
     open_view(i);
+    open_anim(i);
     open_objects(i);
     open_native(i);
 }
@@ -1196,6 +1203,7 @@ Limits servers_mods_limits(Limits limits) {
     limits.keys = std::max<std::size_t>(1, limits.keys / 2);
     limits.lights = std::max<std::size_t>(1, limits.lights / 2);
     limits.nodes = std::max<std::size_t>(1, limits.nodes / 2);
+    limits.animators = std::max<std::size_t>(1, limits.animators / 2);
     limits.materials = std::max<std::size_t>(1, limits.materials / 2);
     limits.targets = std::max<std::size_t>(1, limits.targets / 2);
     // Post effects only from mods the player installed (docs/mods-api.md §6.11).
@@ -1354,6 +1362,7 @@ void ModHost::frame(const Snapshot& world, const double dt) {
     i.fire_finished();
     net_slot(i);
     view_frame(i);
+    anim_frame(i);
     // What the server sent of its objects; the new components' Start,
     // FieldChanged, the destroyed ones' Destroying and Destroy (stage 4).
     objects_events(i);

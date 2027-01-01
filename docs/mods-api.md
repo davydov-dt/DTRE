@@ -300,13 +300,14 @@ A script's work is held to three budgets, each for its own purpose
 | **Storage:** `storage.Server` | 16 MB a file, 256 MB a mod (**built** 2026-12-18) | the write is refused with an error |
 | `storage.Save`, `storage.Player` | 4 MB, 1 MB (**built** 2026-12-18) | the write is refused with an error |
 | **Graphics** (client, a mod): lights | 64 (**built** 2026-12-18) | `render.Light` gives an error |
+| animated objects (`anim.Of`) | 256 (**built** 2026-12-31) | an error |
 | sounds at once | 32 (**built** 2026-12-18) | the oldest stops |
 | open documents, screens | 16, 8 (**built** 2026-12-18) | an error |
 | debug lines and labels | 4096 a frame (**built** 2026-12-18) | the rest are not drawn; the journal says so every 60 frames |
 | keys bound | 32 (**built** 2026-12-18) | an error |
 | a document's image | 4096 × 4096 (**built** 2026-12-18) | not drawn bigger |
 | render targets (after stage 6) | 8 and 256 MB of GPU memory | an error |
-| a server's mods at a player | half of each graphics limit (**built** 2026-12-18: 8 documents, 4 screens, 16 sounds, 2048 debug shapes, 16 keys, 32 lights) | as above |
+| a server's mods at a player | half of each graphics limit (**built** 2026-12-18: 8 documents, 4 screens, 16 sounds, 2048 debug shapes, 16 keys, 32 lights, 128 animated objects) | as above |
 | **Forms** (the server): a mod's open forms | 256 (**built** 2026-12-18) | `ui.ShowTo` gives an error |
 | a player's open forms | 32, the document and the model 256 KB each, a reply 64 fields of 4 KB, 20 replies a second (**built** 2026-12-18, `server/src/forms.cpp`) | `ShowTo` gives `nil` and why; a reply over them is dropped |
 | a document or a model member | 256 KB (**built** 2026-12-18) | an error |
@@ -1563,6 +1564,45 @@ programming languages.
 - Compiled code that could come from a server is another idea
   (§12.1, a sandbox the game owns).
 
+### 1.21 Models with bones: `anim` (built 2026-12-31)
+
+A world object whose model has bones (a glTF with a skin) is moved by an
+**animation graph**, a file `*.animgraph.json5`: states, transitions, blends,
+layers (`animation.md`). The game plays it; the mod sets its parameters,
+pulls its triggers, hears its events. The tests: `openrts.mods` ("anim",
+"water_crane").
+
+- **With no script**: a graph beside the model under its name (`crane.glb`,
+  `crane.animgraph.json5`) is played by itself, with its parameters'
+  defaults; with no graph the model's first clip.
+- **`anim.Of(object, { Graph, Seed })`** gives the object's `Animator`, on
+  the player's side only (on the server an error). `Graph`: a file in the
+  mod's `client/` or `shared/`; none: the one beside the model. `Seed`: what
+  differs one from another by chance; none: the object's id. One an object,
+  whoever asks: a second mod gets the same handle, unless it wants another
+  graph (an error).
+- `Set(name, number or boolean)`, `Get(name)`, `Fire(trigger)`: at once, as
+  the object's `Visual`. A name the graph does not have is an error that
+  lists those it has. Before the model is read nothing is known yet: any name
+  is taken, a wrong one goes to the log.
+- `State(machine?)`: the state a machine is in (`"arm"`; one inside another:
+  `"arm/out"`), as the last frame had it.
+- `On(event, handler)`: an event of a clip or of the graph (`enter`, `exit`),
+  told in the client's frame after the one that drew it; at most 64 of one
+  object a frame.
+- `Ready`, `Error`, `Clips`, `Parameters`, `Object`, `Destroy()`,
+  `IsValid()`. The animator goes with its object and with its mod.
+- 256 objects at once a mod (a server's mod: 128). No permission: it is the
+  player's own view and nothing of it is sent.
+- **Nothing is replicated by it.** What all players must see alike is a
+  field of the object's component (`Replicated`), and `FieldChanged` sets
+  the parameter: the example does so.
+- Its time goes on out of view too, so its events come; the bones are not
+  worked out then.
+- `Visual`'s offset, turn and scale work on such a model; `Visual:Node` does
+  not (its joints are the graph's), nor do screens over its images.
+- The graph's file is read again as it changes, without a reload of the mod.
+
 ## 2. The server's tick and the mods
 
 The server's simulation from step 3 on (`net-protocol-v2.md`, "State
@@ -2186,7 +2226,7 @@ applied in that phase of the tick; **→5** sent to the players in the
 outputs phase; **ev** an event), and its status. The full types are in
 `sdk/mods/openrts.d.luau`. `scripting.md`'s table of modules is the list:
 `util`, `time`, `world`, `components`, `trains`, `track`, `players`, `net`,
-`storage`, `render`, `ui`, `sound`, `input`. There is no `scene` module in
+`storage`, `render`, `ui`, `sound`, `input`, `anim`. There is no `scene` module in
 Luau: the C++ module `scene` (**exists**, `include/openrts/scene/`) holds the
 objects `world` hands out.
 
@@ -2841,6 +2881,17 @@ label (Russian first); the player may change its key there (**built
 2026-12-18**). A key the game uses itself stays the game's (§1.11). Ids
 are the mod's own, as `net`'s names.
 
+### 6.14 `anim` (the client)
+
+| Member | Signature | Status |
+|---|---|---|
+| `anim.Of` | `(object: Object \| Component, options: { Graph: string?, Seed: number? }?) -> Animator` | **built 2026-12-31** (§1.21) |
+| `Animator:Set`, `:Get` | `(name: string, value: number \| boolean) -> ()`, `(name: string) -> (number \| boolean)?` | **built 2026-12-31** |
+| `Animator:Fire` | `(trigger: string) -> ()` | **built 2026-12-31** |
+| `Animator:State` | `(machine: string?) -> string?` | **built 2026-12-31** |
+| `Animator:On` | `(event: string, handler: (name: string) -> ()) -> Connection` | **built 2026-12-31** |
+| `Animator` | `Object`, `Ready`, `Error`, `Clips`, `Parameters`, `Destroy()`, `IsValid()` | **built 2026-12-31** |
+
 ## 7. Train plugins: the `Cab` / `Engine` / `Loco` context (stage 5)
 
 The plan (`roadmap.md`, "Lua plugins"; `scripting.md`, "Who may change
@@ -3026,6 +3077,7 @@ this reference:
 | `station_stats` | stage 2 (runs in `openrts.mods`): a server mod: statistics of stops and cargo by station (`trains.Stopped`, `Started`, `CargoChanged`), sent to the players by `net` (`shared/events.luau`), kept with `storage.Save`, written for an event's site with `storage.Server` |
 | `station_board` | stage 3 (runs in `openrts.mods`): a client mod: a window with `station_stats`'s data (`ui.Open`, a data model, `input.Bind`, a dependency and `require("@station_stats/shared/events")`, `locale/ru.json5`) |
 | `barrier` | stage 4 (runs in `openrts.mods`): a road barrier, a world object the server puts where the settings say (`world.Create` with `Model` and its component), its component `components/Barrier.luau` (`Fields`, `Relevance = "Near"`, `NetRate`, `Tick` on both sides, `FieldChanged`, `Save`/`Load`): closed on the server while a train is near, the arm swung at each player by `Visual`: the whole model, or with the setting `arm` that node (`Visual:Node`, §1.15) |
+| `water_crane` | §1.21 (runs in `openrts.mods`, its model and graph in `openrts.anim`): a water crane beside the track, a glTF model with bones of the mod's own and its graph; the server turns it out while a train stands within its reach (a replicated field), each player's game plays that (`anim.Of`, `Set`, `Fire`, `On`) |
 | `door_lamp` | stages 5 and 6: a car component, the door warning lamp, put on passenger cars by the pack level (a stock rule); its server part reads the car's `Doors` and its `Lit` is replicated; at a player two `render.Light`s blink on the car's sides. A model's lamp glass can be posed or hidden by `Visual:Node` now (§1.15); the example has none |
 | `car_tuning` | a car's data (§1.18; runs in `openrts.mods`): when a train appears (`trains.Added`), the freight wagons get a share of their file's brake force and the locomotives stronger couplers, by the settings (`car:GetData`, `car:SetData`); no polling |
 | `simple_loco` | stage 5 (runs in `openrts.mods`): a teaching train plugin in the `Cab` / `Engine` / `Loco` style: main switch, pantograph, controller, reverser, a train wire, a toy brake valve and compressor, `OnSave`/`OnLoad`, `require` of `helpers.luau`; no real traction or brake model, and no car of the game names it (a car's `.eng` or companion opts in with `DTRETrainPlugin`) |

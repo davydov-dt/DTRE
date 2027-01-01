@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Stage 4 of the mods' API (docs/mods-api.md §6.3, §6.4): what the game and
@@ -8,7 +12,9 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <openrts/mods/catalog.hpp>
@@ -69,8 +75,44 @@ struct DrawnPostShader {
     std::array<std::array<float, 4>, 4> params{};
 };
 
+// How a mod has a world object's model with bones move (anim.Of,
+// docs/mods-api.md §1.21): the graph that plays its clips, the parameters
+// the mods set, the triggers they pulled.
+struct DrawnAnimation {
+    std::uint64_t key{};   // the animator's handle; the news of it come back by it
+    std::string graph;     // a file of `files`; empty: beside the model, else its first clip
+    std::shared_ptr<const core::Vfs> files;
+    std::uint32_t seed{};
+    std::vector<std::pair<std::string, float>> values; // a boolean 0 or 1
+    std::vector<std::pair<std::string, std::uint32_t>> fired; // how many times since it was made
+};
+
+// What the game says back of one (ModHost::animations_said), each frame.
+struct AnimationNews {
+    std::uint64_t key{};
+    bool of_server = false; // as DrawnObject's
+    bool ready = false;    // its model is in, its graph does
+    std::string error;     // why it does not play
+    // Given when they are first known and when the graph is read again.
+    struct Parameter {
+        std::string name;
+        enum class Type : std::uint8_t { number, integer, boolean, trigger } type = Type::number;
+        float otherwise = 0.0f;
+        std::optional<float> min, max;
+    };
+    struct About {
+        std::vector<Parameter> parameters;
+        std::vector<std::string> clips;
+    };
+    std::shared_ptr<const About> about;
+    // Its machines' states: ("body", "walk"), the first the graph's first.
+    std::vector<std::pair<std::string, std::string>> states;
+    std::vector<std::string> events; // since the last news, in order
+};
+
 struct DrawnObject {
     std::uint64_t id{};
+    bool of_server = false; // of the server's mods at the player: their ids are their own
     // The Model's file: a path in the game's files ("ROUTES/…/SHAPES/x.s"),
     // or "@<mod id>/<path>" for one of a mod's own (then `files` are that
     // mod's: its folder, or the server's mod as the player downloaded it).
@@ -82,6 +124,7 @@ struct DrawnObject {
     std::vector<DrawnNode> nodes; // its model's nodes posed by the mods
     std::array<float, 3> tint{1, 1, 1};     // render.MaterialParam "Colour"
     std::array<float, 3> emission{0, 0, 0}; // ... "Emission" (linear light)
+    std::shared_ptr<const DrawnAnimation> animation; // null: as its model does by itself
 };
 
 // A mod's light at a player (render.Light, stage 6; ModHost::drawn_lights):

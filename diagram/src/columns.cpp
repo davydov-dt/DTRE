@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The columns (builder.hpp; research G §5): difference constraints x[to] >=
 // x[from] + gap — each piece as long as its diagonals and a level step,
 // the things on a row in their order along the station, the labels' room
@@ -9,8 +13,8 @@
 #include "builder_work.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
-#include <deque>
 #include <map>
 #include <set>
 #include <tuple>
@@ -36,85 +40,161 @@ bool shares(const Atom& a, const Atom& b) {
     return false;
 }
 
-// Longest paths from x = 0; a positive cycle: its constraints.
-std::vector<std::size_t> longest(const std::size_t vars, const std::vector<Constraint>& cs, const std::vector<bool>& on, std::vector<double>& x) {
-    // Each variable's constraints in their order, one after another: out[first[v]]..out[first[v + 1]].
-    std::vector<std::size_t> first(vars + 1, 0);
-    for (std::size_t i = 0; i < cs.size(); ++i)
-        if (on[i]) ++first[cs[i].from + 1];
-    for (std::size_t v = 0; v < vars; ++v) first[v + 1] += first[v];
-    std::vector<std::size_t> out(first[vars]), fill(first.begin(), first.end() - 1);
-    for (std::size_t i = 0; i < cs.size(); ++i)
-        if (on[i]) out[fill[cs[i].from]++] = i;
-    x.assign(vars, 0.0);
-    std::vector<int> count(vars, 0);
-    std::vector<std::size_t> parent(vars, static_cast<std::size_t>(-1));
-    std::vector<bool> queued(vars, true);
-    std::deque<std::uint32_t> q;
-    for (std::uint32_t v = 0; v < vars; ++v) q.push_back(v);
-    // A cycle among the parents is a positive cycle: looked for now and
-    // then, much sooner than a path longer than all the variables.
-    std::size_t relaxed = 0;
-    std::vector<std::uint8_t> state(vars);
-    const auto parent_cycle = [&]() -> std::vector<std::size_t> {
-        std::fill(state.begin(), state.end(), std::uint8_t{0});
-        for (std::uint32_t v0 = 0; v0 < vars; ++v0) {
-            std::uint32_t v = v0;
-            while (state[v] == 0 && parent[v] != static_cast<std::size_t>(-1)) {
-                state[v] = 1;
-                v = cs[parent[v]].from;
+// The longest paths of a set of constraints and the cycles it has too many of: the same constraints but one at a time
+// fewer are asked for again and again (assign_columns, solve), so they lie by their variables, one after another.
+class Paths {
+public:
+    Paths(const std::size_t vars, const std::vector<Constraint>& cs, const std::vector<bool>& on) : vars_(vars) {
+        // Each variable's constraints in their order: out_[first_[v]] .. out_[last_[v]].
+        first_.assign(vars + 1, 0);
+        for (std::size_t i = 0; i < cs.size(); ++i)
+            if (on[i]) ++first_[cs[i].from + 1];
+        for (std::size_t v = 0; v < vars; ++v) first_[v + 1] += first_[v];
+        last_.assign(first_.begin(), first_.end() - 1);
+        out_.resize(first_[vars]);
+        for (std::size_t i = 0; i < cs.size(); ++i)
+            if (on[i]) out_[last_[cs[i].from]++] = {cs[i].gap, cs[i].to, static_cast<std::uint32_t>(i)};
+        reached_.resize(vars);
+        queue_.resize(std::bit_ceil(vars + 1));
+    }
+    // Without this one from now on.
+    void drop(const std::uint32_t from, const std::size_t constraint) {
+        const auto begin = out_.begin() + first_[from], end = out_.begin() + last_[from];
+        const auto at = std::find_if(begin, end, [&](const Out& o) { return o.constraint == constraint; });
+        if (at == end) return;
+        std::copy(at + 1, end, at);
+        --last_[from];
+    }
+    // Longest paths from x = 0; a positive cycle: its constraints.
+    std::vector<std::size_t> longest(std::vector<double>& x) {
+        looked_at_ = 0;
+        auto cycle = walk();
+        effort().constraints += looked_at_;
+        x.resize(vars_);
+        for (std::size_t v = 0; v < vars_; ++v) x[v] = reached_[v].x;
+        return cycle;
+    }
+
+private:
+    std::vector<std::size_t> walk() {
+        const auto vars = static_cast<std::uint32_t>(vars_);
+        // All of them wait, none set by another yet. The queue: round and round, no variable in it twice.
+        for (std::uint32_t v = 0; v < vars; ++v) {
+            reached_[v] = {0.0, none, waits, 0};
+            queue_[v] = v;
+        }
+        walk_ = 0;
+        Reached* const reached = reached_.data();
+        std::uint32_t* const queue = queue_.data();
+        const std::size_t round = queue_.size() - 1;
+        std::size_t head = 0, tail = vars;
+        // A cycle among the parents is a positive cycle: looked for now and
+        // then, much sooner than a path longer than all the variables.
+        std::uint32_t until_look = vars;
+        while (head != tail) {
+            const auto u = queue[head++ & round];
+            const double here = reached[u].x;
+            const std::uint64_t path = (reached[u].path &= ~waits) + 1; // its constraints, for the ones after it
+            const std::uint64_t by_u = std::uint64_t{u} << 32;
+            const Out *o = out_.data() + first_[u], *const end = out_.data() + last_[u];
+            looked_at_ += static_cast<std::size_t>(end - o);
+            if (path > vars) {
+                for (; o != end; ++o)
+                    if (here + o->gap > reached[o->to].x + 1e-7) {
+                        reached[o->to].by = by_u | o->constraint;
+                        if (--until_look == 0)
+                            if (auto cycle = parent_cycle(); !cycle.empty()) return cycle;
+                        return cycle_to(o->to, o->constraint);
+                    }
+                continue;
             }
-            if (state[v] == 1) {
-                // v is on a cycle reached in this walk.
+            for (;;) {
+                // Two in five set the next one farther, in no order a processor could foresee: what is new and what was
+                // both at hand, the one kept with no branch.
+                for (; o != end && until_look != 0; ++o) {
+                    Reached& r = reached[o->to];
+                    const double there = here + o->gap;
+                    const std::uint64_t farther = std::uint64_t{0} - static_cast<std::uint64_t>(there > r.x + 1e-7); // all ones or none
+                    const auto was = std::bit_cast<std::uint64_t>(r.x), before = r.path;
+                    r.x = std::bit_cast<double>(was ^ ((was ^ std::bit_cast<std::uint64_t>(there)) & farther));
+                    r.by ^= (r.by ^ (by_u | o->constraint)) & farther;
+                    r.path = before ^ ((before ^ (path | waits)) & farther);
+                    queue[tail & round] = o->to;
+                    tail += (~before >> 32) & farther & 1;
+                    until_look += static_cast<std::uint32_t>(farther);
+                }
+                if (until_look != 0) break;
+                until_look = vars;
+                if (auto cycle = parent_cycle(); !cycle.empty()) return cycle;
+            }
+        }
+        return {};
+    }
+
+    struct Out {
+        double gap;
+        std::uint32_t to, constraint;
+    };
+    struct Reached {
+        double x;
+        std::uint64_t by;   // the constraint that set it (none: none has), over it the variable that one is from
+        std::uint64_t path; // the constraints on its path, over them whether it waits in the queue
+        std::uint64_t seen; // the last walk along the parents that passed it (parent_cycle)
+    };
+    static constexpr std::uint64_t waits = std::uint64_t{1} << 32;
+    [[nodiscard]] std::uint32_t set_by(const std::uint32_t v) const { return static_cast<std::uint32_t>(reached_[v].by); }
+    [[nodiscard]] std::uint32_t set_from(const std::uint32_t v) const { return static_cast<std::uint32_t>(reached_[v].by >> 32); }
+
+    std::vector<std::size_t> parent_cycle() {
+        Reached* const reached = reached_.data();
+        const std::uint64_t before = walk_; // the walks of the looks before this one
+        std::uint64_t walk = before;
+        const auto vars = static_cast<std::uint32_t>(vars_);
+        for (std::uint32_t v0 = 0; v0 < vars; ++v0) {
+            Reached* r = reached + v0;
+            ++walk;
+            while (r->seen <= before && static_cast<std::uint32_t>(r->by) != none) {
+                r->seen = walk;
+                r = reached + (r->by >> 32);
+            }
+            if (r->seen == walk) {
+                // On a cycle reached in this walk.
                 std::vector<std::size_t> cycle;
+                const auto v = static_cast<std::uint32_t>(r - reached);
                 std::uint32_t y = v;
                 do {
-                    cycle.push_back(parent[y]);
-                    y = cs[parent[y]].from;
+                    cycle.push_back(set_by(y));
+                    y = set_from(y);
                 } while (y != v);
                 return cycle;
             }
-            for (std::uint32_t y = v0; state[y] == 1; y = cs[parent[y]].from) state[y] = 2;
         }
+        walk_ = walk;
         return {};
-    };
-    while (!q.empty()) {
-        const auto u = q.front();
-        q.pop_front();
-        queued[u] = false;
-        for (std::size_t k = first[u]; k < first[u + 1]; ++k) {
-            const auto ci = out[k];
-            const auto& c = cs[ci];
-            if (x[u] + c.gap > x[c.to] + 1e-7) {
-                x[c.to] = x[u] + c.gap;
-                parent[c.to] = ci;
-                count[c.to] = count[u] + 1;
-                if (++relaxed % vars == 0)
-                    if (auto cycle = parent_cycle(); !cycle.empty()) return cycle;
-                if (count[c.to] > static_cast<int>(vars)) {
-                    // Back along the parents into the cycle, then round it.
-                    std::uint32_t v = c.to;
-                    for (std::size_t n = 0; n < vars && parent[v] != static_cast<std::size_t>(-1); ++n) v = cs[parent[v]].from;
-                    std::vector<std::size_t> cycle;
-                    std::vector<bool> seen(vars, false);
-                    std::uint32_t y = v;
-                    while (!seen[y] && parent[y] != static_cast<std::size_t>(-1)) {
-                        seen[y] = true;
-                        cycle.push_back(parent[y]);
-                        y = cs[parent[y]].from;
-                    }
-                    if (cycle.empty()) cycle.push_back(ci);
-                    return cycle;
-                }
-                if (!queued[c.to]) {
-                    queued[c.to] = true;
-                    q.push_back(c.to);
-                }
-            }
-        }
     }
-    return {};
-}
+    // Back along the parents into the cycle, then round it.
+    std::vector<std::size_t> cycle_to(std::uint32_t v, const std::size_t constraint) const {
+        for (std::size_t n = 0; n < vars_ && set_by(v) != none; ++n) v = set_from(v);
+        std::vector<std::size_t> cycle;
+        std::vector<char> seen(vars_, 0);
+        std::uint32_t y = v;
+        while (!seen[y] && set_by(y) != none) {
+            seen[y] = 1;
+            cycle.push_back(set_by(y));
+            y = set_from(y);
+        }
+        if (cycle.empty()) cycle.push_back(constraint);
+        return cycle;
+    }
+
+    std::size_t vars_;
+    std::vector<std::uint32_t> first_, last_;
+    std::vector<Out> out_;
+    std::vector<Reached> reached_;
+    std::vector<std::uint32_t> queue_;
+    std::uint64_t walk_ = 0;
+    std::size_t looked_at_ = 0;
+};
 
 } // namespace
 
@@ -235,6 +315,7 @@ std::size_t abreast_in_column(const Work& w, const std::vector<std::vector<std::
 }
 
 void assign_columns(Work& w, const std::vector<double>* order) {
+    if (w.options.cancel && w.options.cancel->load(std::memory_order_relaxed)) throw Cancelled();
     const std::size_t N = w.nodes.size();
     const std::size_t B = w.bend_count;
     const std::size_t T = w.track_labels.size();
@@ -335,7 +416,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         return R.track < 0 && by(R.first) != 0 && by(R.last) != 0 && (on(R.first, R.edges.front()) || on(R.last, R.edges.back()));
     };
     for (const auto& R : w.runs) {
-        if (R.unit < 0) continue;
+        if (R.unit < 0 || loop(w, R)) continue; // a loop is as short as what stands on it lets it be
         double acc = 0.0;
         for (std::size_t k = 0; k < R.edges.size(); ++k) {
             auto e = R.edges[k];
@@ -363,6 +444,25 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         const auto r = w.edges[w.nodes[v].ports[static_cast<std::size_t>(w.street_side[v])]].run;
         if (r != none) by_slant[w.runs[r].first == v ? w.runs[r].last : w.runs[r].first] = 1;
     }
+    // A piece's place of its slice edge, 0 at its low end, 1 at its high one, where a level crossing's road is on it.
+    const auto road_on = [&](const std::uint32_t e, const Slice::Road::Place& place) -> std::optional<double> {
+        const auto& E = w.edges[e];
+        if (E.a == E.b || E.slice_edge >= w.slice->edges.size()) return std::nullopt;
+        const auto& se = w.slice->edges[E.slice_edge];
+        if (se.tdb != place.tdb || E.to - E.from < 1e-6) return std::nullopt;
+        const double at = (se.to >= se.from ? place.metres - se.from : se.from - place.metres);
+        if (at < E.from || at > E.to) return std::nullopt;
+        const double along = (at - E.from) / (E.to - E.from);
+        return w.low(E) == E.a ? along : 1.0 - along;
+    };
+    // A loop is drawn short, a road over it wants its columns beside the track's number (road_beside: before it, past it).
+    constexpr double road_room = 0.9;
+    std::vector<std::array<int, 2>> road_beside(w.edges.size(), {0, 0});
+    for (std::uint32_t e = 0; w.options.spaced() && w.slice && !w.slice->roads.empty() && e < w.edges.size(); ++e)
+        if (w.edges[e].run != none && loop(w, w.runs[w.edges[e].run]))
+            for (const auto& road : w.slice->roads)
+                for (const auto& place : road.places)
+                    if (const auto along = road_on(e, place)) ++road_beside[e][*along < 0.5 ? 0 : 1];
     std::vector<double> min_len(w.edges.size(), 0.0);
     for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
         const auto& E = w.edges[e];
@@ -370,8 +470,9 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         const auto L = w.low(E), H = w.high(E);
         if (E.bend != none) {
             const int d = std::abs(w.nodes[H].row - w.nodes[L].row);
-            const int lead_lo = std::max(E.lead_lo, branch_at(L, e) ? 1 : 0);
-            const int lead_hi = std::max(E.lead_hi, branch_at(H, e) ? 1 : 0);
+            const auto arc_lo = turn_arc(w, L), arc_hi = turn_arc(w, H);
+            const int lead_lo = std::max({E.lead_lo, branch_at(L, e) ? 1 : 0, arc_lo ? static_cast<int>(arc_lo->room) : 0});
+            const int lead_hi = std::max({E.lead_hi, branch_at(H, e) ? 1 : 0, arc_hi ? static_cast<int>(arc_hi->room) : 0});
             min_len[e] = d + lead_lo + lead_hi;
             add(L, E.bend, lead_lo, 0);
             add(E.bend, H, d + lead_hi, 0);
@@ -385,7 +486,9 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             add(H, L, -d, 1);
             continue;
         }
-        const int c1 = std::abs(w.nodes[L].row - E.home), c2 = std::abs(w.nodes[H].row - E.home);
+        const auto arc_lo = turn_arc(w, L), arc_hi = turn_arc(w, H);
+        const int c1 = arc_lo ? static_cast<int>(arc_lo->room) : std::abs(w.nodes[L].row - E.home);
+        const int c2 = arc_hi ? static_cast<int>(arc_hi->room) : std::abs(w.nodes[H].row - E.home);
         const bool free_end = w.nodes[L].kind != Node::Kind::switch_ || w.nodes[H].kind != Node::Kind::switch_;
         double hmin = (c1 == 0 && c2 == 0) || free_end ? 1.0 : 0.0;
         if ((c1 == 0 && c2 > 0 && branch_at(L, e)) || (c2 == 0 && c1 > 0 && branch_at(H, e))) hmin = 1.0;
@@ -395,6 +498,12 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         // A body's middle (between two signals, or all of it): long enough to read as a track.
         const bool body = E.run != none && w.runs[E.run].unit >= 0;
         if (body && w.nodes[L].kind != Node::Kind::switch_ && w.nodes[H].kind != Node::Kind::switch_) hmin = E.track >= 0 ? 3.0 : 2.0;
+        // Of a loop's pieces the labels on them say how long (label_items); by its turn the arc's room has a little of the level line.
+        if (E.run != none && loop(w, w.runs[E.run])) {
+            const auto far = arc_lo ? H : L;
+            hmin = (arc_lo || arc_hi) && (w.nodes[far].kind == Node::Kind::joint || (arc_lo ? c2 : c1) > 0) ? 0.0 : 1.0;
+            hmin += road_beside[e][0] + road_beside[e][1];
+        }
         hmin = std::max({hmin, dead_end[e], static_cast<double>(E.lead_lo + E.lead_hi)});
         min_len[e] = c1 + c2 + hmin;
         add(L, H, min_len[e], 0);
@@ -515,12 +624,13 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         // line on that row (they meet it at the slip's centre): no order there.
         if (E.slip_cross || E.slip_curve) continue;
         const int c1 = std::abs(rl - E.home), c2 = std::abs(rh - E.home);
+        const auto arc_lo = turn_arc(w, L), arc_hi = turn_arc(w, H);
         Atom level;
         level.run = E.run;
         level.var_lo = L;
-        level.c_lo = c1;
+        level.c_lo = arc_lo ? arc_lo->reach : c1;
         level.var_hi = H;
-        level.c_hi = -c2;
+        level.c_hi = -(arc_hi ? arc_hi->reach : c2);
         level.s_lo = w.nodes[L].s;
         level.s_hi = w.nodes[H].s;
         level.mid = mid;
@@ -528,7 +638,20 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         if (c2 == 0) level.touch[1] = H;
         rows[E.home].push_back(level);
         const int d1 = E.home > rl ? 1 : -1;
-        for (int j = 1; j < c1; ++j) {
+        // A line's turn back over the rows between its two: its arc there, with the piece on the upper one.
+        for (const auto& [arc, v] : {std::pair{arc_lo, L}, std::pair{arc_hi, H}}) {
+            if (!arc || E.home != arc->above) continue;
+            for (int r = arc->below + 1; r < arc->above; ++r) {
+                Atom a;
+                a.run = E.run;
+                a.var_lo = a.var_hi = v;
+                a.c_lo = a.c_hi = arc->side * arc->off(r);
+                a.s_lo = a.s_hi = w.nodes[v].s;
+                a.mid = mid;
+                rows[r].push_back(a);
+            }
+        }
+        for (int j = 1; j < c1 && !arc_lo; ++j) {
             Atom a;
             a.run = E.run;
             a.var_lo = a.var_hi = L;
@@ -538,7 +661,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             rows[rl + d1 * j].push_back(a);
         }
         const int d2 = rh > E.home ? 1 : -1;
-        for (int j = 1; j < c2; ++j) {
+        for (int j = 1; j < c2 && !arc_hi; ++j) {
             Atom a;
             a.run = E.run;
             a.var_lo = a.var_hi = H;
@@ -548,6 +671,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             rows[E.home + d2 * j].push_back(a);
         }
     }
+    bool blocks_moved = false;
     for (auto& [row, atoms] : rows) {
         // In order of their middles along the station (research G §5).
         std::stable_sort(atoms.begin(), atoms.end(), [](const Atom& a, const Atom& b) {
@@ -588,7 +712,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
                 order_now.insert(order_now.end(), after.begin(), after.end());
                 order_now.insert(order_now.end(), atoms.begin() + static_cast<std::ptrdiff_t>(hi) + 1, atoms.end());
                 atoms = std::move(order_now);
-                moved = true;
+                moved = blocks_moved = true;
             }
             if (!moved) break;
         }
@@ -629,6 +753,8 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             }
         }
     }
+    w.blocks_moved = blocks_moved;
+    if (w.if_blocks_move && !blocks_moved) return;
     // A unit moved off a cut's row past the cut (rows.cpp) is still past it:
     // its nodes further along the station than the cut are drawn no nearer
     // the middle than the cut (testers 2026-12-22: Зикеево's two parks, one
@@ -757,11 +883,15 @@ void assign_columns(Work& w, const std::vector<double>* order) {
     for (const auto& tl : w.track_labels) {
         const auto& L = w.nodes[tl.left];
         const auto& H = w.nodes[tl.right];
-        const double c1 = std::abs(L.row - tl.row), c2 = std::abs(H.row - tl.row);
-        // A track's number inside its own level piece, at every zoom.
+        const auto arc_lo = turn_arc(w, tl.left), arc_hi = turn_arc(w, tl.right);
+        const double c1 = arc_lo ? arc_lo->reach / 2 : std::abs(L.row - tl.row), c2 = arc_hi ? arc_hi->reach / 2 : std::abs(H.row - tl.row);
+        // A track's number inside its own level piece, at every zoom (by a turn over the end of its arc too).
         const double half = tl.width / 2 + 0.4;
-        add(tl.left, tl.var, c1 + half, 2, 2.0);
-        add(tl.var, tl.right, c2 + half, 2, 2.0);
+        std::array<int, 2> beside{0, 0};
+        for (const auto e : w.adjacent[tl.left])
+            if (w.low(w.edges[e]) == tl.left && w.high(w.edges[e]) == tl.right) beside = road_beside[e];
+        add(tl.left, tl.var, c1 + half + beside[0] * road_room, 2, 2.0);
+        add(tl.var, tl.right, c2 + half + beside[1] * road_room, 2, 2.0);
     }
 
     // One constraint per pair and kind: the largest gap.
@@ -785,9 +915,11 @@ void assign_columns(Work& w, const std::vector<double>* order) {
     std::vector<bool> on(cs.size(), true);
     std::size_t dropped = 0;
     const auto solve = [&] {
+        on.resize(cs.size(), true);
+        ++effort().solutions;
+        Paths paths(w.vars, cs, on);
         for (int round = 0; round < 2000; ++round) {
-            on.resize(cs.size(), true);
-            const auto cycle = longest(w.vars, cs, on, w.x);
+            const auto cycle = paths.longest(w.x);
             if (cycle.empty()) return;
             std::size_t worst = cycle.front();
             for (const auto ci : cycle) {
@@ -796,6 +928,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
                 if (std::tie(c.kind, d.weight, c.gap) > std::tie(d.kind, c.weight, d.gap)) worst = ci;
             }
             on[worst] = false;
+            paths.drop(cs[worst].from, worst);
             ++dropped;
         }
     };
@@ -809,85 +942,233 @@ void assign_columns(Work& w, const std::vector<double>* order) {
     // its pieces' least lengths (connectors 3, bodies 0.2), a track's number
     // to its stretch's middle.
     const auto compact = [&] {
-        std::vector<std::vector<std::size_t>> in(w.vars), out(w.vars);
-        for (std::size_t i = 0; i < cs.size(); ++i)
-            if (on[i]) {
-                in[cs[i].to].push_back(i);
-                out[cs[i].from].push_back(i);
-            }
+        // What each variable hangs on, one after another: its constraints from others and to others.
+        struct Tie {
+            double gap;
+            std::uint32_t var;
+        };
+        struct Ties {
+            std::vector<std::uint32_t> first;
+            std::vector<Tie> at;
+        };
+        const auto vars = static_cast<std::uint32_t>(w.vars);
+        const auto by_variable = [&](const auto& own, const auto& far) {
+            Ties t;
+            t.first.assign(vars + 1, 0);
+            for (std::size_t i = 0; i < cs.size(); ++i)
+                if (on[i]) ++t.first[own(cs[i]) + 1];
+            for (std::uint32_t v = 0; v < vars; ++v) t.first[v + 1] += t.first[v];
+            t.at.resize(t.first[vars]);
+            auto next = t.first;
+            for (std::size_t i = 0; i < cs.size(); ++i)
+                if (on[i]) t.at[next[own(cs[i])]++] = {cs[i].gap, far(cs[i])};
+            return t;
+        };
+        const auto from_of = [](const Constraint& c) { return c.from; };
+        const auto to_of = [](const Constraint& c) { return c.to; };
+        const Ties in = by_variable(to_of, from_of), out = by_variable(from_of, to_of);
         // A body's slack goes into its middle piece; its pieces toward its
         // ends are as short as they may be, as the connectors: a signal
         // stands by the throat it guards, next to its switch, not out toward
         // the middle of its track.
-        std::vector<std::vector<std::pair<std::uint32_t, double>>> pulls(w.vars); // (edge, weight)
+        struct Pull {
+            enum class Way : std::uint8_t { bend, high_of_bend, low_of_bend, high, low } way;
+            std::uint32_t one = 0, other = 0; // the variables it goes by
+            double lead_lo = 0.0, lead_hi = 0.0, rows = 0.0, least = 0.0, weight = 0.0;
+        };
+        std::vector<std::vector<Pull>> pulls(N + B);
         for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
             const auto& E = w.edges[e];
             if (E.a == E.b) continue;
             const bool body = E.run != none && w.runs[E.run].unit >= 0;
             const double wt = body && middle[e] ? 0.2 : 3.0;
-            pulls[E.a].emplace_back(e, wt);
-            pulls[E.b].emplace_back(e, wt);
-            if (E.bend != none) pulls[E.bend].emplace_back(e, wt);
-        }
-        std::vector<std::uint32_t> order(w.vars);
-        for (std::uint32_t v = 0; v < w.vars; ++v) order[v] = v;
-        for (int sweep = 0; sweep < 60; ++sweep) {
-            std::stable_sort(order.begin(), order.end(), [&](const auto a, const auto b) { return w.x[a] < w.x[b]; });
-            if (sweep % 2) std::reverse(order.begin(), order.end());
-            bool changed = false;
-            for (const auto v : order) {
-                if (editing && v == anchor) continue;
-                double lo = -1e300, hi = 1e300;
-                for (const auto ci : in[v]) lo = std::max(lo, w.x[cs[ci].from] + cs[ci].gap);
-                for (const auto ci : out[v]) hi = std::min(hi, w.x[cs[ci].to] - cs[ci].gap);
-                double num = 0.0, den = 0.0;
-                if (v < N + B) {
-                    for (const auto& [e, wt] : pulls[v]) {
-                        const auto& E = w.edges[e];
-                        const auto L = w.low(E), H = w.high(E);
-                        double want;
-                        if (E.bend != none) {
-                            // Its level parts and the diagonal: as short as they may be.
-                            const double d = std::abs(w.nodes[H].row - w.nodes[L].row);
-                            if (v == E.bend) want = (w.x[L] + E.lead_lo + w.x[H] - d - E.lead_hi) / 2;
-                            else if (v == H) want = w.x[E.bend] + d + E.lead_hi;
-                            else want = w.x[E.bend] - E.lead_lo;
-                        } else
-                            want = v == H ? w.x[L] + min_len[e] : w.x[H] - min_len[e];
-                        num += wt * want;
-                        den += wt;
-                    }
-                } else if (v < N + B + T) {
-                    const auto& tl = w.track_labels[v - N - B];
-                    const double c1 = std::abs(w.nodes[tl.left].row - tl.row), c2 = std::abs(w.nodes[tl.right].row - tl.row);
-                    num = (w.x[tl.left] + c1 + w.x[tl.right] - c2) / 2;
-                    den = 1.0;
-                } else if (v < N + B + T + roads) {
-                    // A road: amid its places on the tracks as they are drawn.
-                    for (const auto& [e, along] : road_at[v - N - B - T]) {
-                        const auto& E = w.edges[e];
-                        num += w.x[w.low(E)] + along * (w.x[w.high(E)] - w.x[w.low(E)]);
-                        den += 1.0;
-                    }
+            const auto L = w.low(E), H = w.high(E);
+            using Way = Pull::Way;
+            if (E.bend != none) {
+                // Its level parts and the diagonal: as short as they may be.
+                const Pull p{Way::bend, L, H, static_cast<double>(E.lead_lo), static_cast<double>(E.lead_hi), static_cast<double>(std::abs(w.nodes[H].row - w.nodes[L].row)), 0.0, wt};
+                for (const auto v : {E.a, E.b}) {
+                    auto& q = pulls[v].emplace_back(p);
+                    q.way = v == H ? Way::high_of_bend : Way::low_of_bend;
+                    q.one = E.bend;
                 }
-                if (den <= 0.0) continue;
-                double target = num / den;
-                if (lo <= hi) target = std::clamp(target, lo, hi);
-                else continue;
-                if (v < N + B) {
-                    double r = std::round(target);
-                    if (r < lo - 1e-6) r = std::ceil(lo - 1e-6);
-                    if (r > hi + 1e-6) r = std::floor(hi + 1e-6);
-                    if (r < lo - 1e-6 || r > hi + 1e-6) continue;
-                    target = r;
-                }
-                if (std::abs(target - w.x[v]) > 1e-6) {
-                    w.x[v] = target;
-                    changed = true;
-                }
+                pulls[E.bend].push_back(p);
+                continue;
             }
-            if (!changed) break;
+            for (const auto v : {E.a, E.b}) pulls[v].push_back({v == H ? Way::high : Way::low, v == H ? L : H, 0, 0.0, 0.0, 0.0, min_len[e], wt});
         }
+        // A track's number amid its line's level part.
+        struct Amid {
+            double before = 0.0, after = 0.0;
+        };
+        std::vector<Amid> amid;
+        for (const auto& tl : w.track_labels) {
+            const auto arc_lo = turn_arc(w, tl.left), arc_hi = turn_arc(w, tl.right);
+            amid.push_back({arc_lo ? arc_lo->reach : std::abs(w.nodes[tl.left].row - tl.row), arc_hi ? arc_hi->reach : std::abs(w.nodes[tl.right].row - tl.row)});
+        }
+        // Whose place each variable's is worked out from: once it has moved they are looked at again, the rest stand
+        // as they are.
+        Ties watch;
+        {
+            watch.first.assign(vars + 1, 0);
+            const auto each = [&](const auto& tell) { // (whose, who watches it), but for the constraints'
+                for (std::uint32_t v = 0; v < N + B; ++v)
+                    for (const auto& p : pulls[v]) {
+                        tell(p.one, v);
+                        if (p.way == Pull::Way::bend) tell(p.other, v);
+                    }
+                for (std::size_t t = 0; t < T; ++t)
+                    for (const auto node : {w.track_labels[t].left, w.track_labels[t].right}) tell(node, static_cast<std::uint32_t>(N + B + t));
+                for (std::size_t r = 0; r < roads; ++r)
+                    for (const auto& [e, along] : road_at[r])
+                        for (const auto node : {w.edges[e].a, w.edges[e].b}) tell(node, static_cast<std::uint32_t>(N + B + T + r));
+            };
+            each([&](const std::uint32_t whose, std::uint32_t) { ++watch.first[whose + 1]; });
+            for (std::uint32_t v = 0; v < vars; ++v) watch.first[v + 1] += watch.first[v];
+            watch.at.resize(watch.first[vars]);
+            auto next = watch.first;
+            each([&](const std::uint32_t whose, const std::uint32_t who) { watch.at[next[whose]++] = {0.0, who}; });
+        }
+        std::vector<std::uint8_t> ask(vars, 1);
+        struct Place {
+            double x;
+            std::uint32_t v;
+        };
+        std::vector<Place> order(vars); // from the lowest column on
+        for (std::uint32_t v = 0; v < vars; ++v) order[v] = {0.0, v};
+        bool down = false; // the last sweep went from the highest one
+        std::size_t asked = 0; // the constraints looked at
+        const auto lower = [](const Place& a, const Place& b) { return a.x < b.x; };
+        const auto sweeps = [&] {
+            for (int sweep = 0; sweep < 60; ++sweep) {
+                // In the columns' order, up and down in turn; the ones in one column as the sweep before took them.
+                std::size_t falls = 0;
+                for (std::uint32_t k = 0; k < vars; ++k) {
+                    order[k].x = w.x[order[k].v];
+                    if (k > 0 && order[k].x < order[k - 1].x) ++falls;
+                }
+                if (falls * 8 > vars) std::stable_sort(order.begin(), order.end(), lower);
+                else if (falls > 0) {
+                    for (std::uint32_t k = 1; k < vars; ++k) {
+                        const Place p = order[k];
+                        std::uint32_t to = k;
+                        for (; to > 0 && p.x < order[to - 1].x; --to) order[to] = order[to - 1];
+                        order[to] = p;
+                    }
+                }
+                if (down)
+                    for (std::uint32_t k = 0; k < vars;) {
+                        std::uint32_t end = k + 1;
+                        while (end < vars && order[end].x == order[k].x) ++end;
+                        std::reverse(order.begin() + k, order.begin() + end);
+                        k = end;
+                    }
+                down = sweep % 2 != 0;
+                bool changed = false;
+                for (std::uint32_t k = 0; k < vars; ++k) {
+                    const auto v = order[down ? vars - 1 - k : k].v;
+                    if (!ask[v]) continue;
+                    ask[v] = 0;
+                    asked += in.first[v + 1] - in.first[v] + out.first[v + 1] - out.first[v];
+                    if (editing && v == anchor) continue;
+                    double lo = -1e300, hi = 1e300;
+                    for (auto i = in.first[v]; i < in.first[v + 1]; ++i) lo = std::max(lo, w.x[in.at[i].var] + in.at[i].gap);
+                    for (auto i = out.first[v]; i < out.first[v + 1]; ++i) hi = std::min(hi, w.x[out.at[i].var] - out.at[i].gap);
+                    double num = 0.0, den = 0.0;
+                    if (v < N + B) {
+                        for (const auto& p : pulls[v]) {
+                            double want = 0.0;
+                            switch (p.way) {
+                            case Pull::Way::bend: want = (w.x[p.one] + p.lead_lo + w.x[p.other] - p.rows - p.lead_hi) / 2; break;
+                            case Pull::Way::high_of_bend: want = w.x[p.one] + p.rows + p.lead_hi; break;
+                            case Pull::Way::low_of_bend: want = w.x[p.one] - p.lead_lo; break;
+                            case Pull::Way::high: want = w.x[p.one] + p.least; break;
+                            case Pull::Way::low: want = w.x[p.one] - p.least; break;
+                            }
+                            num += p.weight * want;
+                            den += p.weight;
+                        }
+                    } else if (v < N + B + T) {
+                        const auto& tl = w.track_labels[v - N - B];
+                        const auto& a = amid[v - N - B];
+                        num = (w.x[tl.left] + a.before + w.x[tl.right] - a.after) / 2;
+                        den = 1.0;
+                    } else if (v < N + B + T + roads) {
+                        // A road: amid its places on the tracks as they are drawn.
+                        for (const auto& [e, along] : road_at[v - N - B - T]) {
+                            const auto& E = w.edges[e];
+                            num += w.x[w.low(E)] + along * (w.x[w.high(E)] - w.x[w.low(E)]);
+                            den += 1.0;
+                        }
+                    }
+                    if (den <= 0.0) continue;
+                    double target = num / den;
+                    if (lo <= hi) target = std::clamp(target, lo, hi);
+                    else continue;
+                    if (v < N + B) {
+                        double r = std::round(target);
+                        if (r < lo - 1e-6) r = std::ceil(lo - 1e-6);
+                        if (r > hi + 1e-6) r = std::floor(hi + 1e-6);
+                        if (r < lo - 1e-6 || r > hi + 1e-6) continue;
+                        target = r;
+                    }
+                    if (std::abs(target - w.x[v]) > 1e-6) {
+                        w.x[v] = target;
+                        changed = true;
+                        for (auto i = in.first[v]; i < in.first[v + 1]; ++i) ask[in.at[i].var] = 1;
+                        for (auto i = out.first[v]; i < out.first[v + 1]; ++i) ask[out.at[i].var] = 1;
+                        for (auto i = watch.first[v]; i < watch.first[v + 1]; ++i) ask[watch.at[i].var] = 1;
+                    }
+                }
+                if (!changed) break;
+            }
+        };
+        sweeps();
+        // A loop's turn is held by its shorter side: the switch there and all that is tight to it stay where each is
+        // best alone, and the other side keeps its slack. Together they go on, a column at a time, while the pieces
+        // get shorter so and the drawing no wider.
+        bool moved = false;
+        for (std::uint32_t v = 0; v < N; ++v) {
+            const auto arc = turn_arc(w, v);
+            if (!arc) continue;
+            const double step = arc->side;
+            for (int guard = 0; guard < 60; ++guard) {
+                std::vector<char> with(w.vars, 0);
+                std::vector<std::uint32_t> stack{v};
+                with[v] = 1;
+                while (!stack.empty()) {
+                    const auto u = stack.back();
+                    stack.pop_back();
+                    const auto& by = step > 0 ? out : in;
+                    for (auto k = by.first[u]; k < by.first[u + 1]; ++k) {
+                        const auto o = by.at[k].var;
+                        const auto to = step > 0 ? o : u, from = step > 0 ? u : o;
+                        if (with[o] || w.x[to] - w.x[from] - by.at[k].gap >= 1.0 - 1e-6) continue;
+                        with[o] = 1;
+                        stack.push_back(o);
+                    }
+                }
+                double longer = 0.0;
+                for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
+                    const auto& E = w.edges[e];
+                    if (E.a == E.b || with[E.a] == with[E.b]) continue;
+                    const double wt = E.run != none && w.runs[E.run].unit >= 0 && middle[e] ? 0.2 : 3.0;
+                    longer += (with[w.high(E)] ? step : -step) * wt;
+                }
+                const auto [lo, hi] = std::minmax_element(w.x.begin(), w.x.begin() + static_cast<std::ptrdiff_t>(N));
+                bool inside = !(editing && with[anchor]);
+                for (std::uint32_t u = 0; u < N && inside; ++u) inside = !with[u] || (w.x[u] + step >= *lo - 1e-6 && w.x[u] + step <= *hi + 1e-6);
+                if (!inside || longer > -1e-6) break;
+                for (std::uint32_t u = 0; u < w.vars; ++u)
+                    if (with[u]) w.x[u] += step;
+                moved = true;
+            }
+        }
+        if (moved) {
+            std::fill(ask.begin(), ask.end(), std::uint8_t{1});
+            sweeps();
+        }
+        effort().constraints += asked;
     };
     compact();
     // The station's tracks as long as the tracks beside them, in the quick
@@ -909,9 +1190,7 @@ void assign_columns(Work& w, const std::vector<double>* order) {
     // A drawing's extra crossings, bad switches and overlaps.
     const auto faults = [&] {
         for (std::uint32_t v = 0; v < N; ++v) w.nodes[v].col = w.x[v]; // as drawn (set again below)
-        Report r;
-        count_crossings(w, r);
-        return std::make_tuple(r.extra_crossings, r.bad_switches, r.overlaps);
+        return count_faults(w);
     };
     const auto score = [&] {
         const auto [extra, bad, overlaps] = faults();
@@ -1032,7 +1311,8 @@ void assign_columns(Work& w, const std::vector<double>* order) {
         };
         std::vector<Level> levels;
         for (const auto& R : w.runs) {
-            if (R.unit < 0 || R.track < 0 || R.first == R.last || R.edges.empty()) continue;
+            if (R.unit < 0 || R.track < 0 || R.first == R.last || R.edges.empty() || w.cut_short.contains(static_cast<std::uint32_t>(&R - w.runs.data()))) continue;
+            if (loop(w, R)) continue; // no shorter than what stands on it, no longer
             if (w.nodes[R.first].kind == Node::Kind::cut || w.nodes[R.last].kind == Node::Kind::cut) continue;
             const bool first_low = w.nodes[R.first].s <= w.nodes[R.last].s;
             const std::uint32_t lo = first_low ? R.first : R.last, hi = first_low ? R.last : R.first;
@@ -1068,6 +1348,8 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             std::nth_element(per.begin(), q, per.end());
             scale = std::max(scale, *q);
         }
+        if (w.scale_most > 0.0) scale = std::min(scale, w.scale_most);
+        w.track_scale = scale;
         struct Want {
             std::uint32_t lo = 0, hi = 0;
             double gap = 0.0;
@@ -1153,23 +1435,20 @@ void assign_columns(Work& w, const std::vector<double>* order) {
             std::vector<Meet> meets;
             for (const auto& place : w.slice->roads[r].places)
                 for (std::uint32_t e = 0; e < w.edges.size(); ++e) {
+                    const auto along = road_on(e, place);
+                    if (!along) continue;
                     const auto& E = w.edges[e];
-                    if (E.a == E.b || E.slice_edge >= w.slice->edges.size()) continue;
-                    const auto& se = w.slice->edges[E.slice_edge];
-                    if (se.tdb != place.tdb || E.to - E.from < 1e-6) continue;
-                    const double at = (se.to >= se.from ? place.metres - se.from : se.from - place.metres);
-                    if (at < E.from || at > E.to) continue;
                     const auto L = w.low(E), H = w.high(E);
                     Meet m;
                     m.edge = e;
-                    m.along = (at - E.from) / (E.to - E.from);
-                    if (L != E.a) m.along = 1.0 - m.along;
+                    m.along = *along;
                     m.s = w.nodes[L].s + m.along * (w.nodes[H].s - w.nodes[L].s);
                     m.level = E.bend == none && !E.pure;
                     m.row = m.level ? E.home : w.nodes[m.along < 0.5 ? L : H].row;
                     if (m.level) {
-                        m.before = std::abs(w.nodes[L].row - E.home);
-                        m.after = std::abs(w.nodes[H].row - E.home);
+                        const auto arc_lo = turn_arc(w, L), arc_hi = turn_arc(w, H);
+                        m.before = arc_lo ? arc_lo->reach : std::abs(w.nodes[L].row - E.home);
+                        m.after = arc_hi ? arc_hi->reach : std::abs(w.nodes[H].row - E.home);
                     }
                     meets.push_back(m);
                     break;

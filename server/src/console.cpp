@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/server/console.hpp>
 
 #include <algorithm>
@@ -23,8 +27,13 @@
 #include <openrts/net/placement.hpp>
 #include <openrts/net/wire.hpp>
 #include <openrts/server/packet_dump.hpp>
+#ifdef OPENRTS_SERVER_SIGNALLING
+#include <openrts/server/signalling_route_host.hpp>
+#include <openrts/signalling/explain.hpp>
+#endif
 #include <openrts/simulation/electrification.hpp>
 #include <openrts/simulation/electronic_map.hpp>
+#include <openrts/simulation/signal_reading.hpp>
 
 namespace openrts::server {
 
@@ -110,6 +119,9 @@ constexpr const char* help_text =
     "                                 at a station of two kinds of current the section's kind\n"
     "  industry [reset]               what each player loaded and unloaded at the pickups, the loaded cars his trains moved,\n"
     "                                 their tonne-km, by cargo; reset: count anew (the old ones kept in a file)\n"
+    "  stores [<n> <percent>]         the open stores and how full they are; with a number: store n filled so far\n"
+    "  works [<n> <cargo> <t>]        the works, what they make and have in stock; with numbers: so many tonnes of its cargo\n"
+    "  works places                   the route's places by the names a works' file calls them\n"
     "  destination [<train>]          where the cars go to be loaded and unloaded: the route's places by number, or a train's\n"
     "                                 cars and the places that suit them\n"
     "  destination <train> [car <n>] <place>|none|auto  send the train's cars (or one, from 1) to a place by its number,\n"
@@ -146,7 +158,8 @@ constexpr const char* help_text =
     "  junction <node> [branch] [lock|unlock]  throw or lock a junction (TDB node)\n"
     "  signal <item|name> [what]      a signal (TDB item, or its name if only one has it): its mode and aspect,\n"
     "                                 or: <aspect> hold it there (manual, a route leaves it so), open (until a\n"
-    "                                 train passes it), auto (automatic block), close (manual), default\n"
+    "                                 train passes it), auto (automatic block), close (manual), default,\n"
+    "                                 why: what is known of what its script goes by\n"
     "                                 aspects: stop, stop_and_proceed, restricting, approach_1..3, clear_1, clear_2\n"
     "  signal type <type> <manual|open|auto>  every signal with a head of that sigcfg type\n"
     "  signal type <type> normal on|off  the type shown as normal (its heads count for their signal's aspect)\n"
@@ -239,6 +252,9 @@ constexpr const char* help_text_ru =
     "  industry [reset]               сколько каждый игрок погрузил и выгрузил на пунктах погрузки, сколько гружёных\n"
     "                                 вагонов перевезли его поезда и их тонно-километры, по грузам; reset: считать\n"
     "                                 заново (прежнее остаётся в файле)\n"
+    "  stores [<n> <percent>]         открытые склады и сколько в них груза; с числом: заполнить склад n настолько\n"
+    "  works [<n> <груз> <т>]         заводы: что из чего делают и что у них есть; с числами: столько тонн этого груза\n"
+    "  works places                   места маршрута под теми именами, какими их называют в файле заводов\n"
     "  destination [<train>]          куда идут вагоны на погрузку и выгрузку: места маршрута по номерам или вагоны поезда\n"
     "                                 и места, которые им подходят\n"
     "  destination <train> [car <n>] <place>|none|auto  послать вагоны поезда (или один, с 1) на место по его номеру,\n"
@@ -277,7 +293,8 @@ constexpr const char* help_text_ru =
     "  junction <node> [branch] [lock|unlock]  перевести или запереть стрелку (узел TDB)\n"
     "  signal <item|name> [what]      светофор (объект TDB или его имя, если оно только у одного): его режим и показание,\n"
     "                                 или: <aspect> — держать это показание (ручной режим, маршрут его так и оставляет),\n"
-    "                                 open (до прохода поезда), auto (автоблокировка), close (ручной), default (умолчания)\n"
+    "                                 open (до прохода поезда), auto (автоблокировка), close (ручной), default (умолчания),\n"
+    "                                 why — почему он такой: что известно о том, по чему решает скрипт карты\n"
     "                                 показания: stop, stop_and_proceed, restricting, approach_1..3, clear_1, clear_2\n"
     "  signal type <type> <manual|open|auto>  все светофоры, у которых есть голова этого типа sigcfg\n"
     "  signal type <type> normal on|off  тип показывается как нормальный (его головы влияют на показание светофора)\n"
@@ -1098,6 +1115,137 @@ std::string save_industry(const GameServer& server, ServerRoute& route) {
     return write_industry(server, route, "statistics");
 }
 
+std::string load_stores_file(GameServer& server, ServerRoute& route) {
+    if (server.stores().empty()) return {};
+    const auto file = route.industry_folder() / "stores.json";
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    if (!server.read_stores(text, error)) return trf("open stores: %s: %s; all at their usual level", shown_path(file).c_str(), error.c_str());
+    return {};
+}
+
+std::string save_stores_file(const GameServer& server, ServerRoute& route) {
+    if (server.stores().empty()) return {};
+    const auto folder = route.industry_folder();
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    const auto file = folder / "stores.json";
+    return write_whole(file, server.stores().text() + "\n") ? std::string() : trf("could not write %s", shown_path(file).c_str());
+}
+
+std::string load_works_file(GameServer& server, ServerRoute& route) {
+    if (server.works().empty()) return {};
+    const auto file = route.industry_folder() / "works_stock.json";
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    if (!server.read_works(text, error)) return trf("works: %s: %s; all have what they began with", shown_path(file).c_str(), error.c_str());
+    return {};
+}
+
+std::string save_works_file(const GameServer& server, ServerRoute& route) {
+    if (server.works().empty()) return {};
+    const auto folder = route.industry_folder();
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    const auto file = folder / "works_stock.json";
+    return write_whole(file, server.works().text() + "\n") ? std::string() : trf("could not write %s", shown_path(file).c_str());
+}
+
+std::string works_cargo_text(const GameServer& server, const industry::Works::Cargo& cargo) {
+    return cargo.name.empty() ? server.cargo_name(cargo.id) : cargo.name;
+}
+
+std::string recipe_text(const GameServer& server, const industry::Works& works, const industry::Works::Recipe& recipe) {
+    const auto side = [&](const std::vector<industry::Works::Recipe::Part>& parts) {
+        std::string out;
+        for (const auto& part : parts) {
+            char mass[32];
+            std::snprintf(mass, sizeof mass, "%.4g", part.mass / 1000.0);
+            out += (out.empty() ? "" : ", ") + trf("%s %s t", works_cargo_text(server, works.cargoes[part.cargo]).c_str(), mass);
+        }
+        return out.empty() ? std::string(tr("nothing")) : out;
+    };
+    char minutes[32];
+    std::snprintf(minutes, sizeof minutes, "%.4g", recipe.seconds / 60.0);
+    return side(recipe.takes) + " \xE2\x86\x92 " + side(recipe.gives) + trf(", %s min", minutes);
+}
+
+std::string store_text(const GameServer& server, const ServerRoute& route, const std::size_t store) {
+    const auto& stores = server.stores().stores();
+    if (store >= stores.size()) return {};
+    const auto& s = stores[store];
+    auto text = !s.name.empty() ? s.name : s.cargo.empty() ? s.place.cargo : server.cargo_name(s.cargo);
+    if (store < route.store_places().size() && !route.store_places()[store].empty()) text += " (" + route.store_places()[store] + ")";
+    return text;
+}
+
+namespace {
+
+// stores | stores <n> <percent>
+[[nodiscard]] std::string stores_command(GameServer& server, const ServerRoute& route, const std::vector<std::string>& words) {
+    const auto& stocks = server.stores();
+    if (stocks.empty()) return tr("no open stores on this route");
+    const auto line = [&](const std::size_t i) {
+        const auto& s = stocks.stores()[i];
+        const double share = stocks.share(i);
+        auto text = trf("  %zu  %s: %.0f %%", i + 1, store_text(server, route, i).c_str(), share * 100.0);
+        if (s.capacity > 0.0) text += trf(", %.0f of %.0f t", share * s.capacity / 1000.0, s.capacity / 1000.0);
+        return text + trf("; transfer %u, tile %d %d", s.place.uid, s.place.tile_x, s.place.tile_z) + '\n';
+    };
+    if (words.size() >= 3) {
+        const auto n = std::strtoul(words[1].c_str(), nullptr, 10);
+        char* end = nullptr;
+        const double percent = std::strtod(words[2].c_str(), &end);
+        if (n == 0 || n > stocks.stores().size() || end == words[2].c_str() || !(percent >= 0.0 && percent <= 100.0))
+            return "usage: stores [<n> <percent>]";
+        server.set_store(n - 1, percent / 100.0);
+        return line(n - 1);
+    }
+    std::string text = std::string(tr("open stores:")) + '\n';
+    for (std::size_t i = 0; i < stocks.stores().size(); ++i) text += line(i);
+    return text;
+}
+
+// works | works places | works <n> <cargo> <t>
+[[nodiscard]] std::string works_command(GameServer& server, const ServerRoute& route, const std::vector<std::string>& words) {
+    if (words.size() == 2 && core::fold_case(words[1]) == "places") {
+        std::string text;
+        for (const auto& place : server.work_places())
+            if (!place.exit) text += "  \"" + place.key + "\": " + ui::work_place_text(place.name, place.tracks) + (place.purpose.empty() ? "" : " (" + place.purpose + ")") + '\n';
+        return text.empty() ? std::string(tr("the route has no places where cars are loaded or unloaded")) : text;
+    }
+    const auto& stocks = server.works();
+    if (stocks.empty()) return tr("no works on this route");
+    const auto& all = stocks.works();
+    if (words.size() >= 4) {
+        const auto n = std::strtoul(words[1].c_str(), nullptr, 10);
+        char* end = nullptr;
+        const double tonnes = std::strtod(words[3].c_str(), &end);
+        if (n == 0 || n > all.size() || end == words[3].c_str() || !(tonnes >= 0.0 && tonnes <= 1.0e7)) return "usage: works [<n> <cargo> <t>]";
+        const auto& cargoes = all[n - 1].cargoes;
+        const auto wanted = core::fold_case(words[2]);
+        const auto found = std::find_if(cargoes.begin(), cargoes.end(), [&](const auto& c) { return c.id == wanted; });
+        const auto cargo = found != cargoes.end() ? std::optional(static_cast<std::size_t>(found - cargoes.begin())) : stocks.cargo(n - 1, wanted);
+        if (!cargo) return trf("%s has no cargo \"%s\"", all[n - 1].name.c_str(), words[2].c_str());
+        server.set_works_stock(n - 1, *cargo, tonnes * 1000.0);
+        return trf("%s: %s: %.1f t", all[n - 1].name.c_str(), works_cargo_text(server, cargoes[*cargo]).c_str(), cargoes[*cargo].mass / 1000.0);
+    }
+    std::string text = std::string(route.works_by_host() ? tr("works, set by the server's host:") : tr("works, as the route has them:")) + '\n';
+    for (std::size_t w = 0; w < all.size(); ++w) {
+        text += "  " + std::to_string(w + 1) + "  " + all[w].name + '\n';
+        for (const auto& recipe : all[w].recipes) text += "       " + recipe_text(server, all[w], recipe) + '\n';
+        for (const auto& cargo : all[w].cargoes)
+            text += "       " + trf("%s (%s): %.1f t", works_cargo_text(server, cargo).c_str(), cargo.id.c_str(), cargo.mass / 1000.0) + '\n';
+    }
+    return text;
+}
+
+} // namespace
+
 std::string reset_industry(GameServer& server, ServerRoute& route) {
     auto& stats = server.industry();
     std::string kept;
@@ -1145,7 +1293,7 @@ static std::string destination_command(GameServer& server, const std::vector<std
     if (words.size() < 2) {
         for (const auto& p : places) {
             out << "  " << p.number << ' ' << with_purpose(ui::work_place_text(p.name, p.tracks), p.purpose) << ": "
-                << (p.loads && p.unloads ? tr("loads and unloads") : p.loads ? tr("loads") : tr("unloads"));
+                << (p.exit ? tr("a way off the map") : p.loads && p.unloads ? tr("loads and unloads") : p.loads ? tr("loads") : tr("unloads"));
             if (p.going != 0) out << "; " << trf("cars going: %u", static_cast<unsigned>(p.going));
             out << '\n';
         }
@@ -1194,7 +1342,7 @@ static std::string destination_command(GameServer& server, const std::vector<std
         // What the cars need there; one that does neither: told so by the order.
         const auto it = std::find_if(suiting.begin(), suiting.end(), [&](const PlaceForCars& p) { return p.number == *number; });
         order.place = named->key;
-        order.action = it != suiting.end() ? it->action : named->loads ? Action::load : Action::unload;
+        order.action = it != suiting.end() ? it->action : named->exit ? Action::leave : named->loads ? Action::load : Action::unload;
     }
     std::string error;
     const auto done_to = server.order_destination(*train, order, tr("the server's console"), error);
@@ -2000,6 +2148,8 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
         if (lower(std::string(arg(1))) == "reset") return reset_industry(server, route);
         return industry_text(server);
     }
+    if (command == "stores") return stores_command(server, route, words);
+    if (command == "works") return works_command(server, route, words);
     if (command == "destination") return destination_command(server, words);
     if (command == "retarders") {
         const auto* retarders = route.network().retarders();
@@ -2272,7 +2422,8 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
         if (const auto* signals = route.signals()) {
             for (const auto& head : signals->heads()) {
                 // The mode as 0x460C carries it: the head's `enabled`, its unit's mode.
-                out << "head " << head.track_item << ' ' << static_cast<int>(head.state) << ' ' << static_cast<int>(head.draw_state) << ' '
+                const auto shown = simulation::reading_of(head);
+                out << "head " << head.track_item << ' ' << shown.number() << ' ' << static_cast<int>(shown.draw_state) << ' '
                     << static_cast<int>(signals->dispatched() ? head.enabled : head.mode) << '\n';
             }
         }
@@ -2372,6 +2523,12 @@ static std::string run_command_unchecked(GameServer& server, ServerRoute& route,
         // Done first, then told (two arguments of one call have no order: the answer was the state before it).
         const auto report = [&](const bool ok) { return done(ok, server.signal_report(item)); };
         const auto action = [&](const GameServer::SignalAction a) { return report(server.control_signal(item, a, error)); };
+#ifdef OPENRTS_SERVER_SIGNALLING
+        if (what == "why") {
+            const auto why = route.signals() ? script_why(*route.signals(), item) : std::nullopt;
+            return server.signal_report(item) + (why ? '\n' + signalling::explain_text(*why) : std::string());
+        }
+#endif
         if (what == "open") return action(GameServer::SignalAction::open);
         if (what == "auto" || what == "automatic") return action(GameServer::SignalAction::automatic);
         if (what == "close") return action(GameServer::SignalAction::close);

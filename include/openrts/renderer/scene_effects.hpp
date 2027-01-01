@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The experimental path's frame effects, shared by the model and terrain
@@ -95,6 +99,16 @@ struct SceneEffectSettings {
     // high took 60 fps down to 10), coarser and softer.
     bool occlusion_low = false;
     bool aerial_perspective = true;
+    // The mist by the weather, the hour and the season (mist.hpp), in the
+    // aerial perspective: its thickness as a factor (0..3; 0 none).
+    float mist = 1.0f;
+    // The morning's low patches of it on the ground (ground_mist.hpp), by
+    // the same strength: passes of their own, none but in the mornings.
+    bool ground_mist = true;
+    // Wet surfaces after the rain and in the dew (wet_places.hpp): a pass
+    // before the scene, none while it is dry; the puddles on them.
+    bool wet_surfaces = true;
+    bool puddles = true;
     float shadow_distance = 250.0f; // m, the last cascade's end (100..1000)
     std::uint32_t shadow_map_size = 2048; // texels a side of each cascade (1024, 2048, 4096)
     std::uint32_t shadow_cascades = 3;    // 2..4
@@ -138,6 +152,12 @@ struct SceneEffectSettings {
     // their power, where they shine and how far they reach, so a floodlight
     // does not light the cab through its roof.
     std::uint32_t lamp_shadows = 3;
+    // The signals' burning lenses light the track and their own hoods
+    // (signal_lamp.hpp; the clustered lights). openRTS's own.
+    bool signal_lamps = true;
+    // The signals' lamps warm up and cool down as filaments do
+    // (signal_filament.hpp); off: on and off at once, as in RTS.
+    bool gradual_signals = true;
     // Bloom (BloomRenderer, the HDR frame): the light of the lamps, signals
     // and headlights and of what is over 1 (the sun) spread round them;
     // strength 0..3, 1 as made; bloom_textures: at night the textures'
@@ -152,6 +172,12 @@ struct SceneEffectSettings {
     // the camera's depth pre-pass too. Off by default (openRTS's own).
     bool light_shafts = false;
     float light_shafts_strength = 1.0f;
+    // The lamps' and the signals' light in the air (lamp_air.hpp, the light
+    // shafts' pass; the HDR frame): how thick the air is by the weather,
+    // the season and the hour; strength 0..4, 1 as made. The camera's depth
+    // pre-pass too. openRTS's own.
+    bool lamp_air = false;
+    float lamp_air_strength = 1.0f;
     // Temporal anti-aliasing (TemporalAA, the HDR frame): the camera's depth
     // pre-pass, and the moving models' depth (moving_depth()) for their
     // motion. Over the MSAA, not instead of it.
@@ -218,6 +244,7 @@ struct SceneEffectStats {
     float focus_texel = 0.0f; // its texel (m)
     float near_texel = 0.0f;  // the first cascade's (m)
     float daylight = 0.0f;    // 0 night .. 1 full day, for the lamps
+    float light = 0.0f;       // what it is from: the sun's and the sky's light on the ground (linear)
     float lamp_strength = 1.0f; // the lamps' strength this frame
     std::uint32_t lamp_shadows = 0; // lamps throwing shadows this frame
     std::uint32_t lamp_shadows_drawn = 0; // of them, maps drawn this frame (the rest kept)
@@ -305,10 +332,23 @@ public:
     [[nodiscard]] std::vector<WGPUCommandBuffer> finish_parallel(TaskPool& pool);
     // Group 2 of the experimental pipelines (valid also when every effect is off).
     [[nodiscard]] WGPUBindGroup bind_group() const noexcept;
+    // The same for another view of the scene drawn before begin_frame() (a
+    // side mirror's): the last frame's light, shadow maps and haze, without
+    // what goes by the frame's own pixels (the occlusion, the rays, the wet
+    // places, the lamps' clusters: the lamps as the models' own rings have
+    // them). nullptr before the first frame.
+    [[nodiscard]] WGPUBindGroup second_view();
     // Whether this frame is shown as players see it: no debug view (the
     // material's, the occlusion's). The models' short shader has none
     // (plain_shaders).
     [[nodiscard]] bool ordinary() const noexcept;
+    // The cab or salon the eye is in as this frame draws it (none: not in
+    // one): dry (SceneEffectSettings::wet_surfaces). Before record().
+    void set_room(const std::optional<ModelRoom>& room);
+    // This frame draws the rain's shelters from above in
+    // ModelRenderer::cover_slot: the still casters within this distance
+    // wanted (0: none). Never with the snow's: no snow falls on wet ground.
+    [[nodiscard]] float cover_range() const noexcept;
     // Shadow casters wanted within this distance of the camera (0: none).
     [[nodiscard]] float shadow_range() const noexcept;
     // Whether this frame has depth passes (shadows or the occlusion's pre-pass).

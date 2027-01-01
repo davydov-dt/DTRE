@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The reflection: a type described once, in a function beside it that the
@@ -105,6 +109,9 @@ struct Meta {
     std::string_view items;
     std::string_view names;
     std::string_view bits;
+    // Seldom given: left out of the files while it is false, 0, "", an empty
+    // list or none (a member added later, the files written before it alike).
+    bool sparse = false;
 };
 
 // Who may call a method or hear an event (docs/mods-api.md, the Side column).
@@ -246,6 +253,13 @@ struct TypeInfo {
     // In place of the steps, all at once (a Luau class's Migrate): given the
     // version the members came from.
     std::function<void(core::json5::Value& members, int from)> migrate;
+
+    // Where a structure keeps the members it does not know (a newer build's:
+    // t.unknown), so that they are written back wherever it is nested. None:
+    // they are told and left out (a component keeps its own by
+    // Reading::unknown).
+    using Unknown = std::vector<std::pair<std::string, core::json5::Value>>;
+    std::function<Unknown*(const void*)> unknown;
 
     // By name, or by an old name.
     [[nodiscard]] const Member* find(std::string_view name) const noexcept;
@@ -651,6 +665,11 @@ public:
         event.name = name;
         event.side = meta.side;
         event.signature = meta.signature;
+    }
+
+    // A structure's own place for the members it does not know.
+    void unknown(TypeInfo::Unknown T::*pointer) {
+        info_.unknown = [pointer](const void* object) { return const_cast<TypeInfo::Unknown*>(&(static_cast<const T*>(object)->*pointer)); };
     }
 
     // The version of the members in the files, from 1 (the default). With a

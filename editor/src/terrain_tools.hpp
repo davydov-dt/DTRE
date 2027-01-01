@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's terrain tools (docs/editor.md 3.3): the Ground tool's
@@ -14,6 +18,8 @@
 #include <openrts/editor/unsaved.hpp>
 #include <openrts/editor/world.hpp>
 #include <openrts/mcp/endpoint.hpp>
+
+#include "ground_covers.hpp"
 
 #include <imgui.h>
 
@@ -32,6 +38,7 @@
 namespace openrts::project {
 struct Project;
 struct NewGround;
+struct Source;
 }
 namespace openrts::assets {
 class HeightField;
@@ -61,6 +68,9 @@ struct TerrainFrame {
     std::function<std::size_t(std::int32_t tile_x, std::int32_t tile_z)> planted;
     // The layers of marks over the geodata window's map (mark_layers.hpp).
     std::function<void(ImDrawList*, const MapPicture&)> over_map;
+    // The project's files: another number when they changed; those built.
+    std::uint64_t files_version = 0;
+    std::function<void(std::vector<project::Source>)> build;
 };
 
 // The Ground window's modes: the brushes; "Add ground" (tiles made where
@@ -217,6 +227,7 @@ public:
     void geodata_choose_box(const GeoBox& box);
     [[nodiscard]] const std::vector<TerrainKey>& geodata_chosen() const;
     // No ground in the project's own files at all (a new project).
+    // (or a new project's first tile alone, untouched: relief takes its place).
     [[nodiscard]] bool project_without_ground() const;
     [[nodiscard]] bool previewing() const noexcept { return static_cast<bool>(import_); }
     // The preview's cost: the tiles Apply makes and changes, their memory
@@ -268,6 +279,19 @@ public:
     // files deleted from the project); refused (error in words) while
     // objects or track are on it.
     StrokeResult remove_tile(std::int32_t tile_x, std::int32_t tile_z);
+    // "Fill the tile": covered all over with a layer, one step of the undo;
+    // refused (error in words) with no ground there.
+    StrokeResult fill_tile(std::int32_t tile_x, std::int32_t tile_z, const assets::TerrainLayer& layer);
+    // The tile it fills: the one in the middle of the view, or (looking far)
+    // the one the view is over; none with no ground there.
+    [[nodiscard]] std::optional<TerrainKey> tile_in_view();
+    // The ground's covers (ground_covers.hpp).
+    [[nodiscard]] GroundCovers& covers() noexcept { return covers_; }
+    // Files let go on a window: pictures on the Ground window, or on the
+    // picture while the brush paints, become covers (true: taken).
+    bool take_files(std::string_view window, const std::vector<std::filesystem::path>& files);
+    // The metres a repeat of a cover: as set here last, as the ground has it, else 4.
+    [[nodiscard]] float tiling_of(const std::string& material);
     // A tile's memory and video memory (its heights, the min/max tree), bytes.
     [[nodiscard]] static std::size_t tile_memory();
 
@@ -359,6 +383,13 @@ private:
     std::string ground_field_of_;           // ... and the project's value it was taken from
     std::string micro_field_;
     float tiling_field_ = 4.0f;
+    // The covers: the list, the materials the ground has (of which edits_),
+    // each one's metres a repeat as set here, the tile "Fill the tile" shows.
+    GroundCovers covers_;
+    std::vector<std::string> used_covers_;
+    std::uint64_t used_covers_of_ = ~std::uint64_t{0};
+    std::map<std::string, float> tilings_;
+    std::optional<TerrainKey> fill_shown_;
 
     void attach();
     [[nodiscard]] std::filesystem::path msts_tiles_folder() const;
@@ -400,6 +431,11 @@ private:
     [[nodiscard]] std::shared_ptr<assets::TerrainTile> load_tile(std::int32_t tile_x, std::int32_t tile_z);
     void take_changes(TerrainEdit& edit);
     void push_change(const TerrainChange& change);
+    [[nodiscard]] bool first_ground_alone() const;
+    void update_covers();
+    void cover_ui();
+    void choose_cover(const std::string& material);
+    void outline_tile(const TerrainKey& key, ImU32 colour, ImVec2 pos, ImVec2 size) const;
     // An edit's end: its step on the undo with the objects that followed the ground.
     using Stays = std::function<bool(const ObjectKey& key, const RoutePoint& at)>;
     // (`commit` false: the world's step goes on.)

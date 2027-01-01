@@ -12,6 +12,7 @@ more detail.
 | [Graphics](graphics.md) | RTS's and openRTS's renderers, presets, anti-aliasing, DLSS, ray tracing, PBR, HDR |
 | [Mods](mods.md) | content mods and script mods: where they go, how to switch them on, are they safe |
 | [The map editor](editor.md) | the route editor inside the game: what it does now and what is coming |
+| [Your map's signalling](map-signalling.md) | for map authors: build it, answer its questions, check the lights |
 
 How to get and start the game: [Players](../players/index.md).
 

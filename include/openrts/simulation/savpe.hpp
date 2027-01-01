@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstddef>
@@ -37,7 +41,8 @@ struct SavpeStop {
     double far{};         // leg distance of the far end
     double length{};      // the platform's length, m
     std::uint32_t item = 0xFFFFFFFFu; // that end's TDB item
-    float km = -1.0f;     // its milepost (simulation/milepost.hpp), -1 none
+    float km = -1.0f;     // its milepost by the posts on the route (none there: simulation/milepost.hpp), -1 none
+    float km_from = -1.0f; // that of the platform's near end, -1 none
     // Its voices (SavpeVoicePoint, or own voices: savpe_apply_own_voices),
     // empty: none. The script's files are relative to its folder.
     std::string voice;                 // its name alone (lines made of parts, own voices)
@@ -125,7 +130,9 @@ struct SavpeVoiceLine {
 
 // Each stop its voice from the line that fits the stops best. A stop takes
 // the line's points whose name agrees with its own within `name_tolerance`
-// km, else those within `tolerance` km not named as another stop of the
+// km of its platform, else those within `tolerance` km of the platform's far
+// end, of the platform, or (`name_tolerance`) the next stop of a train that
+// calls at the route's stop before; none of them named as another stop of the
 // route (in a line made of parts, the named ones first); of them the trains
 // going the route's way, the phrase most trains have, the nearest of
 // equals: one train's timetable a stop out (the Moscow line's 6102) or

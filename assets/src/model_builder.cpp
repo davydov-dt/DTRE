@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "model_builder.hpp"
 
 #include <algorithm>
@@ -557,6 +561,26 @@ void complete_model(ModelImport& out, const ModelImportOptions& options) {
                         for (auto& key : node.positions) key.value[c] += move[c];
             m.bounds_low[c] += move[c];
             m.bounds_high[c] += move[c];
+        }
+        if (m.rig) {
+            // The bones' roots with their clips, and the vertices they hold.
+            const glm::vec3 by(move[0], move[1], move[2]);
+            auto rig = std::make_shared<anim::Rig>(*m.rig);
+            for (auto& joint : rig->joints)
+                if (joint.parent < 0) joint.rest.move += by;
+            for (auto& bone : rig->bones)
+                for (auto& row : bone.inverse_bind.rows) row.w -= glm::dot(glm::vec3(row), by);
+            for (auto& clip : rig->clips) {
+                auto moved = std::make_shared<anim::Clip>(*clip);
+                for (const auto& track : moved->tracks)
+                    if (rig->joints[track.joint].parent < 0)
+                        for (std::uint32_t k = 0; k < track.move.count; ++k) moved->vectors[track.move.first + k] += by;
+                clip = std::move(moved);
+            }
+            m.rig = std::move(rig);
+            for (std::size_t v = 0; v < m.vertices.size() && v < m.influences.size(); ++v)
+                if (m.influences[v].tied())
+                    for (std::size_t c = 0; c < 3; ++c) m.vertices[v].position[c] += move[c];
         }
     }
     // openRTS never moves the first node, animated or not (RTS's rule,

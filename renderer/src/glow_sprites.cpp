@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/renderer/glow_sprites.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
@@ -83,7 +87,7 @@ struct GlowSpriteRenderer::Impl {
     std::vector<Texture> textures;
     WGPUBuffer instances = nullptr;
     std::uint64_t capacity = 0;
-    float size_factor = 65.0f / 45.0f;
+    float size_factor = light_size_factor;
     // The sprites of one texture, one after another: a draw each.
     struct Range {
         std::uint32_t texture{};

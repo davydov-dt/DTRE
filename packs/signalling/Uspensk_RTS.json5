@@ -1,0 +1,27 @@
+// The interlocking's corrections for Uspensk_RTS (docs/native-signalling-implementation.md,
+// "Trap switches"): the safety and catch dead ends the map names in its track labels, those with no
+// signal out of them. With one it is a siding to draw out onto, and its switch an ordinary one (a
+// dispatcher among the testers, 2026-12-30). By the switch's junction in the world ("tile x,tile z,uid").
+{
+  trap_switches: {
+    // Track 8, «предохр. тупик».
+    "Красная Горка": ["-4683,15565,10627"],
+    // Track 11, «предохр. тупик».
+    "Успенская-II": ["-4678,15581,10252"],
+  },
+  // The hump yard of Успенская ("The hump" there): its signals (Г1, Г2), its switches, its tracks and its retarders
+  // are found by the rule. With the retarders' automatic braking a cut leaves the 2nd position at 12 km/h, faster where it
+  // would stop short or the next one catches up with it; from the 3rd it goes as fast as it takes to come to the cars on
+  // its track at 3 km/h, 5 at the most. A train is pushed at 7 km/h under the green light, 5 under the yellow and green, 3
+  // under the yellow (a hump's dispatcher, 2026-12-31, 2027-01-01). From the 1st one at 23: of 15 to 25 the cuts keep the
+  // interval best at 23 to 25 (twelve humpings of 9 to 12 cuts); slower ones are longer on the head switch.
+  humps: {
+    "Успенская": { exit: { "1": 23, "2": 12 }, join: { most: 3, limit: 5 }, push: { slow: 3, normal: 5, fast: 7 }, interval: 3 },
+  },
+  // The group signals ("Group signals" there): each stands for several tracks of the yard that have none of their own
+  // that way (the dispatchers among the testers, 2026-12-31); which tracks, and the ways from them, the rule finds.
+  // МГ1 and МГ2 stand at the hump's end of the same tracks.
+  group_signals: {
+    "Успенская": ["М32", "М34", "М38", "МГ1", "МГ2"],
+  },
+}

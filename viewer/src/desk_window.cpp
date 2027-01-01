@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The control desks' window: a control of the cab chosen, its handle moved
 // or its button pressed, done. The game goes on behind it, the cab's handle
 // follows the real one at once.

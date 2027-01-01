@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The speed recorder tape's texts (tape/, tools/tape-view, the game's
 // Ctrl+F9 window): its analysis, table, rules, profile and journal.
 // Joined by text.cpp's table.
@@ -27,6 +31,64 @@ std::span<const TextPair> tape_texts() {
         {"grade %+.1f per mille, height %.2f m", "уклон %+.1f ‰, высота %.2f м"},
         {"driver's valve %s", "кран машиниста %s"},
         {"no tape", "ленты нет"},
+        // Handed in for decoding: the archive, the report, the lists.
+        {"no tape in the archive", "в архиве нет ленты"},
+        {"the tape in the archive is too long", "лента в архиве слишком длинная"},
+        {"the file cannot be written: %s", "файл не записывается: %s"},
+        {"the tape holds no line", "на ленте нет ни одной строки"},
+        {"%.1f km, %s, %.0f km/h at most, stops: %u", "%.1f км, %s, скорость до %.0f км/ч, стоянок: %u"},
+        {"no violations", "нарушений нет"},
+        {"violations: %u", "нарушений: %u"},
+        {"remarks: %u", "замечаний: %u"},
+        {"The facts too", "Показать и факты"},
+        {"and %u more", "и ещё %u"},
+        {"came", "пришла"},
+        {"found", "найдено"},
+        {"run", "поездка"},
+        {"%s, train %u", "%s, поезд %u"},
+        {"tapes: %s: not taken (%s)", "ленты: %s: не принята (%s)"},
+        {"tapes: %s, train %u: %s; %s; %s", "ленты: %s, поезд %u: %s; %s; %s"},
+        {"this server takes no tapes for decoding", "сервер не принимает ленты в расшифровку"},
+        {"the tape is too long for the server", "лента слишком длинная для сервера"},
+        {"too many tapes wait for decoding: hand it in later", "расшифровки ждёт слишком много лент: отправьте позже"},
+        {"too many tapes in an hour: hand it in later", "слишком много лент за час: отправьте позже"},
+        {"no room for tapes on the server", "на сервере нет места для лент"},
+        {"the server cannot write the tape", "сервер не может записать ленту"},
+        {"the server stops", "сервер останавливается"},
+        {"the drivers' tapes: %zu, into %s", "ленты машинистов: %zu, папка %s"},
+        {"being decoded: %zu", "расшифровывается: %zu"},
+        {"  %u  %s  %s, train %u: %s; %s", "  %u  %s  %s, поезд %u: %s; %s"},
+        {"%s, train %u: %s; %s", "%s, поезд %u: %s; %s"},
+        {"no tape %u", "ленты %u нет"},
+        {"Tapes", "Ленты"},
+        // The driver's side (viewer/src/tape_handin.cpp).
+        {"The tape for decoding###tape_handin", "Лента в расшифровку###tape_handin"},
+        {"Send for decoding", "Отправить в расшифровку"},
+        {"tape: %s: not decoded: %s", "лента: %s: не расшифрована: %s"},
+        {"tape: %s is handed in for decoding, %zu KB", "лента: %s отправляется в расшифровку, %zu КБ"},
+        {"tape: %s is decoded: %s", "лента: %s расшифрована: %s"},
+        {"Send again", "Отправить ещё раз"},
+        {"Show the tape", "Показать ленту"},
+        {"You and the server's host see what is found.", "Что найдено, увидите вы и владелец сервера."},
+        {"being sent: %.0f %%", "отправляется: %.0f %%"},
+        {"being decoded", "расшифровывается"},
+        {"not taken: %s", "не принята: %s"},
+        {"the server does not answer", "сервер не отвечает"},
+        {"the server's answer cannot be read", "ответ сервера не читается"},
+        {"the train is no longer yours", "поезд больше не ваш"},
+        {"Send the tape for decoding", "Отправить ленту в расшифровку"},
+        {"The tape is decoded", "Лента расшифрована"},
+        {"The tape is sent for decoding", "Лента отправлена в расшифровку"},
+        {"A tape in a network game", "Лента в сетевой игре"},
+        {"The speed recorder's tape is started by the key: %s.", "Скоростемерная лента включается клавишей: %s."},
+        {"The speed recorder's tape is kept by itself while you drive; at the trip's end you may send it for decoding.",
+         "Скоростемерная лента пишется сама, пока вы ведёте поезд; в конце поездки её можно отправить в расшифровку."},
+        {"No tapes yet.", "Лент пока нет."},
+        {"Take the drivers' tapes for decoding", "Принимать ленты машинистов в расшифровку"},
+        {"  tapes [<number>]               the speed recorder tapes the drivers handed in and what was found on them; one's findings\n"
+         "  tapes on|off                   the drivers' tapes taken for decoding or not",
+         "  tapes [<number>]               скоростемерные ленты, сданные машинистами, и что на них найдено; по номеру — все находки ленты\n"
+         "  tapes on|off                   принимать ленты в расшифровку или нет"},
         // The panels.
         {"Analysis (%zu)###findings", "Автоанализ (%zu)###findings"},
         {"Table###table", "Таблица###table"},

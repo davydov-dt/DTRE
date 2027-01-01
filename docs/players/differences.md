@@ -14,7 +14,8 @@ or are new. The main ones are below.
   server's window, or from another computer with a password
   ([for dispatchers](dispatchers.md)).
 - **Chat and voice on the radio**, a radio call, talking aloud near other
-  players. Each dispatcher has his own radio zone.
+  players. Two radio channels, the train and the station one. Each
+  dispatcher has their own radio zones.
 - You can join **without a train**: to look round or to be a driver's
   helper.
 - openRTS also joins an **RTS server** (`rts_server.exe`), together with

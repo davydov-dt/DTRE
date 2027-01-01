@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 /* openRTS train plugin API: locomotive logic as a 64-bit DLL, the native
  * counterpart of legacy RTS locomotive DLLs (docs/train-dll.md).
  *

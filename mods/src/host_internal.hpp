@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The mods' host inside (docs/mods-api.md): what host.cpp, library.cpp,
@@ -31,6 +35,7 @@ using Clock = std::chrono::steady_clock;
 struct WorldState; // world_modules.cpp: stage 2's handles, the slot's world, its events
 struct NetState;   // net_storage.cpp: net's events, storage
 struct ViewState;  // view_modules.cpp: stage 3's documents, forms, sounds, keys
+struct AnimState;   // anim_module.cpp: the models with bones the mods animate
 struct ObjectState; // object_modules.cpp: stage 4's world objects, components, classes
 struct NativeModules; // native_modules.cpp: the mods' own DLLs
 
@@ -289,6 +294,7 @@ struct ModHost::Impl {
     Forms* forms = nullptr;
     bool servers_mods = false;
     std::shared_ptr<ViewState> view_state;
+    std::shared_ptr<AnimState> anim_state; // anim_module.cpp
     // Stage 4.
     std::shared_ptr<ObjectState> objects;
     // Native modules (native_modules.cpp).
@@ -405,6 +411,17 @@ void view_slot(ModHost::Impl& impl);
 void view_end_tick(ModHost::Impl& impl);
 // A mod dropped (failed, reloaded, unloaded): its documents, forms, sounds and keys closed.
 void view_mod_gone(ModHost::Impl& impl, Mod& mod);
+// view_modules.cpp: a file a mod's side names: "/x" from the mod's root, else
+// in the side's folder, then in shared/; nullopt: it is not there.
+[[nodiscard]] std::optional<std::string> file_of_side(const Mod& mod, std::string_view path, const char* side);
+// anim_module.cpp (§1.21): the models with bones at a player.
+void open_anim(ModHost::Impl& impl);
+void push_anim(lua_State* l, ModHost::Impl& impl, Mod& mod);
+// The client's frame: what the game said of them, their events; those gone.
+void anim_frame(ModHost::Impl& impl);
+void anim_mod_gone(ModHost::Impl& impl, Mod& mod);
+// The objects' (ModHost::drawn_objects), by the object.
+[[nodiscard]] std::map<std::uint64_t, std::shared_ptr<const DrawnAnimation>> object_animations(const ModHost::Impl& impl);
 // object_modules.cpp: stage 4 (§6.3, §6.4).
 void open_objects(ModHost::Impl& impl);
 // world's object functions (Find ... Create) on the table at the top.

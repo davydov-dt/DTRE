@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/net/world.hpp>
 
 #include <algorithm>
@@ -34,6 +38,25 @@ WorldApplied apply_junctions(simulation::TrackNetwork& network, const Snapshot& 
     return result;
 }
 
+namespace {
+// What the server says of a head, held on it here: the player's own scripts
+// do not decide what it shows.
+[[nodiscard]] simulation::SignalOverride as_the_server_shows(const SignalHeadState& head) {
+    simulation::SignalOverride value;
+    const auto aspect = static_cast<int>(head.state);
+    // Every aspect the server's head has, 8 (BLOCK_OBSTRUCTED) and 9 (FAILED)
+    // too: left out, the head ran its own script here, whose chain may end
+    // at a head with enabled 0, and gave 1, a КЖ under a green (testers,
+    // the 2026-11-28 event; docs/signals-rts-vs-openrts.md 5.2).
+    if (aspect >= 0 && aspect <= static_cast<int>(formats::SignalAspect::failed)) {
+        value.aspect = static_cast<formats::SignalAspect>(aspect);
+    }
+    value.draw_state = static_cast<int>(head.draw_state);
+    value.speed = head.speed;
+    return value;
+}
+} // namespace
+
 WorldApplied apply_signals(simulation::SignalSystem& signals, const Snapshot& snapshot) {
     WorldApplied result;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> by_item;
@@ -45,14 +68,7 @@ WorldApplied apply_signals(simulation::SignalSystem& signals, const Snapshot& sn
             result.problems.push_back("signal item " + std::to_string(h.item) + ": no head");
             continue;
         }
-        simulation::SignalOverride value;
-        const auto aspect = static_cast<int>(h.state);
-        // Every aspect the server's head has, 8 and 9 too (SignalHeads::apply).
-        if (aspect >= 0 && aspect <= static_cast<int>(formats::SignalAspect::failed)) {
-            value.aspect = static_cast<formats::SignalAspect>(aspect);
-        }
-        value.draw_state = static_cast<int>(h.draw_state);
-        value.speed = h.speed;
+        const auto value = as_the_server_shows(h);
         for (const auto head : it->second) signals.set_override(head, value);
         ++result.applied;
     }
@@ -84,14 +100,14 @@ std::optional<simulation::TrackLocation> train_front(simulation::TrackNetwork& n
     return simulation::TrackLocation{traveller.node(), traveller.offset(), traveller.forward()};
 }
 
-std::vector<std::uint32_t> junctions_under(simulation::TrackNetwork& network, const simulation::Train& train) {
-    const double ahead = 5.0 + std::min(std::abs(train.speed()) * 4.0, 150.0);
+std::vector<std::uint32_t> junctions_under(simulation::TrackNetwork& network, const simulation::Train& train, const bool ahead) {
+    const double run = ahead ? 5.0 + std::min(std::abs(train.speed()) * 4.0, 150.0) : 0.0;
     std::vector<std::uint32_t> out;
     const auto rear = train.rear_end();
     if (!rear || !train.placed()) return out;
     // From the rear towards the front (as position_of and train_front take it).
     simulation::TrackTraveller t(network, rear->node(), rear->offset(), rear->forward());
-    const auto moved = t.move(train.length() + ahead, simulation::JunctionMode::plain);
+    const auto moved = t.move(train.length() + run, simulation::JunctionMode::plain);
     for (const auto& pass : moved.junctions) out.push_back(pass.junction);
     return out;
 }
@@ -152,17 +168,7 @@ SignalHeads::SignalHeads(const simulation::SignalSystem& signals) {
 bool SignalHeads::apply(simulation::SignalSystem& signals, const SignalHeadState& head) const {
     auto it = std::lower_bound(by_item_.begin(), by_item_.end(), std::pair{head.item, std::uint32_t{0}});
     if (it == by_item_.end() || it->first != head.item) return false;
-    simulation::SignalOverride value;
-    const auto aspect = static_cast<int>(head.state);
-    // Every aspect the server's head has, 8 (BLOCK_OBSTRUCTED) and 9 (FAILED)
-    // too: left out, the head ran its own script here, whose chain may end
-    // at a head with enabled 0, and gave 1, a КЖ under a green (testers,
-    // the 2026-11-28 event; docs/signals-rts-vs-openrts.md 5.2).
-    if (aspect >= 0 && aspect <= static_cast<int>(formats::SignalAspect::failed)) {
-        value.aspect = static_cast<formats::SignalAspect>(aspect);
-    }
-    value.draw_state = static_cast<int>(head.draw_state);
-    value.speed = head.speed;
+    const auto value = as_the_server_shows(head);
     for (; it != by_item_.end() && it->first == head.item; ++it) signals.set_override(it->second, value);
     return true;
 }

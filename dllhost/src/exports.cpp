@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The 11 host functions a legacy DLL looks up in InitRTSLibrary with
 // GetProcAddress(module, "_RTS...") (docs/reverse/train-dll.md section 7).
 // exports.def gives them the exact underscored names rts1.exe exports.

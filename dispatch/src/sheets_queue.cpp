@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Blocks of the route queue, the switches, the big station and the views
 // (sheets 13-19, 46, 47, 49): the kinds this group's scenes need beyond the
 // common ones (include/openrts/dispatch/blocks.hpp), registered by name for

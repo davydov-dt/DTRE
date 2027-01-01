@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A diagram as a block, and what is drawn over it: frames around objects,
 // numbered marks, notes, labels with leaders, dimmed areas, the pointer
 // (include/openrts/dispatch/blocks.hpp).
@@ -77,6 +81,37 @@ void pointer(ImDrawList* list, const ImVec2 p) {
 }
 
 } // namespace
+
+void draw_codes(const CodesShown& codes, const diagram::Layout& layout, const diagram::LiveState& state, const diagram::Geometry& g, const ImRect& rect) {
+    auto* list = ImGui::GetWindowDrawList();
+    const ImU32 red = diagram::colour("lamp_red"), yellow = diagram::colour("lamp_yellow"), green = diagram::colour("lamp_green");
+    std::vector<std::vector<diagram::Point>> ways;
+    for (const auto& r : state.routes) ways.push_back(r.path);
+    const float width = std::max(2.0f, g.line * 0.6f), off = g.line * 0.5f + width * 0.5f + 1.5f;
+    const auto on_way = [&](const diagram::Layout::Piece& p) { return diagram::Layout::on_path({(p.a.x + p.b.x) / 2, (p.a.y + p.b.y) / 2}, ways, 0.05); };
+    std::set<std::string_view> routed; // the sections a route runs over: along it alone
+    for (const auto& p : layout.pieces)
+        if (codes.contains(p.section) && on_way(p)) routed.insert(p.section);
+    list->PushClipRect(rect.Min, rect.Max, true);
+    for (const auto& p : layout.pieces) {
+        const auto it = codes.find(p.section);
+        if (it == codes.end() || (routed.contains(p.section) && !on_way(p))) continue;
+        const ImVec2 a = g.to_screen(p.a), b = g.to_screen(p.b);
+        const float dx = b.x - a.x, dy = b.y - a.y, length = std::sqrt(dx * dx + dy * dy);
+        if (length < 1.0f) continue;
+        // On the lower side of the track, whichever way the piece is written.
+        const float side = dx < 0.0f ? -1.0f : 1.0f;
+        const ImVec2 n{-dy / length * off * side, dx / length * off * side};
+        const ImVec2 from = a + n, to = b + n;
+        if (it->second != signalling::CabCode::red_yellow) {
+            list->AddLine(from, to, it->second == signalling::CabCode::green ? green : yellow, width);
+            continue;
+        }
+        list->AddLine(from, to, yellow, width);
+        dashes(list, from, to, red, width, 8.0f, 8.0f);
+    }
+    list->PopClipRect();
+}
 
 void draw_overlays(const std::vector<Overlay>& overlays, const diagram::Layout& layout, const diagram::Geometry& g, const ImRect& rect,
                    Context& context) {

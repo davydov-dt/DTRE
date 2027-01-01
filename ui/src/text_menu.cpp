@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The game's menu on Esc in Russian (viewer/src/game_menu.cpp) and the
 // graphics' short rows (viewer/src/graphics_quality.cpp). The key is the
 // English text as the code writes it (tr, trf), printf conversions kept in
@@ -43,15 +47,18 @@ constexpr TextPair texts[] = {
     {"No soft shade in corners and gaps.", "Без мягкой тени в углах и щелях."},
     {"Soft shade in corners and gaps, coarser but faster.", "Мягкая тень в углах и щелях, грубее, зато быстрее."},
     {"Soft shade in corners, gaps and under the cars.", "Мягкая тень в углах, щелях и под вагонами."},
-    {"Up to 8 lamps light one place, no shadows.", "До 8 фонарей светят в одном месте, теней не дают."},
+    {"Up to 8 lamps light one place, no shadows, the signals do not light the track.",
+     "До 8 фонарей светят в одном месте, теней не дают; светофоры на путь не светят."},
     {"Up to 16 lamps, the nearest one's shadow.", "До 16 фонарей, тень от ближнего."},
     {"Up to 24 lamps, shadows of the 3 nearest.", "До 24 фонарей, тени от 3 ближних."},
     {"Up to 32 lamps, shadows of 8.", "До 32 фонарей, тени от 8."},
     {"Up to 64 lamps, shadows of 8: big stations at night.", "До 64 фонарей, тени от 8: большие станции ночью."},
     {"Effects", "Эффекты"},
-    {"No cloud shadows.", "Без теней от облаков."},
-    {"Cloud shadows run over the ground.", "Тени облаков бегут по земле."},
+    {"No cloud shadows, no mist.", "Без теней от облаков и без дымки."},
+    {"Cloud shadows run over the ground; mist by night and in damp weather.",
+     "Тени облаков бегут по земле, ночью и в сырую погоду — дымка."},
     {"And the sun's rays through the clouds.", "И лучи солнца сквозь облака."},
+    {"And the lamps' light in the misty air.", "И свет фонарей в туманном воздухе."},
     {"Draw distance", "Дальность прорисовки"},
     {"1200 m", "1200 м"},
     {"1500 m", "1500 м"},
@@ -69,6 +76,19 @@ constexpr TextPair texts[] = {
     {"Much", "Много"},
     {"Very much", "Очень много"},
     {"No grass.", "Без травы."},
+    {"People on the platforms", "Люди на платформах"},
+    {"Side mirrors", "Боковые зеркала"},
+    {"Ordinary", "Обычные"},
+    {"Detailed", "Подробные"},
+    {"The trains' mirrors reflect nothing.", "Зеркала поездов ничего не отражают."},
+    {"The mirrors near you reflect the train and the track.", "Зеркала рядом отражают поезд и путь."},
+    {"Sharper, farther to see, and from farther off.", "Чётче, видно дальше, работают издалека."},
+    {"No people", "Нет"},
+    {"Few", "Мало"},
+    {"Many", "Много"},
+    {"Empty platforms.", "Пустые платформы."},
+    {"A few people waiting at each platform.", "Несколько человек ждут на каждой платформе."},
+    {"Crowded platforms.", "На платформах людно."},
     {"Sparse grass up to 60 m.", "Редкая трава до 60 м."},
     {"Sparse grass up to 90 m.", "Редкая трава до 90 м."},
     {"Grass up to 120 m.", "Трава до 120 м."},

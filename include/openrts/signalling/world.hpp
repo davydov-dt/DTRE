@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The interlocking as one object (docs/native-signalling-implementation.md,
@@ -15,6 +19,7 @@
 // a seed.
 
 #include <openrts/core/json5.hpp>
+#include <openrts/signalling/aspect_table.hpp>
 #include <openrts/signalling/commands.hpp>
 #include <openrts/signalling/infrastructure.hpp>
 #include <openrts/signalling/state.hpp>
@@ -52,6 +57,10 @@ struct Settings {
     // A trap switch (Switch::trap) goes back into its dead end by itself so long after it was thrown or the route
     // over it was released, 1 min (a dispatcher among the testers, 2026-12-29).
     std::uint32_t trap_return = 600;
+    // A hump's switches (Hump::tree), a hump's dispatcher among the testers, 2026-12-31: thrown in 0.6 s at most; one
+    // with no control of its position 1 s after the throw goes back by itself to where it lay.
+    std::uint32_t hump_throw = 6;
+    std::uint32_t hump_return = 10;
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 [[nodiscard]] Settings game_settings();         // «Игровые»
@@ -85,6 +94,9 @@ struct Field {
     // (the server's adapter).
     std::vector<std::pair<SwitchId, bool>> thrown;            // the switch, in minus
     std::vector<std::pair<SignalId, LampFault>> lamp_faults;  // every signal with a failed lamp
+    // The signals others light, as they are seen (state.hpp, Seen): those a signal of the interlocking's own looks at.
+    // None, as a rule: it lights them all, or none and only opens and closes the map's.
+    std::vector<std::pair<SignalId, Seen>> seen;
 };
 
 enum class JournalKind : std::uint8_t { event, command, refusal, alarm, responsible, bell };
@@ -104,9 +116,46 @@ struct TickOutput {
     std::vector<JournalEntry> journal;
 };
 
+// What is set in the world by its owner's own hand, outside the commands (World::set_*).
+struct WorldSetting {
+    enum class Kind : std::uint8_t { rules, dnc, control, compound, points, hump };
+    Kind kind = Kind::rules;
+    bool on = false;                     // rules, dnc, compound; points: they lie in minus
+    StationId station = StationId::none; // dnc, control, compound, hump
+    Control control = Control::nobody;
+    std::uint32_t user = 0; // control; hump: who sits at its console, 0 nobody
+    SwitchId sw = SwitchId::none;
+    friend bool operator==(const WorldSetting&, const WorldSetting&) = default;
+};
+
+// Somebody who sees all that comes to a world from outside, as it comes: with the state it came to
+// it is all the world's state is made of, so the same given to a world of the same state gives the
+// same state again (history.hpp). It only looks.
+class WorldWatcher {
+public:
+    virtual ~WorldWatcher() = default;
+    // Before anything of the tick is done: the field and the commands it will take, in their order.
+    virtual void on_tick(const Field& field, const std::vector<Command>& commands) = 0;
+    // The setting is something new; it is done right after.
+    virtual void on_setting(const WorldSetting& setting) = 0;
+};
+
+// The whole of a world's state between two ticks, kept as it is (no text is made of it: a moment's
+// work on the largest line); World::copy, World::assign.
+struct WorldCopy;
+[[nodiscard]] const State& state_of(const WorldCopy& copy) noexcept;
+[[nodiscard]] std::size_t memory_of(const WorldCopy& copy); // bytes, about
+// As World::save writes it.
+[[nodiscard]] core::json5::Value world_value(const WorldCopy& copy, const Infrastructure& infra);
+[[nodiscard]] std::shared_ptr<const WorldCopy> world_from(const core::json5::Value& value, const Infrastructure& infra, std::string& error);
+
+struct Explanation;
+
 class World {
 public:
-    World(std::shared_ptr<const Infrastructure> infra, const Settings& settings, std::uint64_t seed);
+    // `aspects`: what the signals show by (aspect_table.hpp); none: the table built in. It is not in the state, a
+    // snapshot or a recording: one made with another table plays right with that table alone.
+    World(std::shared_ptr<const Infrastructure> infra, const Settings& settings, std::uint64_t seed, std::shared_ptr<const AspectTable> aspects = nullptr);
     ~World();
     World(const World&) = delete;
     World& operator=(const World&) = delete;
@@ -114,6 +163,13 @@ public:
     [[nodiscard]] const Infrastructure& infrastructure() const;
     [[nodiscard]] std::shared_ptr<const Infrastructure> infrastructure_ptr() const;
     [[nodiscard]] const State& state() const;
+    [[nodiscard]] const AspectTable& aspects() const;
+    // What the signal shows by the state now, with the rule that says so: its aspect is the state's (Signal::shown)
+    // once the tick is over. Worked out when it is asked; the state and what is sent have the aspect alone.
+    [[nodiscard]] Indication indication(SignalId signal) const;
+    // Why it shows that (explain.hpp): every condition by the state and the field of the last tick. `words`: with the
+    // interface's lines; else the conditions alone.
+    [[nodiscard]] Explanation explain(SignalId signal, bool words = true) const;
     [[nodiscard]] const Settings& settings() const;
 
     // Queued; applied in the next tick, in the order submitted.
@@ -140,6 +196,8 @@ public:
     void set_dnc(StationId station, bool present);
     void set_control(StationId station, Control control, std::uint32_t user);
     // The station's setting: may a route be set to a far signal at once (SetRoute::compound)?
+    // Who sits at the console of the station's hump, 0: nobody; whoever leaves it leaves its signals closed.
+    void set_hump(StationId station, std::uint32_t user);
     void set_compound(StationId station, bool on);
     // Where a switch's points lie when the world starts on a track that has
     // them already (the game's): no throw, no journal.
@@ -149,6 +207,15 @@ public:
     // returns nothing on success, else what is wrong.
     [[nodiscard]] core::json5::Value save() const;
     [[nodiscard]] std::string load(const core::json5::Value& value);
+    // The same without a text, of a world of the same infrastructure. Commands submitted and not yet
+    // taken by a tick are no part of either.
+    [[nodiscard]] std::shared_ptr<const WorldCopy> copy() const;
+    void assign(const WorldCopy& copy);
+
+    // One, or none (null). It has to outlive the world or be taken off.
+    void set_watcher(WorldWatcher* watcher);
+    // A setting as a watcher saw it.
+    void set(const WorldSetting& setting);
 
     struct Impl;
 

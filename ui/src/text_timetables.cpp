@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The timetables' texts (timetables/: the file's errors, the remarks on a
 // timetable, the conflicts of its threads, the import from RTS scenarios).
 // Joined by dispatch_texts() (text_dispatch.cpp).

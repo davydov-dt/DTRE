@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // OBJ with its MTL (assets/model_import.hpp): openRTS's own reader of the
 // format as programs write it, not of everything its papers describe (its
 // curved surfaces are left out).

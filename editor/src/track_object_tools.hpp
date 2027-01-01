@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The map editor's objects on the track (docs/editor.md stage 5, parts
@@ -275,6 +279,9 @@ public:
     // A platform's or siding's centre line from its first end to its last
     // (walked along the track; the picture's line).
     [[nodiscard]] std::vector<glm::dvec3> span_line(const scene::Object& object);
+
+    // A chosen signal's part of another's making (the host's: its purpose in the signalling).
+    std::function<void(const ObjectKey&)> signal_ui;
 
     // The train paths, the contact lines.
     [[nodiscard]] TrainPathTools& train_paths() noexcept { return paths_; }

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "assets_window.hpp"
 
 #include "consist_window.hpp"
@@ -143,6 +147,30 @@ void material_row(AssetsBrowser& browser, std::string source) {
     ImGui::EndDragDropSource();
 }
 
+// The row or the tile just drawn, a graph's: opened by a double click.
+void graph_row(const AssetsBrowser& browser, const std::string& path, const bool game) {
+    if (browser.open_graph && graph_kind_of(path) && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) browser.open_graph(path, game);
+}
+
+// "Create": what is made here, not in another program.
+void create_menu(const AssetsBrowser& browser, const bool flat) {
+    if (!browser.make_graph) return;
+    const look::ButtonLook how{.menu = true};
+    ui::same_line_if_fits(look::button_width(look::Icon::plus, tr("Create"), how));
+    if (look::button(look::Icon::plus, tr("Create"), how)) ImGui::OpenPopup("##create");
+    if (!ImGui::BeginPopup("##create")) return;
+    // Beside the model chosen, of its name: a model's graph lies so.
+    const auto& chosen = browser.chosen_source;
+    const auto slash = chosen.rfind('/');
+    const auto folder_of_chosen = slash == std::string::npos ? std::string() : chosen.substr(0, slash);
+    const bool model = assets::model_file(chosen) != assets::ModelFile::none && (flat || folder_of_chosen == browser.source_folder);
+    const auto file = chosen.substr(slash == std::string::npos ? 0 : slash + 1);
+    for (const auto& kind : graph_kinds())
+        if (ImGui::MenuItem(look::label(look::Icon::graph, tr(kind.what)).c_str()))
+            browser.make_graph(kind, model ? folder_of_chosen : browser.source_folder, model ? file.substr(0, file.rfind('.')) : std::string());
+    ImGui::EndPopup();
+}
+
 // The list, a splitter, the chosen file's picture and name at the window's
 // right: the splitter dragged sets the picture's width.
 constexpr float splitter_width = 8.0f;
@@ -158,6 +186,7 @@ constexpr float min_list = 200.0f;
     if (is(".wav") || is(".ogg") || is(".sms")) return look::Icon::sound;
     if (is(".con")) return look::Icon::train;
     if (is(scene::prefab_suffix)) return look::Icon::prefab;
+    if (graph_kind_of(name)) return look::Icon::graph;
     return look::Icon::file;
 }
 
@@ -521,6 +550,7 @@ void draw_project_sources(AssetsBrowser& browser, ProjectWork& work, const core:
     ImGui::Checkbox(tr("Build when a file changes"), &work.auto_build);
     ui::same_line_if_fits(look::button_width(look::Icon::folder, tr("Open the built route's folder")));
     if (look::button(look::Icon::folder, tr("Open the built route's folder"))) show_in_explorer(work.output() / "route.orc");
+    create_menu(browser, browser.source_filter[0] != '\0' || browser.only_problems);
     look::same_line_for_box(tr("Picture and links"));
     ImGui::Checkbox(tr("Picture and links"), &browser.previews);
     view_switch(browser);
@@ -607,10 +637,12 @@ void draw_project_sources(AssetsBrowser& browser, ProjectWork& work, const core:
     const auto source_menu = [&](const std::string& source) {
         model_drag_source(source);
         material_row(browser, source);
+        graph_row(browser, source, false);
         if (!ImGui::BeginPopupContextItem()) return;
         browser.chosen_source = source; // the menu's file is the one lit
         if (scene::prefab_file(source) && ImGui::MenuItem(tr("Open the prefab")) && browser.open_prefab) browser.open_prefab(source);
         if (browser.open_material && shared_material(source) && ImGui::MenuItem(tr("Open the material"))) browser.open_material(source);
+        if (browser.open_graph && graph_kind_of(source) && ImGui::MenuItem(tr("Open the graph"))) browser.open_graph(source, false);
         if (browser.open_import && foreign_model(content_path(content, source)) && ImGui::MenuItem(tr("Unit and axes..."))) browser.open_import(source);
         if (ImGui::MenuItem(tr("Rename or move..."), "F2") && browser.move) browser.move(source, false);
         if (ImGui::MenuItem(tr("Import again"), nullptr, false, !work.building())) work.build({{project::Root::content, source}}, true);
@@ -822,7 +854,7 @@ void draw_assets_window(const char* title, bool* open, AssetsBrowser& browser, c
     view_switch(browser);
     {
         // Beside the ticks when it fits whole, else under them, wrapped.
-        const char* what = tr("Double click: into a folder; a .con into the consist editor, an .eng or .wag into the car editor. Files from GLOBAL, TRAINS and packs are read only here.");
+        const char* what = tr("Double click: into a folder; a .con into the consist editor, an .eng or .wag into the car editor, a graph into its own. Files from GLOBAL, TRAINS and packs are read only here.");
         ui::same_line_if_fits(ImGui::CalcTextSize(what).x);
         ImGui::AlignTextToFramePadding();
         look::hint(what);
@@ -834,8 +866,13 @@ void draw_assets_window(const char* title, bool* open, AssetsBrowser& browser, c
         if (!row.entry.directory) {
             model_drag_source(row.entry.path.str());
             stock_drag_source(row.entry.path.str());
+            graph_row(browser, row.entry.path.str(), true);
         }
         if (!ImGui::BeginPopupContextItem()) return;
+        if (!row.entry.directory && browser.open_graph && graph_kind_of(row.entry.path.str())) {
+            if (ImGui::MenuItem(tr("Open the graph"))) browser.open_graph(row.entry.path.str(), true);
+            ImGui::Separator();
+        }
         if (!row.entry.directory && browser.open_car && stock_item_of(row.entry.path.str())) {
             if (ImGui::MenuItem(tr("Open the car"))) (void)browser.open_car(row.entry.path.str());
             ImGui::Separator();

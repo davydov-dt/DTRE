@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Script mods in Russian (docs/mods-api.md): their manifests, loading and
 // errors (mods/src), the server's console (server/src/session.cpp). The
 // key is the English text as the code writes it (tr, trf), printf
@@ -588,7 +592,7 @@ constexpr TextPair texts[] = {
     {"the speed recorder tape", "лента скоростемера"},
     {"the chat", "чат"},
     {"talk on the radio (when it is the chosen key)", "разговор по радио (если выбрана эта клавиша)"},
-    {"a call on the radio", "вызов по радио"},
+    {"a call on the radio; with Shift: the radio's channel", "вызов по радио; с Shift — канал радио"},
     {"a call on the radio; in VR: the view centred", "вызов по радио; в VR — вид по центру"},
     {"Back to the mod's key", "Вернуть клавишу мода"},
     {"Give it another key", "Назначить другую клавишу"},

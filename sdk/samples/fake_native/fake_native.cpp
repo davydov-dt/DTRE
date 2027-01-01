@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The native counterpart of dllhost/test/fake_loco.cpp, written against the
 // openRTS plugin API (include/openrts/plugin/train_plugin.hpp). The parity
 // test (tests/plugin_parity_test.cpp) drives both through one script and

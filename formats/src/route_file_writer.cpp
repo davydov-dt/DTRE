@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A route's .trk written back from its values (the editor's Route
 // component, docs/editor.md 2.5): what parse_route_definition reads, and
 // the file's other blocks as they were.

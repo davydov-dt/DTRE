@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/renderer/weather_particles.hpp>
 
 #ifdef OPENRTS_HAS_WGPU
@@ -599,7 +603,7 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
     // The lamps' Light (common/light_shapes) in the uniform; the lit look's
     // module with the effects' struct and its own light after it.
     const std::string code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("world/weather_particles");
-    const std::string lit_code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct")
+    const std::string lit_code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("common/effects_struct") + detail::shader_code("common/mist")
                                  + detail::shader_code("world/weather_particles") + detail::shader_code("world/weather_particles_lit");
     const WGPUShaderSourceWGSL source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {code.data(), code.size()}};
     const WGPUShaderModuleDescriptor shader_descriptor{.nextInChain = &source.chain};
@@ -654,8 +658,10 @@ WeatherParticleRenderer::WeatherParticleRenderer(const WGPUDevice device, const 
     impl.single_pipeline = wgpuDeviceCreateRenderPipeline(device, &single_descriptor);
 
     // The lit look: SceneEffects' group as group 1 (as the light shafts
-    // take it); its mask reads none of it.
-    impl.effects_layout = create_scene_effects_layout(device);
+    // take it); its mask reads none of it. The experimental path's alone:
+    // on OpenGL, which has none, its shaders did not translate either
+    // ("`First` sampling is unsupported", six errors a start).
+    if (experimental_path_possible()) impl.effects_layout = create_scene_effects_layout(device);
     if (impl.effects_layout) {
         const WGPUShaderSourceWGSL lit_source{.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {lit_code.data(), lit_code.size()}};
         const WGPUShaderModuleDescriptor lit_descriptor{.nextInChain = &lit_source.chain};

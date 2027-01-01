@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The inspector's lamps (F12, "Lamps"): a car's lights (its type's, every
 // car of it) and a world object's lamps (its shape's), changed live, paused
 // too, the chosen one held on to set it by day, drawn in the world as a

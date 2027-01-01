@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <chrono>
@@ -18,7 +22,8 @@ namespace openrts::server {
 // as they came (no re-encoding: about 3 KB a second), named by its start and
 // its speaker, and a table of the talks (talks.csv) with their times: the
 // date, start and end by this computer's clock to the millisecond, the
-// game's time, the speaker, a dispatcher or not, by radio or aloud, how
+// game's time, the speaker, a dispatcher or not, by radio (the station
+// radio's channel named) or aloud, how
 // many heard it, the frames lost, the frames the datagrams after them
 // brought back (not among the lost). A frame lost on the way is written as
 // a lost one (Opus conceals it), so the talk keeps its length.
@@ -38,10 +43,11 @@ public:
     // server's seconds, `game_time` the day's in the game, `heard` how many
     // got this frame; `talk` the talk's number (another: another talk),
     // `restored` the frame came out of a repeat (net::VoiceCollector's
-    // frames, each once). Returns a line for the log when the folder could
+    // frames, each once); `station` on the station radio's channel. Returns a line for the log when the folder could
     // not be made (once), else empty.
     std::string frame(std::uint32_t speaker, std::u16string_view nick, bool dispatcher, bool aloud, std::uint16_t sequence, bool last,
-                      net::ByteView opus, double now, double game_time, std::uint32_t heard, std::uint8_t talk = 0, bool restored = false);
+                      net::ByteView opus, double now, double game_time, std::uint32_t heard, std::uint8_t talk = 0, bool restored = false,
+                      bool station = false);
     // Talks whose frames stopped a second ago ended (their end frame lost).
     void tick(double now);
     // Every talk ended (the server stops).
@@ -56,6 +62,7 @@ private:
         std::u16string nick;
         bool dispatcher = false;
         bool aloud = false;
+        bool station = false; // on the station radio's channel
         std::uint32_t serial = 0, page = 0;
         std::uint64_t granule = 0; // the samples written (48 kHz)
         std::vector<net::Bytes> pending;

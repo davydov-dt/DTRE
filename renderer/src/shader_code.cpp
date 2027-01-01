@@ -1,5 +1,10 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "shader_code.hpp"
 
+#include <openrts/renderer/depth.hpp>
 #include <openrts/renderer/shader_directory.hpp>
 
 #include <cstdlib>
@@ -93,6 +98,10 @@ const char* shader_code(const std::string_view name) {
     // As the built-in copy: without the carriage returns a checkout may add.
     std::erase(text, '\r');
     return state.read.emplace(std::string(name), std::move(text)).first->second.c_str();
+}
+
+std::string wet_code() {
+    return std::string(shader_code(experimental_path_possible() ? "common/wet_place" : "common/wet_place_off")) + shader_code("common/wet");
 }
 
 } // namespace detail

@@ -1,4 +1,8 @@
-﻿#pragma once
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
 
 // Consists (.con) and rolling stock (.wag, .eng with their .rtswag / .rtseng
 // companions and RTSInclude files), read as rts1.exe reads them: values,
@@ -455,6 +459,23 @@ struct CarAttach {
 };
 inline constexpr std::size_t most_attached = 256; // of a car
 
+// openRTS: ORTSMirror ( "node" x y z ), any number of them in the Wagon
+// block: a side mirror found wrong or not at all, said by hand
+// (docs/car-editor.md, "Side mirrors"). The node is one of the car's own model;
+// with a point (the car's space, its model at rest) the flat face of it that
+// is there, without one all of the node that looks back along the car. A
+// `not` at the end: that is no mirror. Of the words about one node and point
+// the first counts (a companion comes before the car's file). RTS skips them.
+struct CarMirror {
+    std::string node;
+    std::optional<std::array<float, 3>> at;
+    bool mirror = true; // `not`: false
+    bool operator==(const CarMirror&) const = default;
+    // About the same thing: the node (no case) and the point, to a millimetre.
+    [[nodiscard]] bool about(const CarMirror& other) const;
+};
+inline constexpr std::size_t most_mirror_marks = 64; // of a car
+
 struct WagonDefinition {
     std::string name;
     // load_wagon: Name ( "VL80s-606" ) of the Engine block, else of the
@@ -475,6 +496,7 @@ struct WagonDefinition {
     // said: where the car's own is. RTS skips the word.
     CarPlace freight_place;
     std::vector<CarAttach> attached; // ORTSAttach, in the files' order
+    std::vector<CarMirror> mirrors;  // ORTSMirror, in the files' order
     float width{}, height{}, length{}; // Size, m
     float mass{};               // kg (RTS reads tonnes)
     // load_wagon: what the car's loaded pair carries, kg (loaded_pair_load:
@@ -650,6 +672,7 @@ void place_light(const LightDefinition& light, LightState& state, const CarPlace
 // A point of the car as its file has it, one line; the name such a file can
 // have made of any text (a bracket is a square one there; "" none is left).
 [[nodiscard]] std::string write_attach(const CarAttach& attach);
+[[nodiscard]] std::string write_mirror(const CarMirror& mirror);
 [[nodiscard]] std::string attach_name(std::string_view text);
 
 // RTS value readers, exposed for tests.

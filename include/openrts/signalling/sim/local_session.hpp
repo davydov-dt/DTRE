@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A console's session with the simulator in the same process: the Session a
@@ -103,6 +107,7 @@ public:
 
 private:
     void snapshot();
+    [[nodiscard]] JournalEntry for_console(JournalEntry entry) const; // in the words of its level
     void note(std::string who, std::string text, Tick lasted = 0);
     void end_channel_talk();
     void refresh_voice();

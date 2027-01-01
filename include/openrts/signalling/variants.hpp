@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Variant routes (вариантные маршруты; docs/native-signalling-implementation.md,
@@ -54,5 +58,7 @@ void place_variants(Infrastructure& infra);
 [[nodiscard]] std::string variant_names(const Infrastructure& infra, std::span<const VariantId> buttons);
 // A route's name without its buttons: "Н → 3П".
 [[nodiscard]] std::string plain_name(const Infrastructure& infra, const Route& route);
+// The name the route search gave it: place_variants() names a way anew from it.
+[[nodiscard]] std::string found_name(const Infrastructure& infra, const Route& route);
 
 } // namespace openrts::signalling

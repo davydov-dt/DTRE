@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -40,7 +44,18 @@ struct SpeedLimit {
     // rear and then the length again, a 2ЭС6 of 1000 m held the limit far
     // past its post).
     float at_head = -1.0f;
+    // m/s, -1: none. Of the limits ahead lower than `at_head`, the one to be
+    // braked to first (limit_need) and its metres from the leading end; the
+    // next post may be a milder one just short of it.
+    float strictest = -1.0f;
+    double strictest_distance = 0.0;
 };
+
+// Which of two limits ahead asks the lower speed now: v² + 2·0.6 m/s²·d (the
+// smaller, the sooner).
+[[nodiscard]] constexpr double limit_need(const float speed, const double distance) noexcept {
+    return static_cast<double>(speed) * static_cast<double>(speed) + 1.2 * distance;
+}
 
 // The limit as the order gives it (openRTS, testers 2026-11-18): many RTS
 // routes give a limit 3 km/h over the order's, 103 for 100, 28 for 25 (the

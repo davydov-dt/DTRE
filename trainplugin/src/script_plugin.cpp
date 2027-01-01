@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A train plugin in Luau (docs/mods-api.md §7): a locomotive's logic in the
 // style of the DLLs' ts.h, behind the native plugins' table
 // (native_plugin.cpp calls it as it calls a DLL). One VM a plugin, its own

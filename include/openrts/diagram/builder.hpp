@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The station diagram's builder (docs/native-signalling-implementation.md,
@@ -31,9 +35,11 @@
 #include <openrts/signalling/derive_stations.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,6 +72,7 @@ struct Slice {
         // A trap switch: which of its ways, 1 or 2 of `edges`, is the dead end it normally stands into
         // (signalling::RouteTrack::Node::trap). The drawing's shape goes by `edges`, its plus is that way.
         std::uint8_t trap = 0;
+        friend bool operator==(const Node&, const Node&) = default;
     };
     struct Edge {
         std::uint32_t a = 0, b = 0;
@@ -77,8 +84,10 @@ struct Slice {
         struct Part {
             int track = -1;
             double from = 0.0, to = 0.0; // along the TDB node, from < to
+            friend bool operator==(const Part&, const Part&) = default;
         };
         std::vector<Part> parts; // every station track on it
+        friend bool operator==(const Edge&, const Edge&) = default;
     };
     struct Signal {
         std::uint32_t edge = 0;
@@ -89,6 +98,7 @@ struct Slice {
         std::string lenses;
         bool wrong_track = false;
         std::vector<std::uint32_t> items; // TDB signal items
+        friend bool operator==(const Signal&, const Signal&) = default;
     };
     struct Track {
         std::string number;
@@ -96,6 +106,7 @@ struct Slice {
         std::string purpose;
         bool main = false;
         bool platform = false;
+        friend bool operator==(const Track&, const Track&) = default;
     };
     // A platform of the station's (its two TDB items) along its track: drawn
     // beside the track's line (testers 2026-12-21: no platforms on the
@@ -107,9 +118,12 @@ struct Slice {
         struct Span {
             std::uint32_t tdb = 0;       // a TDB vector node
             double from = 0.0, to = 0.0; // along it, from <= to
+            friend bool operator==(const Span&, const Span&) = default;
         };
         std::vector<Span> spans;
         std::size_t mark = 0; // its RouteTrack mark
+        // Its mark is a number in a list of the whole route's: the same platform has another once a label is put elsewhere.
+        friend bool operator==(const Platform& a, const Platform& b) { return a.text == b.text && a.track == b.track && a.spans == b.spans; }
     };
     // A level crossing's road: where it meets the tracks of the route (those not of this station are passed
     // over). On a console it is drawn across them in one column where the diagram takes that (a tester,
@@ -119,8 +133,10 @@ struct Slice {
         struct Place {
             std::uint32_t tdb = 0; // a TDB vector node
             double metres = 0.0;   // along it
+            friend bool operator==(const Place&, const Place&) = default;
         };
         std::vector<Place> places;
+        friend bool operator==(const Road&, const Road&) = default;
     };
     std::string station;
     std::vector<Node> nodes;
@@ -130,6 +146,8 @@ struct Slice {
     std::vector<std::string> parks;
     std::vector<Platform> platforms;
     std::vector<Road> roads;
+    // The same station: its diagram comes out the same.
+    friend bool operator==(const Slice&, const Slice&) = default;
 };
 
 // A station of the route's derivation cut out at its entry signals.
@@ -170,6 +188,7 @@ struct LabelCount {
     std::size_t over_lamps = 0;  // texts over a signal's lamps
     std::size_t over_tracks = 0; // neighbours' names across a track's line
     std::size_t on_tracks = 0;   // signals' heads and names, switches' and tracks' numbers over a track's line
+    std::size_t past_branch = 0; // switches' numbers between their plus and minus (SwitchGlyph::between) past the plus branch's first line
     double unit = 0.0;           // px per column
     double glyph = 0.0;          // px of the drawing's unit (the column's over the view's xscale)
     double track_px = 0.0;       // the track numbers' font (ImGui px, ascent to descent)
@@ -222,6 +241,7 @@ struct Report {
     std::size_t extra_crossings = 0; // on the diagram, not on site
     std::size_t overlaps = 0;        // pieces drawn over one another
     std::size_t bad_switches = 0;    // a switch whose two ways leave the same way
+    std::size_t back_switches = 0;   // a switch a line comes to by a slant, one of its ways going back down beside it
     std::vector<std::string> bad_switch_numbers; // their numbers
     // Each overlap (at most 8): the two lines' ends (switch numbers, «end», «cut»)
     // and where they touch on the grid, «41-43 / 25-27 at 120,31», for checks.
@@ -395,6 +415,32 @@ struct Report {
         bool kept = false;
     };
     Abreast abreast;
+    // A console's: the lines whose throat's switch and signals stand by the switch the line comes from on the ground
+    // and many rows away from it on the drawing, those drawn by it (rows.cpp, low_throats).
+    struct LowThroats {
+        std::size_t found = 0, drawn = 0;
+    };
+    LowThroats low_throats;
+    // A console's: the scissors crossovers' switches off the row of their track's other one there, those drawn on it
+    // (rows.cpp, bent_scissors).
+    struct ScissorsTracks {
+        std::size_t found = 0, tries = 0, drawn = 0;
+    };
+    ScissorsTracks scissors;
+    // A console's: the switches with a way going back (back_switches) whose line runs straight on over them on the
+    // ground, those the line is level over now (near_rows.cpp, straight_ways).
+    struct StraightWays {
+        std::size_t found = 0, tries = 0, level = 0;
+        std::vector<std::string> switches; // of the ones found
+    };
+    StraightWays straight_ways;
+    // What the drawing took, all the ones tried for it together (build.cpp): the same on any PC, busy or not, so
+    // that a test sees it grow. The drawings side by side (the slips' and the slants' ways), the tries of rows laid
+    // out for them, the solutions of the columns, the constraints looked at for those, the labels measured.
+    struct Effort {
+        std::size_t drawings = 0, layouts = 0, solutions = 0, constraints = 0, labels = 0;
+    };
+    Effort effort;
 };
 
 // What each drawn thing stands for: the keys stage 1 joins its sections,
@@ -459,7 +505,11 @@ struct BuildOptions {
     double xscale = 1.0;  // the columns apart, units
     double yscale = 1.22; // the rows apart, units
     bool explain = false; // the empty rows left between near neighbours, each with why (Report::NearGaps::gaps)
+    const std::atomic<bool>* cancel = nullptr; // set by whoever waits for it (a big station takes seconds): build() throws Cancelled
     [[nodiscard]] constexpr bool spaced() const noexcept { return unit > 0.0; }
+};
+struct Cancelled : std::runtime_error {
+    Cancelled() : std::runtime_error("the drawing was cancelled") {}
 };
 // The consoles of a real route (signalling/route/route_line.cpp builds its
 // stations so; dispatch's station window draws by the layout's own scale).

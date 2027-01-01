@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // A console's session on a wire (docs/native-signalling-implementation.md,
@@ -59,7 +63,8 @@ enum class Type : std::uint32_t {
     destinations = 78, // a console: a train's places asked, one chosen; the server: the places
     // A train's cars and locomotives for its card (train_papers.hpp). The last number of the consoles'
     // range: whatever else a console will ask for goes by this one too, its text says `what` it is.
-    papers = 79, // a console: a train's cars or locomotives asked, or something written for them; the server: them
+    papers = 79, // a console: a train's cars or locomotives asked, or something written for them; the server: them;
+                 // the cases of wrong signals too, both ways (case_file.hpp)
 };
 inline constexpr std::uint32_t first_type = 48;
 inline constexpr std::uint32_t last_type = 79;

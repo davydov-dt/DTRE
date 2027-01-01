@@ -594,9 +594,14 @@ openRTS's licence. If you hold the rights to them, contact the developer in
 [Discord](https://discord.openrts.dev): we will credit you or remove them. Details in
 `packs/cargo/CREDITS.txt`.
 
+The figures of people (the `openrts-people` pack, `packs/people`) are made for
+openRTS by the scripts in `tools/people`; no models, textures or pictures of others
+are in them.
+
 openRTS is licensed under the **GNU General Public License v3.0**: you may
 use, study, change and share it, and modified versions only under the same
 licence and with their source. The full text is in [LICENSE](LICENSE). An
 additional permission, for the release carrying Microsoft's DXC shader
 compiler (`dxcompiler.dll`, `dxil.dll`, their terms in `licenses/dxc`), is in
 [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md).
+Those whose code is in openRTS are listed in [AUTHORS](AUTHORS).

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The HDR calibration's patterns (hdr_output.hpp, HdrCalibration), scRGB
 // out (1 = 80 nits), over the whole frame.
 // mode 1, the peak: on black a field at 10 000 nits (the display clips it

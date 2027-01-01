@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The main lines through a station (builder_work.hpp, main_lines): what a
 // dispatcher's diagram draws straight from one side to the other, the rest
 // of the station round them (a dispatcher among the testers, 2026-12-27:
@@ -156,6 +160,7 @@ std::vector<std::vector<std::uint32_t>> main_lines(const Work& w) {
             way.cost += weight(w.edges[e]);
             way.edges.push_back(e);
             v = w.other(w.edges[e], v);
+            if (w.nodes[v].kind == Node::Kind::turn) way.cost += no_way_out; // it goes on there, back: past every other way
             std::uint32_t on = none;
             onward(v, e, [&](const std::uint32_t o, const bool by_minus) {
                 if (!by_minus) on = o;

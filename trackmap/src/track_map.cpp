@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/trackmap/track_map.hpp>
 
 #include <algorithm>
@@ -6,6 +10,7 @@
 #include <cstdio>
 #include <map>
 
+#include <openrts/simulation/signal_reading.hpp>
 #include <openrts/ui/fonts.hpp>
 #include <openrts/ui/text.hpp>
 
@@ -363,16 +368,13 @@ void TrackMap::hover_tooltip(const ImVec2 mouse, const simulation::SignalSystem*
             ImGui::TextDisabled(tr("%zu heads: type, aspect, lit, speed"), objects[*nearest].heads.size());
             for (const auto h : objects[*nearest].heads) {
                 const auto& head = heads[h];
-                const auto aspect = static_cast<formats::SignalAspect>(std::clamp(static_cast<int>(head.state), 0, 9));
-                std::string lit = tr("dark");
-                if (head.type && head.draw_state >= 0.0f) {
-                    for (const auto& state : head.type->draw_states) {
-                        if (state.index == static_cast<std::uint32_t>(head.draw_state)) lit = '"' + state.name + '"';
-                    }
-                }
-                if (head.speed >= 0.0f) {
+                const auto shown = simulation::reading_of(head);
+                const auto aspect = shown.aspect();
+                const auto* picture = simulation::head_picture(head);
+                const std::string lit = picture ? '"' + picture->name + '"' : std::string(tr("dark"));
+                if (shown.speed >= 0.0f) {
                     ImGui::TextDisabled(tr("%s: %s, %s, %.0f km/h"), head.type ? head.type->name.c_str() : "?", formats::to_string(aspect), lit.c_str(),
-                                        head.speed * 3.6);
+                                        shown.speed * 3.6);
                 } else {
                     ImGui::TextDisabled(tr("%s: %s, %s"), head.type ? head.type->name.c_str() : "?", formats::to_string(aspect), lit.c_str());
                 }
@@ -910,22 +912,10 @@ TrackMap::Frame TrackMap::draw(const simulation::SignalSystem* signals, const bo
                 // Its NORMAL heads' strongest aspect, dark if that head
                 // lights nothing (a mast's heads of the other ways, the
                 // "-new" types' STOP); else its first head's.
-                int aspect = -1;
-                const simulation::SignalHead* strongest = nullptr;
-                for (const auto& [h, track] : way.heads) {
-                    const auto& head = heads[h];
-                    if (!head.type || head.type->function != formats::SignalFunction::normal) continue;
-                    if (static_cast<int>(head.state) > aspect ||
-                        (static_cast<int>(head.state) == aspect && strongest && simulation::head_dark(*strongest))) {
-                        aspect = static_cast<int>(head.state);
-                        strongest = &head;
-                    }
-                }
-                if (!strongest) {
-                    strongest = &heads[way.heads.front().first];
-                    aspect = static_cast<int>(strongest->state);
-                }
-                way.colour = signal_aspect_colour(aspect, simulation::head_dark(*strongest));
+                simulation::StrongestHead strongest;
+                for (const auto& [h, track] : way.heads) strongest.add(heads[h]);
+                const auto& marked = strongest.head() ? *strongest.head() : heads[way.heads.front().first];
+                way.colour = signal_aspect_colour(simulation::reading_of(marked).number(), simulation::head_dark(marked));
                 // Two ways: each square moved along the track to the side its
                 // heads protect.
                 way.centre = two && way.placed ? ImVec2(p.x + way.dir.x * (r + 1.0f), p.y + way.dir.y * (r + 1.0f)) : p;

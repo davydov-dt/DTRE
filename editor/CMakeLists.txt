@@ -41,6 +41,12 @@ add_library(openrts_editor STATIC
     src/consist_views.cpp
     src/consist_window.cpp
     src/consist_settings.cpp
+    src/graph_kind.cpp
+    src/graph_canvas.cpp
+    src/graph_form.cpp
+    src/graph_window.cpp
+    src/graph_mcp.cpp
+    src/anim_graph.cpp
     src/picture_maker.cpp
     src/material_library.cpp
     src/material_window.cpp
@@ -55,10 +61,13 @@ add_library(openrts_editor STATIC
     src/objects.cpp
     src/prefab_ui.cpp
     src/terrain_tools.cpp
+    src/ground_covers.cpp
     src/terrain_geodata.cpp
     src/dem.cpp
     src/track_tools.cpp
     src/fence_tools.cpp
+    src/block_edit.cpp
+    src/block_tools.cpp
     src/platform_lay.cpp
     src/platform_tools.cpp
     src/road_lay.cpp
@@ -67,6 +76,7 @@ add_library(openrts_editor STATIC
     src/track_ground_tools.cpp
     src/track_object_tools.cpp
     src/train_path_tools.cpp
+    src/catenary_masts.cpp
     src/catenary_tools.cpp
     src/track_signal_values.cpp
     src/track_speed_posts.cpp
@@ -74,6 +84,12 @@ add_library(openrts_editor STATIC
     src/track_turnouts.cpp
     src/track_issues.cpp
     src/track_built.cpp
+    src/signalling_data.cpp
+    src/signalling_build.cpp
+    src/signalling_check.cpp
+    src/signalling_layers.cpp
+    src/signalling_details.cpp
+    src/signalling_tools.cpp
     src/track_map_window.cpp
     src/overlays.cpp
     src/overlay_tools.cpp
@@ -83,6 +99,9 @@ add_library(openrts_editor STATIC
     src/scatter.cpp
     src/fill_row.cpp
     src/track_aids.cpp
+    src/track_move.cpp
+    src/track_outline.cpp
+    src/track_parts.cpp
     src/fill_tools.cpp)
 openrts_configure_target(openrts_editor)
 target_link_libraries(openrts_editor PUBLIC openrts_ui openrts_mcp openrts_project openrts_route_convert openrts_track openrts_trackmap openrts_simulation openrts_assets openrts_scene openrts_platform openrts_core)
@@ -108,6 +127,11 @@ if(openrts_editor_terrain_edit_clang_cl)
 else()
     target_sources(openrts_editor PRIVATE "${openrts_editor_terrain_edit}")
 endif()
+# The signalling window (src/signalling_tools.cpp): the interlocking's line of the map, a station's diagram, the
+# interlocking's aspects on the masts' lamps.
+target_link_libraries(openrts_editor PUBLIC openrts_signalling_lights openrts_signalling_route openrts_signalling openrts_diagram_ui)
+# The graph window (src/graph_window.cpp) and its first kind, the animation's.
+target_link_libraries(openrts_editor PUBLIC openrts_graph openrts_anim)
 # Relief from geodata (src/dem.cpp): gzipped HGT and Deflate GeoTIFF.
 target_link_libraries(openrts_editor PRIVATE ZLIB::ZLIB)
 if(WIN32)

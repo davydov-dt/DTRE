@@ -1,13 +1,20 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
 
+#include <openrts/signalling/history.hpp>
 #include <openrts/signalling/infrastructure.hpp>
+#include <openrts/signalling/lights.hpp>
 #include <openrts/signalling/state.hpp>
 #include <openrts/simulation/signals.hpp>
 
@@ -31,33 +38,15 @@ struct RouteBinding;
 
 namespace openrts::server {
 
-// What a mast shows, by its lamps. The heads of a mast light one set of
-// lenses: of a colour lit by several heads the most any one of them lights.
-struct MastLights {
-    std::uint8_t red = 0, yellow = 0, green = 0, white = 0, blue = 0, stripe = 0;
-    std::uint8_t yellow_flashing = 0, green_flashing = 0, white_flashing = 0;
-    std::uint8_t other = 0;
-    [[nodiscard]] bool dark() const noexcept { return *this == MastLights{}; }
-    friend bool operator==(const MastLights&, const MastLights&) = default;
-    friend auto operator<=>(const MastLights&, const MastLights&) = default;
-};
-[[nodiscard]] MastLights lights_of(signalling::Aspect aspect);
+using signalling::Difference;
+using signalling::difference;
+using signalling::joined;
+using signalling::key_of;
+using signalling::lights_key;
+using signalling::lights_of;
+using signalling::lights_text;
+using signalling::MastLights;
 [[nodiscard]] MastLights lights_of(std::span<const simulation::LitLight> lit);
-[[nodiscard]] MastLights joined(const MastLights& a, const MastLights& b);
-// «Ж миг. + Ж», «К», «нет огней»: in the interface's language.
-[[nodiscard]] std::string lights_text(const MastLights& lights);
-// The same as a key of the journal's: "Y* Y", "R", "-".
-[[nodiscard]] std::string lights_key(const MastLights& lights);
-
-// How far apart two pictures are, the worst first at the end.
-enum class Difference : std::uint8_t {
-    none,
-    lamps,      // the same meaning by other lamps
-    next,       // the same speed past it, another word about the next signal
-    speed,      // another speed past it
-    permission, // one lets a train (a shunting move) past, the other does not
-};
-[[nodiscard]] Difference difference(const MastLights& game, const MastLights& native);
 
 // Where the two part, as far as their inputs tell it. The order is the order
 // they are looked at in.
@@ -77,10 +66,6 @@ enum class Cause : std::uint8_t {
     rule,       // the same seen, another picture
 };
 [[nodiscard]] const char* key_of(Cause cause);
-[[nodiscard]] const char* key_of(Difference difference);
-
-// The interlocking as `signalling snapshot` writes it: its whole state with the clock and the line's hash.
-[[nodiscard]] std::string snapshot_text(const signalling::World& world, std::int64_t start_s);
 
 class SignallingCompare {
 public:
@@ -100,6 +85,8 @@ public:
 
     // After the game followed the interlocking. `start_s`: the game's clock at tick 0.
     void look(std::int64_t start_s);
+    // Told of every case as it begins and as it ends: the line's history (signalling_history.hpp).
+    void listen(std::function<void(const signalling::HistoryCase&)> listener);
     // The open cases closed, the summary written; it looks no more.
     void finish();
 

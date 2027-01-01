@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/server/voice_recorder.hpp>
 
 #include <openrts/ui/text.hpp>
@@ -154,7 +158,8 @@ void VoiceRecorder::start(std::filesystem::path folder) {
 
 std::string VoiceRecorder::frame(const std::uint32_t speaker, const std::u16string_view nick, const bool dispatcher, const bool aloud,
                                  const std::uint16_t sequence, const bool last, const net::ByteView opus, const double now,
-                                 const double game_time, const std::uint32_t heard, const std::uint8_t talk, const bool restored) {
+                                 const double game_time, const std::uint32_t heard, const std::uint8_t talk, const bool restored,
+                                 const bool station) {
     if (!on() || failed_) return {};
     auto it = open_.find(speaker);
     // Another talk (or from the radio to aloud): the one before ended
@@ -182,6 +187,7 @@ std::string VoiceRecorder::frame(const std::uint32_t speaker, const std::u16stri
         t.nick = nick;
         t.dispatcher = dispatcher;
         t.aloud = aloud;
+        t.station = station;
         t.started = std::chrono::system_clock::now();
         t.game_started = game_time;
         t.next = sequence;
@@ -251,6 +257,7 @@ void VoiceRecorder::begin(Talk& t, const std::uint32_t speaker) {
         std::string("OPENRTS_DISPATCHER=") + (t.dispatcher ? "1" : "0"),
         std::string("OPENRTS_ALOUD=") + (t.aloud ? "1" : "0"),
     };
+    if (!t.aloud) comments.push_back(std::string("OPENRTS_CHANNEL=") + (t.station ? "station" : "train"));
     net::Bytes tags;
     text(tags, "OpusTags");
     const std::string vendor = "openRTS server";
@@ -293,7 +300,7 @@ void VoiceRecorder::finish(const std::uint32_t speaker) {
     if (table_) {
         table_ << format_time("%Y-%m-%d", t.started) << ';' << clock_time(t.started) << ';' << clock_time(ended) << ';' << length_text
                << ';' << game_clock(t.game_started) << ';' << field(net::to_utf8(t.nick)) << ';' << (t.dispatcher ? tr("yes") : tr("no"))
-               << ';' << (t.aloud ? tr("aloud") : tr("by radio")) << ';' << t.heard << ';' << t.lost << ';' << field(path_utf8(t.name)) << ';' << t.restored
+               << ';' << (t.aloud ? tr("aloud") : t.station ? tr("by the station radio") : tr("by radio")) << ';' << t.heard << ';' << t.lost << ';' << field(path_utf8(t.name)) << ';' << t.restored
                << "\r\n";
         table_.flush();
     }

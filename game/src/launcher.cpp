@@ -1,4 +1,8 @@
-﻿#include "launcher.hpp"
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "launcher.hpp"
 #include "mp_schedule.hpp"
 #include "mp_rooms.hpp"
 #include "update.hpp"
@@ -64,6 +68,7 @@
 #include "brake_settings_ui.hpp"
 #include "graphics_presets_ui.hpp"
 #include "sound_extras_ui.hpp"
+#include "graphics_quality.hpp"
 #include "graphics_settings.hpp"
 #include "key_layout.hpp"
 #include "menu_style.hpp"
@@ -1656,16 +1661,21 @@ struct Launcher::State {
         return {};
     }
 
+    // The map editor, or its consist editor in front.
+    enum class Editor { none, map, consist };
+
     // The game's command line for a tab's choice (empty: not ready, or no
-    // game); `editor`: the map editor on the chosen route (docs/editor.md),
-    // the route all it needs.
-    [[nodiscard]] std::string command_line(const Tab which, const bool editor = false) const {
+    // game); `opened`: the editor on the chosen route (docs/editor.md), the
+    // route all it needs.
+    [[nodiscard]] std::string command_line(const Tab which, const Editor opened = Editor::none) const {
+        const bool editor = opened != Editor::none;
         if (editor ? route < 0 : !ready_for(which)) return {};
         const auto exe = game_exe();
         if (exe.empty()) return {};
         std::vector<std::string> args{utf8(exe), "--window"};
         if (editor) {
             args.insert(args.end(), {"--route", routes[static_cast<std::size_t>(route)], "--root", utf8(root), "--editor"});
+            if (opened == Editor::consist) args.push_back("--editor-consist");
         } else if (which == Tab::network) {
             // The route, its season and weather, the time and the train are the server's.
             args.insert(args.end(), {"--mp-connect", address_text(), "--mp-nick", nick_text(), "--root", utf8(root)});
@@ -1818,14 +1828,15 @@ struct Launcher::State {
 #endif
     }
 
-    void launch(const Tab which, const bool editor = false) {
+    void launch(const Tab which, const Editor opened = Editor::none) {
+        const bool editor = opened != Editor::none;
         if (running() || (editor ? route < 0 : !ready_for(which))) return;
         if (which == Tab::network && !editor && account_token.empty()) {
             status = tr("Войдите в аккаунт dark-team.ru: мультиплеер без него недоступен.");
             page = Page::account;
             return;
         }
-        const auto command = command_line(which, editor);
+        const auto command = command_line(which, opened);
         if (command.empty()) {
             status = tr("openrts_viewer.exe is not found next to the menu.");
             return;
@@ -4260,7 +4271,7 @@ void Launcher::State::draw_graphics(const float height) {
             group_row(tr("Graphics API"), Load::unknown, Load::unknown);
             if (menu_combo("##backend", &backend, backends, 4))
                 remember("backend", renderer::graphics_backend_key(static_cast<renderer::GraphicsBackend>(backend)));
-            row_note(tr("Automatic: DirectX 12, else Vulkan. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer may not work there."));
+            row_note(tr("Automatic: DirectX 12, else Vulkan. Try Vulkan if the game does not start or the screen stays black; OpenGL is for old cards, the experimental renderer does not work there."));
             {
                 int mode = static_cast<int>(window_mode);
                 const char* modes[] = {viewer::window_mode_name(viewer::WindowMode::windowed),
@@ -4348,10 +4359,17 @@ void Launcher::State::draw_graphics(const float height) {
         hint(tr("Window mode: full screen takes the monitor in its own mode; a borderless window covers it and Alt+Tab is quicker. In the game Alt+Enter switches between the window and full screen."));
 
         section_title(tr("Renderer"));
+        // It does not run on OpenGL (chosen above: the automatic one may still
+        // come to it, the game's panel says so then).
+        const auto chosen_api = remembered("backend");
+        const bool on_opengl = chosen_api && renderer::parse_graphics_backend(*chosen_api) == renderer::GraphicsBackend::opengl;
         if (begin_group("##renderer", label_width)) {
             group_row(tr("Experimental renderer"), Load::negligible, Load::medium);
+            ImGui::BeginDisabled(on_opengl);
             ImGui::Checkbox("##experimental", &g.experimental);
-            row_note(tr("openRTS's own lighting, with the shadows, the ambient occlusion and the lamps below. Off: as RTS draws."));
+            ImGui::EndDisabled();
+            if (on_opengl) row_note(tr("Not available on OpenGL: choose Vulkan or DirectX 12 (Graphics API)."));
+            row_note(tr("openRTS's own lighting, with the shadows, the ambient occlusion and the lamps below. Off: as RTS draws. On by default; on graphics built into the processor (Intel HD/UHD, AMD Radeon Graphics) only when switched on here, since there it draws about twice as slowly as RTS's way even with the shadows off: at a low frame rate switch it off first."));
             group_row("HDR", Load::none, Load::negligible);
             ImGui::Checkbox("##hdr", &g.hdr);
             ImGui::SameLine();
@@ -4392,8 +4410,9 @@ void Launcher::State::draw_graphics(const float height) {
         }
 
         // The experimental renderer's own.
-        if (!g.experimental) warning(tr("The shadows, the ambient occlusion and the lamps below work with the experimental renderer only."));
-        ImGui::BeginDisabled(!g.experimental);
+        if (on_opengl) warning(tr("Not available on OpenGL: choose Vulkan or DirectX 12 (Graphics API)."));
+        else if (!g.experimental) warning(tr("The shadows, the ambient occlusion and the lamps below work with the experimental renderer only."));
+        ImGui::BeginDisabled(!g.experimental || on_opengl);
         section_title(tr("Shadows"));
         if (begin_group("##shadows", label_width)) {
             group_row(tr("Sun shadows"), Load::above_medium, Load::high);
@@ -4520,6 +4539,16 @@ void Launcher::State::draw_graphics(const float height) {
                 viewer::slider_with_input("##light_range", &g.light_range, 0.0f, 3000.0f, g.light_range < 1.0f ? tr("as RTS") : tr("%.0f m"), "%.0f");
                 row_note(tr("How far the scenery's lamps and floodlights still light the scene; at 0 as RTS's MaxLightDistance."));
             }
+            group_row(tr("Signals light the track and their hoods (experimental renderer)"), Load::none, Load::negligible);
+            ImGui::Checkbox("##signal_lamps", &e.signal_lamps);
+            group_row(tr("Signal lamps light up and go out gradually (experimental renderer)"), Load::none, Load::none);
+            ImGui::Checkbox("##gradual_signals", &e.gradual_signals);
+            group_row(tr("Lamps' light in the air (experimental renderer)"), Load::none, Load::above_medium);
+            ImGui::Checkbox("##lamp_air", &e.lamp_air);
+            ImGui::BeginDisabled(!e.lamp_air);
+            group_row(tr("Strength of the light in the air"), Load::none, Load::none);
+            viewer::slider_with_input("##lamp_air_strength", &e.lamp_air_strength, 0.0f, 4.0f, "%.2f", "%.2f");
+            ImGui::EndDisabled();
             group_row(tr("Headlight reach"), Load::none, Load::negligible);
             viewer::slider_with_input("##headlight_reach", &g.headlight_reach, 1.0f, 5.0f, "x%.1f", "%.1f");
             row_note(tr("How far the trains' headlights and searchlights reach, as a factor of their .eng; 1 as RTS."));
@@ -4570,6 +4599,22 @@ void Launcher::State::draw_graphics(const float height) {
             group_row(tr("Aerial perspective"), Load::none, Load::negligible);
             ImGui::Checkbox("##aerial", &e.aerial_perspective);
             row_note(tr("Distance haze thinning with height and brighter towards the sun, instead of RTS's linear fog."));
+            ImGui::BeginDisabled(!e.aerial_perspective);
+            group_row(tr("Mist (experimental renderer)"), Load::none, Load::negligible);
+            viewer::slider_with_input("##mist", &e.mist, 0.0f, 3.0f, e.mist <= 0.0f ? tr("no mist") : "x%.2f", "%.2f");
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!e.aerial_perspective || e.mist <= 0.0f);
+            group_row(tr("Morning mist and dew (experimental renderer)"), Load::none, Load::medium);
+            ImGui::Checkbox("##ground_mist", &e.ground_mist);
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!g.pbr);
+            group_row(tr("Wet surfaces (experimental renderer)"), Load::none, Load::medium);
+            ImGui::Checkbox("##wet_surfaces", &e.wet_surfaces);
+            ImGui::BeginDisabled(!e.wet_surfaces);
+            group_row(tr("Puddles (experimental renderer)"), Load::none, Load::negligible);
+            ImGui::Checkbox("##puddles", &e.puddles);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
             ImGui::EndDisabled();
             group_row(tr("openRTS water: waves, sky reflection, soft shores (not as in RTS)"), Load::none, Load::medium);
             ImGui::Checkbox("##native_water", &g.native_water);
@@ -4578,6 +4623,15 @@ void Launcher::State::draw_graphics(const float height) {
 
         section_title(tr("World"));
         if (begin_group("##world", label_width)) {
+            // The game's Esc menu rows (graphics_quality.hpp): a list of its
+            // levels, what the chosen one does under it.
+            const auto quality_list = [&g](const char* id, const viewer::QualityRow row) {
+                int level = viewer::quality_level(g, row);
+                std::vector<const char*> names;
+                for (int i = 0; i < viewer::quality_level_count(row); ++i) names.push_back(tr(viewer::quality_level_name(row, i)));
+                if (ImGui::Combo(id, &level, names.data(), static_cast<int>(names.size()))) viewer::set_quality_level(g, row, level);
+                row_note(tr(viewer::quality_level_about(row, viewer::quality_level(g, row))));
+            };
             // The effects the game's World tab has as well: the viewer reads
             // them from these keys when a game starts.
             {
@@ -4658,6 +4712,18 @@ void Launcher::State::draw_graphics(const float height) {
                 if (viewer::slider_with_input("##world_precipitation_fog_reach", &reach, 0.5f, 4.0f, "x%.1f", "%.1f"))
                     remember("world_precipitation_fog_reach", std::to_string(reach));
                 ImGui::EndDisabled();
+            }
+            {
+                int level = viewer::quality_level(g, viewer::QualityRow::people);
+                group_row(tr("People on the platforms"), Load::none, level == 0 ? Load::none : Load::negligible);
+                const char* names[] = {tr("No people"), tr("Few"), tr("Many")};
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::Combo("##platform_people", &level, names, 3)) viewer::set_quality_level(g, viewer::QualityRow::people, level);
+            }
+            {
+                const int level = viewer::quality_level(g, viewer::QualityRow::mirrors);
+                group_row(tr("Side mirrors"), level == 0 ? Load::none : Load::negligible, level == 0 ? Load::none : Load::negligible);
+                quality_list("##side_mirrors", viewer::QualityRow::mirrors);
             }
             group_row(tr("Keep trees off tracks and roads (not as in RTS)"), Load::negligible, Load::none);
             ImGui::Checkbox("##forest_clearance", &g.forest_clearance);
@@ -4748,6 +4814,12 @@ void Launcher::State::draw_bar(const float button_width, const float button_heig
     const float bar_height = ImGui::GetContentRegionAvail().y - status_height;
     const float bar_top = ImGui::GetCursorPosY() + (std::max)(0.0f, (bar_height - button_height) * 0.5f);
     ImGui::SetCursorPosY(bar_top + (std::max)(0.0f, (button_height - 2.0f * line) * 0.5f));
+    // The editors on the chosen route (docs/editor.md): left of Start, the
+    // route all they need (no train, no scenario).
+    const bool editors = tab == Tab::single && !(running() && joining());
+    const float gap = ImGui::GetStyle().ItemSpacing.x, editor_width = button_width * 0.7f;
+    const float buttons_left = ImGui::GetWindowContentRegionMax().x - button_width - (editors ? 2.0f * (gap + editor_width) : 0.0f);
+    ImGui::PushTextWrapPos((std::max)(buttons_left - gap, ImGui::GetCursorPosX() + 1.0f));
     ImGui::BeginGroup();
     if (tab == Tab::network) {
         const auto server = address_text();
@@ -4771,6 +4843,7 @@ void Launcher::State::draw_bar(const float button_width, const float button_heig
                             tr(weather_names[weather]));
     }
     ImGui::EndGroup();
+    ImGui::PopTextWrapPos();
 
     ImGui::SetCursorPos({ImGui::GetWindowContentRegionMax().x - button_width, bar_top});
     auto* large = viewer::large_font();
@@ -4794,13 +4867,12 @@ void Launcher::State::draw_bar(const float button_width, const float button_heig
         ImGui::EndDisabled();
     }
     if (large) ImGui::PopFont();
-    // The map editor on the chosen route (docs/editor.md): left of Start,
-    // the route all it needs (no train, no scenario).
-    if (tab == Tab::single && !(running() && joining())) {
-        const float editor_width = button_width * 0.7f;
-        ImGui::SetCursorPos({ImGui::GetWindowContentRegionMax().x - button_width - ImGui::GetStyle().ItemSpacing.x - editor_width, bar_top});
+    if (editors) {
         ImGui::BeginDisabled(running() || route < 0);
-        if (ImGui::Button(tr("Map editor"), {editor_width, button_height})) launch(Tab::single, true);
+        ImGui::SetCursorPos({buttons_left, bar_top});
+        if (ImGui::Button(tr("Consist editor"), {editor_width, button_height})) launch(Tab::single, Editor::consist);
+        ImGui::SetCursorPos({buttons_left + editor_width + gap, bar_top});
+        if (ImGui::Button(tr("Map editor"), {editor_width, button_height})) launch(Tab::single, Editor::map);
         ImGui::EndDisabled();
     }
 }

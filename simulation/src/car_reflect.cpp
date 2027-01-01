@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The cars' components described for the reflection (docs/scripting.md,
 // "The reflection"; docs/car-architecture.md): one description the files,
 // later the network's replicated fields, the inspector and the Luau handles

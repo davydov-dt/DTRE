@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The snow's shelters (snow_wind.hpp): the still world's depth seen from
 // above round the eye turned into the height of its topmost surface a
 // texel, opened (the least height round each texel, then the most of

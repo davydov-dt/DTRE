@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <array>
@@ -9,6 +13,7 @@
 #include <vector>
 
 #include <openrts/assets/model.hpp>
+#include <openrts/assets/mirror_faces.hpp>
 #include <openrts/assets/tail_disc.hpp>
 #include <openrts/core/vfs.hpp>
 #include <openrts/formats/ace_file.hpp>
@@ -18,6 +23,10 @@
 #include <openrts/formats/shape_override.hpp>
 #include <openrts/renderer/night_glow.hpp>
 #include <openrts/renderer/rts_season.hpp>
+
+namespace openrts::formats {
+struct StructureShape;
+}
 
 namespace openrts::renderer {
 
@@ -132,6 +141,8 @@ struct StreamedModelAsset {
     // Rolling stock (a shape in TRAINS/ with WHEELS* nodes): where it would
     // carry the shared tail disc (assets/tail_disc.hpp).
     assets::TailDiscPlaces tail_discs;
+    // Its side mirrors, as found (assets/mirror_faces.hpp).
+    std::vector<assets::MirrorFace> mirrors;
     // The light material each primitive state has in the shape itself,
     // before its `<shape>.openrts` (the inspector's override) changed some.
     std::vector<std::int32_t> original_light;
@@ -249,5 +260,8 @@ struct TerrainMaterialAsset {
                                                   const std::vector<core::VirtualPath>& texture_directories,
                                                   TextureDecodeCache* cache = nullptr,
                                                   const TextureVariant& variant = {});
+// The same of a structure not in the route's tiles (a figure of a prefab,
+// for its picture): its materials from the route's folder.
+[[nodiscard]] StreamedModelAsset load_structure(const core::Vfs& vfs, const core::VirtualPath& route, const formats::StructureShape& shape);
 
 } // namespace openrts::renderer

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The engine's modules of stage 1 (docs/mods-api.md §6.1, §6.2, §6.3's
 // coordinates, §6.4's description of types), events (§4.4), commands (§4.5)
 // and how they are applied (§2.3 - §2.5).

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #include <cstdint>
@@ -6,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <openrts/industry/destinations.hpp>
@@ -47,6 +52,7 @@ struct RoutePlace {
     std::uint32_t number{};
     std::string key, name, tracks, purpose;
     bool loads = false, unloads = false;
+    bool exit = false;     // a way off the map (industry::Exit)
     std::uint32_t going{}; // the cars going there
 };
 
@@ -66,6 +72,15 @@ public:
     // since the last look get their cars' destinations; the cars gone are
     // forgotten. A train not on the track yet waits for its place.
     void look(std::span<const Train> trains);
+    // The works at the places (industry::with_works): every car looked at again.
+    void set_works(const std::vector<industry::Works>& works);
+    // The ways off the map (industry::Destinations::set_exits): the places
+    // told to the players anew.
+    void set_exits(const simulation::TrackNetwork& network, const std::vector<industry::Exit>& exits,
+                   const std::optional<std::pair<std::string, std::string>>& renamed);
+    void set_random(industry::Random random) { cars_.set_random(std::move(random)); }
+    // Whether the places changed since the last call: whole() is to be sent.
+    [[nodiscard]] bool take_places_changed() noexcept { return std::exchange(places_changed_, false); }
 
     // For the players' openRTS: all of it, and what changed since the last
     // call (nullopt: nothing).
@@ -96,6 +111,7 @@ private:
     [[nodiscard]] net::v2::CarDestination told(std::uint64_t car) const;
 
     industry::Destinations cars_;
+    bool places_changed_ = false;
     std::map<std::uint32_t, std::uint64_t> looked_; // by train: its cars and cargo as last looked at
 };
 

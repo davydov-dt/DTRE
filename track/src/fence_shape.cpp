@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A fence's mesh (fence.hpp): its posts, and between two of them a panel of
 // concrete, corrugated sheets on two rails, a wire mesh, rails, or a wall
 // under a coping. The panels of a run meet on the line between their two

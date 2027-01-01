@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <mutex>
 #include <openrts/assets/texture.hpp>
 #include <openrts/renderer/webgpu_context.hpp>
@@ -55,6 +59,7 @@
 #include <openrts/renderer/rts_material.hpp>
 #include <openrts/renderer/webgpu_texture.hpp>
 #include <openrts/renderer/opacity_micromap.hpp>
+#include <openrts/anim/pose.hpp>
 #include <openrts/renderer/thin_wires.hpp>
 
 #include <openrts/renderer/frustum.hpp>
@@ -482,7 +487,7 @@ void fill_fog_ring(Uniform& uniform, const FogRing& ring, const glm::vec3& eye) 
 [[nodiscard]] WGPUShaderModule create_shader_module(const WGPUDevice device, const char* body, const bool effects = false,
                                                   const bool tangents = false) {
     auto code = std::string(detail::shader_code("common/light_shapes")) + detail::shader_code("model/interface") + detail::shader_code("common/fog_ring");
-    if (effects) code += std::string(detail::shader_code("common/effects_struct")) + detail::shader_code("common/effects_main") + detail::ray_shadow_code() + detail::shader_code("common/pbr");
+    if (effects) code += std::string(detail::shader_code("common/effects_struct")) + detail::shader_code("common/mist") + detail::shader_code("common/effects_main") + detail::wet_code() + detail::ray_shadow_code() + detail::shader_code("common/pbr");
     code += body;
     // A model with a normal map (PBR stage 4): its tangents as a second
     // vertex buffer, in the world with the bitangent's sign (a mirroring
@@ -591,6 +596,53 @@ std::atomic<std::uint64_t>& never_cut_made() {
     return count;
 }
 
+// The motion of what bones hold (ModelRenderer::render_motion), over the
+// camera's depth: the surfaces in front there, a hair nearer than they lie
+// (two shaders' depths may round apart).
+[[nodiscard]] WGPURenderPipeline create_motion_pipeline(const WGPUDevice device, const WGPUPipelineLayout layout, const WGPUShaderModule shader,
+                                                        const bool cutout, const bool cull) {
+    const std::array<WGPUVertexAttribute, 4> attributes{{
+        {.format = WGPUVertexFormat_Float32x3, .offset = offsetof(GpuVertex, position), .shaderLocation = 0},
+        {.format = WGPUVertexFormat_Float32x2, .offset = offsetof(GpuVertex, uv), .shaderLocation = 2},
+        {.format = WGPUVertexFormat_Unorm8x4, .offset = offsetof(GpuVertex, colour1), .shaderLocation = 3},
+        {.format = WGPUVertexFormat_Unorm8x4, .offset = offsetof(GpuVertex, colour2), .shaderLocation = 4},
+    }};
+    const WGPUVertexBufferLayout vertex_layout{
+        .stepMode = WGPUVertexStepMode_Vertex, .arrayStride = sizeof(GpuVertex), .attributeCount = attributes.size(), .attributes = attributes.data()};
+    constexpr WGPUStencilFaceState keep{
+        .compare = WGPUCompareFunction_Always,
+        .failOp = WGPUStencilOperation_Keep,
+        .depthFailOp = WGPUStencilOperation_Keep,
+        .passOp = WGPUStencilOperation_Keep,
+    };
+    const WGPUDepthStencilState depth{
+        .format = depth_format,
+        .depthWriteEnabled = WGPUOptionalBool_False,
+        .depthCompare = depth_nearer_or_equal,
+        .stencilFront = keep,
+        .stencilBack = keep,
+        .stencilReadMask = ~0u,
+        .stencilWriteMask = 0u,
+        .depthBias = 4,
+        .depthBiasSlopeScale = 1.0f,
+        .depthBiasClamp = 0.0f,
+    };
+    const WGPUColorTargetState target{.format = WGPUTextureFormat_RGBA16Float, .writeMask = WGPUColorWriteMask_All};
+    const WGPUFragmentState fragment{
+        .module = shader, .entryPoint = wgsl_name(cutout ? "fs_motion_cutout" : "fs_motion"), .targetCount = 1, .targets = &target};
+    const WGPURenderPipelineDescriptor descriptor{
+        .layout = layout,
+        .vertex = {.module = shader, .entryPoint = wgsl_name("vs_motion"), .bufferCount = 1, .buffers = &vertex_layout},
+        .primitive = {.topology = WGPUPrimitiveTopology_TriangleList,
+                      .frontFace = WGPUFrontFace_CW,
+                      .cullMode = cull ? WGPUCullMode_Back : WGPUCullMode_None},
+        .depthStencil = &depth,
+        .multisample = {.count = 1, .mask = ~0u, .alphaToCoverageEnabled = false},
+        .fragment = &fragment,
+    };
+    return wgpuDeviceCreateRenderPipeline(device, &descriptor);
+}
+
 // Pipeline variants correspond to the fixed-function state RTS toggles per
 // primitive: GL_BLEND and glDepthMask. Alpha test is a shader uniform.
 struct PipelineKey {
@@ -616,6 +668,12 @@ constexpr std::size_t pipeline_variant_count = 8;
 // draws it another way. The RTS path cuts it at RTS's 0.3 (model/rts.wgsl), the
 // uniform's cut-off (extent.w) being the alpha_mode's.
 constexpr std::uint32_t rts_cutout_draw_bit = 1u << 17;
+// Bits 18 and 19: its material's `wet` (formats::Material::wet): never wet,
+// or wet as any surface is though it reflects nothing (model/experimental.wgsl).
+constexpr std::uint32_t never_wet_draw_bit = 1u << 18;
+constexpr std::uint32_t always_wet_draw_bit = 1u << 19;
+// Bit 20: held by bones (posed_draw in model/interface.wgsl).
+constexpr std::uint32_t posed_draw_bit = 1u << 20;
 constexpr std::size_t shading_path_count = 2;
 
 [[nodiscard]] std::size_t path_index(const ShadingPath path) noexcept {
@@ -830,6 +888,43 @@ struct PickMeshBuilder {
         }
     }
 };
+
+// A car's glass (RenderModel::panes): a blended primitive's triangles, but
+// those all but opaque where they are drawn (a whole painted wall may be a
+// blended primitive): what stands behind such a one is hidden, as it is in RTS.
+void add_panes(std::vector<glm::vec3>& panes, const assets::Model& model, const assets::Draw& range, const glm::mat4& world,
+               const formats::AceRgbaImage* image) {
+    constexpr unsigned opaque_alpha = 240; // the mean of the texels looked at
+    const bool texels = image && image->width > 0 && image->height > 0 &&
+                        image->pixels.size() >= std::size_t{image->width} * image->height * 4;
+    const auto alpha_at = [&](const float u, const float v) {
+        const auto texel = [](const float t, const std::uint32_t size) {
+            return (std::min)(static_cast<std::uint32_t>((t - std::floor(t)) * static_cast<float>(size)), size - 1);
+        };
+        return unsigned{image->pixels[(std::size_t{texel(v, image->height)} * image->width + texel(u, image->width)) * 4 + 3]};
+    };
+    const auto end = (std::min)(range.first_index + range.index_count, static_cast<std::uint32_t>(model.indices.size()));
+    for (auto index = range.first_index; index + 3 <= end; index += 3) {
+        const auto a = model.indices[index], b = model.indices[index + 1], c = model.indices[index + 2];
+        if (a >= model.vertices.size() || b >= model.vertices.size() || c >= model.vertices.size()) continue;
+        const std::array<const assets::Vertex*, 3> corners{&model.vertices[a], &model.vertices[b], &model.vertices[c]};
+        if (texels) {
+            // Its middle and three points half way from there to its corners.
+            unsigned sum = 0;
+            for (int k = -1; k < 3; ++k) {
+                float u = 0.0f, v = 0.0f;
+                for (int i = 0; i < 3; ++i) {
+                    const float share = k < 0 ? 1.0f / 3.0f : i == k ? 2.0f / 3.0f : 1.0f / 6.0f;
+                    u += corners[static_cast<std::size_t>(i)]->uv[0] * share;
+                    v += corners[static_cast<std::size_t>(i)]->uv[1] * share;
+                }
+                if (std::isfinite(u) && std::isfinite(v)) sum += alpha_at(u, v);
+            }
+            if (sum >= opaque_alpha * 4) continue;
+        }
+        for (const auto* corner : corners) panes.push_back(glm::vec3{world * glm::vec4{to_vec3(corner->position), 1.0f}});
+    }
+}
 
 struct BoundsAccumulator {
     glm::vec3 min{};
@@ -1248,6 +1343,9 @@ struct RenderModel::Impl {
         glm::vec3 center{};
         glm::vec3 local_center{};
         glm::vec3 local_half{-1.0f};
+        // Held by bones: the first bone's matrix among an instance's locals
+        // (RenderModel::Impl::rest_locals); -1: by its node.
+        std::int32_t bones_from = -1;
         std::uint32_t image = UINT32_MAX; // the shape image it samples
         std::uint32_t slot{};             // its MaterialUniform slot (draws[] in the shaders)
         bool night_unlit = false;         // drawn unlit as a night texture is (night_texture_material)
@@ -1421,9 +1519,14 @@ struct RenderModel::Impl {
     // Matrices, hierarchy and animations, kept when the shape is animated so
     // instances can be drawn at their own frame.
     std::shared_ptr<const assets::Model> rig;
+    // Held by bones: the locals of an instance at rest: its nodes' (when a
+    // draw of it hangs on one), then what each bone does (docs/animation.md).
+    std::vector<GpuLocal> rest_locals;
+    std::size_t bones_from = 0, bone_count = 0;
     // RenderModel::wheel: per node (formats::shape_wheels).
     std::vector<formats::ShapeWheel> wheels;
     assets::TailDiscPlaces tail_discs;
+    std::vector<assets::MirrorFace> mirrors;
     std::shared_ptr<const GpuGeometry> geometry;
     // By the model's draw: 1 its vertices' colours carry thin wires (renderer/thin_wires.hpp;
     // its MaterialUniform's layer_data w bit 16). Empty without any.
@@ -1458,6 +1561,8 @@ struct RenderModel::Impl {
     std::vector<glm::vec3> pick_points;
     std::vector<std::uint32_t> pick_triangles;
     std::uint64_t pick_bytes = 0;
+    // A car's glass (RenderModel::panes).
+    std::vector<glm::vec3> panes;
     // Distance levels (ShapeModel::level_distances); empty: one level.
     std::vector<float> level_distances;
 
@@ -1564,6 +1669,14 @@ const assets::Model* RenderModel::rig() const noexcept {
     return impl_ ? impl_->rig.get() : nullptr;
 }
 
+std::shared_ptr<const anim::Rig> RenderModel::skeleton() const noexcept {
+    return impl_ && impl_->rig ? impl_->rig->rig : nullptr;
+}
+
+std::span<const assets::MirrorFace> RenderModel::mirrors() const noexcept {
+    return impl_ ? std::span<const assets::MirrorFace>{impl_->mirrors} : std::span<const assets::MirrorFace>{};
+}
+
 assets::TailDiscPlaces RenderModel::tail_discs() const noexcept {
     return impl_ ? impl_->tail_discs : assets::TailDiscPlaces{};
 }
@@ -1597,6 +1710,10 @@ std::optional<float> RenderModel::ray_hit(const glm::vec3& origin, const glm::ve
         if (t >= 0.0f && (!nearest || t < *nearest)) nearest = t;
     }
     return nearest;
+}
+
+std::span<const glm::vec3> RenderModel::panes() const noexcept {
+    return impl_ ? std::span<const glm::vec3>{impl_->panes} : std::span<const glm::vec3>{};
 }
 
 std::optional<formats::ShapeWheel> RenderModel::wheel(const std::size_t node) const noexcept {
@@ -1681,6 +1798,7 @@ struct ModelRenderer::Impl {
         // `frame_locals`, or -1 for the model's rest pose; how many.
         std::ptrdiff_t matrices = -1;
         std::size_t matrix_count = 0;
+        std::uint64_t pose = 0; // BonePose::stamp; 1: at rest, 0: by its matrices
         // Its place in the instances' buffer: the still objects first, by
         // their places in set_still()'s list, then the frame's own.
         std::uint32_t slot = 0;
@@ -1949,6 +2067,8 @@ struct ModelRenderer::Impl {
         frame_models.push_back(model);
     }
     std::vector<GpuLocal> frame_locals;
+    std::size_t frame_posed = 0; // the instances in view that bones hold
+    std::array<WGPURenderPipeline, 4> motion_pipelines{}; // render_motion: +1 cut out, +2 both faces
     // prepare()'s arrays, kept between frames for their capacity: once a
     // scene has been seen, a frame allocates nothing for them.
     //
@@ -2027,7 +2147,7 @@ struct ModelRenderer::Impl {
             .local_normal = glm::transpose(glm::inverse(draw.world)),
             .light_material = light_material,
             .named_shader = static_cast<std::int32_t>(draw.material.shader_uniform),
-            .matrix_index = draw.range.node,
+            .matrix_index = draw.bones_from >= 0 ? draw.bones_from : draw.range.node,
             .lod_bias = draw.material.lod_bias,
             .surface = {surface.roughness, surface.metallic, surface.reflectance, surface.specular},
             .base_color = {draw.base_color.x, draw.base_color.y, draw.base_color.z, draw.base_color.w},
@@ -2332,6 +2452,8 @@ struct ModelRenderer::Impl {
         if (frame_buffer) wgpuBufferRelease(frame_buffer);
         if (depth_binding) wgpuBindGroupRelease(depth_binding);
         if (depth_buffer) wgpuBufferRelease(depth_buffer);
+        for (const auto pipeline : motion_pipelines)
+            if (pipeline) wgpuRenderPipelineRelease(pipeline);
         for (const auto pipeline : depth_pipelines) {
             if (pipeline) wgpuRenderPipelineRelease(pipeline);
         }
@@ -2902,6 +3024,13 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             .material = rts::classify_primitive(state),
             .world = world_matrix(model, range.node),
         };
+        if (assets::held_by_bones(model, range)) {
+            draw.bones_from = static_cast<std::int32_t>(gpu.bones_from);
+            draw.world = glm::mat4{1.0f};
+            draw.layer_data[3] |= posed_draw_bit;
+            // Its vertices' colours are not colours.
+            if (draw.material.light_material == -1 || draw.material.light_material == -11) draw.material.light_material = -5;
+        }
 
         glm::vec3 local_sum{};
         BoundsAccumulator local_bounds;
@@ -2931,7 +3060,8 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
         if (point_count > 0) {
             draw.center = glm::vec3{draw.world * glm::vec4{local_sum / static_cast<float>(point_count), 1.0f}};
             draw.local_center = (local_bounds.min + local_bounds.max) * 0.5f;
-            draw.local_half = (local_bounds.max - local_bounds.min) * 0.5f + glm::vec3{0.01f};
+            // (What bones hold goes where they do: no box of its own.)
+            if (draw.bones_from < 0) draw.local_half = (local_bounds.max - local_bounds.min) * 0.5f + glm::vec3{0.01f};
             glm::vec3 size = own_high - own_low;
             if (size.x > size.y) std::swap(size.x, size.y);
             if (size.y > size.z) std::swap(size.y, size.z);
@@ -3148,7 +3278,7 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             // The mask layers (formats::MaskLayer) and the maps' UV sets.
             draw.mask_view = f.layers.empty() ? nullptr : map_view(m.mask);
             draw.layers = {};
-            draw.layer_data = {};
+            draw.layer_data = {0u, 0u, 0u, draw.layer_data[3] & posed_draw_bit};
             if (draw.mask_view) {
                 const auto count = (std::min)(f.layers.size(), formats::max_mask_layers);
                 for (std::size_t i = 0; i < count; ++i) {
@@ -3163,13 +3293,14 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
                         | (layer.metallic ? 16u : 0u) | (layer.blend == formats::LayerBlend::multiply ? 32u : 0u);
                     draw.layer_data[2] |= flags << shift;
                 }
-                draw.layer_data[3] = static_cast<std::uint32_t>(count);
+                draw.layer_data[3] |= static_cast<std::uint32_t>(count);
             }
             const auto second = [](const std::optional<formats::MaterialMap>& map) { return map && map->uv == 1; };
             // The packed ORM by its file's set (a single map's when alone).
             const bool orm_second = f.orm ? second(f.orm) : second(f.ao_map) || second(f.roughness_map) || second(f.metallic_map);
             draw.layer_data[3] |= (orm_second ? 1u << 8 : 0u) | (second(f.normal) ? 1u << 9 : 0u) | (second(f.emissive) ? 1u << 10 : 0u)
                 | (second(f.height) ? 1u << 11 : 0u) | (second(f.snow) ? 1u << 12 : 0u) | (second(f.mask) ? 1u << 13 : 0u);
+            if (f.wet) draw.layer_data[3] |= *f.wet ? always_wet_draw_bit : never_wet_draw_bit;
             if (const auto base = map_view(m.base_color)) view = base;
         }
         // What shines of the night's picture: its emission, unless its
@@ -3253,6 +3384,8 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
             draw.height.w = (u_inside ? 1.0f : 0.0f) + (v_inside ? 2.0f : 0.0f);
         }
         if (editor_data && range.level == 0) pick.add(model, range, draw.world);
+        if (gpu.geometry && gpu.geometry->train && range.level == 0 && draw.alpha.blend && draw.alpha.depth_write)
+            add_panes(gpu.panes, model, range, draw.world, picture && picture->image ? &*picture->image : nullptr);
         // Its texture's pixels as drawn (an openRTS material's base colour
         // map instead of the shape's image): where it shows through (mark_labels).
         const formats::AceRgbaImage* drawn_image = nullptr;
@@ -3277,11 +3410,18 @@ void ModelRenderer::Impl::create_draws(RenderModel::Impl& gpu, const StreamedMod
         views.push_back(*view);
         drawn_images.push_back(drawn_image);
     }
+    if (model.rig) {
+        // Wherever its clips take it (assets::reach_of).
+        const auto reach = assets::reach_of(model);
+        bounds.add({reach.low[0], reach.low[1], reach.low[2]});
+        bounds.add({reach.high[0], reach.high[1], reach.high[2]});
+    }
     gpu.bounds = bounds.sphere();
     gpu.pick_points = std::move(pick.points);
     gpu.pick_triangles = std::move(pick.triangles);
     gpu.pick_points.shrink_to_fit();
     gpu.pick_triangles.shrink_to_fit();
+    gpu.panes.shrink_to_fit();
     gpu.pick_bytes = gpu.pick_points.size() * sizeof(glm::vec3) + gpu.pick_triangles.size() * sizeof(std::uint32_t);
     live_pick_bytes += gpu.pick_bytes;
     if (gpu.draws.empty()) return;
@@ -3530,6 +3670,11 @@ ModelRenderer::ModelRenderer(const WGPUDevice device, const WGPUTextureFormat ta
         depth(12, false, false, false, false, true);
         depth(13, false, true, false, false, true);
         for (std::size_t k = 0; k < 8; ++k) depth(14 + k, false, (k & 1) != 0, (k & 2) == 0, (k & 4) != 0, false, true);
+        for (std::size_t k = 0; k < impl_->motion_pipelines.size(); ++k) {
+            makers.push_back([=, &into = impl_->motion_pipelines[k]] {
+                into = create_motion_pipeline(device, depth_pipeline_layout, shader, (k & 1) != 0, (k & 2) == 0);
+            });
+        }
 
         // OpenGL's one context goes from thread to thread under a lock: there
         // in turn, as before.
@@ -3636,6 +3781,46 @@ ModelRenderer::MakingSplit ModelRenderer::last_making_split() noexcept {
     return making_split;
 }
 
+namespace {
+
+// The world matrix of every node (its local times its parents', up to the
+// root) and its normal matrix, appended to `out` in node order. Each node
+// takes its parent's world once it is known: an animated instance's palette
+// (a car: some 20 nodes, 500 cars a frame at a big station) was walked up to
+// the root for every node, and its normal matrix was a full 4 x 4 inverse;
+// the shaders take only the normal matrix's xyz rows (as the instance's).
+void append_locals(std::vector<GpuLocal>& out, const std::vector<glm::mat4>& local, const std::vector<std::int32_t>& hierarchy) {
+    const auto count = local.size();
+    const auto first = out.size();
+    out.resize(first + count);
+    std::vector<std::uint8_t> known(count, 0);
+    std::vector<std::size_t> chain;
+    const auto parent = [&](const std::size_t index) -> std::int64_t {
+        return index < hierarchy.size() ? hierarchy[index] : -1;
+    };
+    for (std::size_t start = 0; start < count; ++start) {
+        if (known[start]) continue;
+        // Up to a node already known, or the root (a loop stops at count).
+        chain.clear();
+        std::int64_t current = static_cast<std::int64_t>(start);
+        while (current >= 0 && static_cast<std::size_t>(current) < count && !known[static_cast<std::size_t>(current)]
+               && chain.size() <= count) {
+            chain.push_back(static_cast<std::size_t>(current));
+            current = parent(static_cast<std::size_t>(current));
+        }
+        glm::mat4 world = current >= 0 && static_cast<std::size_t>(current) < count && known[static_cast<std::size_t>(current)]
+                              ? out[first + static_cast<std::size_t>(current)].matrix
+                              : glm::mat4{1.0f};
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            world = world * local[*it];
+            out[first + *it] = {.matrix = world, .normal = glm::mat4{glm::inverseTranspose(glm::mat3{world})}};
+            known[*it] = 1;
+        }
+    }
+}
+
+} // namespace
+
 RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
     RenderModel result;
     making_split = {};
@@ -3689,6 +3874,7 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
         rig->animations = model.animations;
         rig->wheels = model.wheels;
         rig->images = model.images; // a train's displays find theirs by name (viewer/src/train_displays.cpp)
+        rig->rig = model.rig;
         // The pantographs' own geometry (the nearest level's primitives on a
         // PANTOGRAPH* node or under one): where each one's head is when up,
         // for its arcs (the viewer's fit_shapes).
@@ -3727,12 +3913,14 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
         // The WHEELS* nodes' drawn wheels (RenderModel::wheel).
         gpu->wheels = model.wheels;
         gpu->tail_discs = asset.tail_discs;
+        gpu->mirrors = asset.mirrors;
     }
 
     // Thin wires (renderer/thin_wires.hpp, testers 2026-12-20: wires rippled
     // under the TAA and DLAA): each one's vertices keep their way out from its
     // axis in their colours, which those draws read for nothing else.
-    const auto wires = find_thin_wires(model);
+    // (Not on a model held by bones: its vertices' colours are the bones'.)
+    const auto wires = model.rig ? ThinWires{} : find_thin_wires(model);
     if (wires.any()) gpu->thin_wire_draws = wires.draws;
     gpu->own_wires = wires.any() && model.origin.importer == catenary_importer;
     std::vector<GpuVertex> vertices;
@@ -3747,6 +3935,34 @@ RenderModel ModelRenderer::create_model(StreamedModelAsset&& asset) {
             .colour1 = wire ? wires.colours[i][0] : vertex.colour1,
             .colour2 = wire ? wires.colours[i][1] : vertex.colour2,
         });
+        // Held by bones: their numbers and their shares instead
+        // (model/interface.wgsl's bones_matrix).
+        if (model.rig && i < model.influences.size() && model.influences[i].tied()) {
+            const auto& by = model.influences[i];
+            const auto packed = [](const std::array<std::uint8_t, 4>& four) {
+                return std::uint32_t{four[0]} | (std::uint32_t{four[1]} << 8) | (std::uint32_t{four[2]} << 16) | (std::uint32_t{four[3]} << 24);
+            };
+            vertices.back().colour1 = packed(by.bones);
+            vertices.back().colour2 = packed(by.shares);
+        }
+    }
+    if (model.rig && !model.influences.empty()) {
+        // As it is at rest: what an instance without a pose is drawn by.
+        const bool by_nodes = std::any_of(model.draws.begin(), model.draws.end(),
+                                          [&](const auto& draw) { return draw.node >= 0 && !assets::held_by_bones(model, draw); });
+        if (by_nodes) {
+            std::vector<glm::mat4> local(model.nodes.size());
+            for (std::size_t k = 0; k < local.size(); ++k) local[k] = shape_matrix(model.nodes[k]);
+            append_locals(gpu->rest_locals, local, model.parents);
+        }
+        gpu->bones_from = gpu->rest_locals.size();
+        gpu->bone_count = model.rig->bones.size();
+        anim::Pose pose;
+        anim::rest_pose(*model.rig, pose);
+        std::vector<anim::Matrix34> joints(model.rig->joints.size()), bones(model.rig->bones.size());
+        anim::place_joints(*model.rig, pose, joints);
+        anim::skin_matrices(*model.rig, joints, bones);
+        for (const auto& bone : bones) gpu->rest_locals.push_back({.matrix = bone.matrix(), .normal = bone.matrix()});
     }
     auto geometry = std::make_shared<GpuGeometry>();
     // In a shared page (ModelPools); a normal-mapped model or one with a
@@ -4035,10 +4251,56 @@ void ModelRenderer::begin_frame(const ModelFrameContext& frame) {
     impl_->frame_hidden.clear();
     impl_->frame_models.clear();
     impl_->frame_locals.clear();
+    impl_->frame_posed = 0;
 }
 
 void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform) {
     if (!impl_ || !model.impl_) return;
+    enqueue(model, transform);
+    const auto& rest = model.impl_->rest_locals;
+    if (rest.empty()) return;
+    auto& queued = *impl_->queue.back();
+    queued.matrices = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
+    queued.matrix_count = rest.size();
+    queued.pose = 1;
+    impl_->frame_locals.insert(impl_->frame_locals.end(), rest.begin(), rest.end());
+    ++impl_->frame_posed;
+}
+
+void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, const BonePose& pose) {
+    if (!impl_ || !model.impl_) return;
+    const auto& gpu = *model.impl_;
+    if (gpu.bone_count == 0 || pose.bones.empty()) {
+        submit(model, transform);
+        return;
+    }
+    enqueue(model, transform);
+    auto& locals = impl_->frame_locals;
+    const auto first = locals.size();
+    locals.insert(locals.end(), gpu.rest_locals.begin(), gpu.rest_locals.end());
+    // A frame ago, in the instance's space of now.
+    const auto& before = pose.before.size() == pose.bones.size() ? pose.before : pose.bones;
+    const bool stood = pose.stood && *pose.stood != transform;
+    const glm::mat4 then = stood ? glm::inverse(transform) * *pose.stood : glm::mat4{1.0f};
+    const auto count = (std::min)(gpu.bone_count, pose.bones.size());
+    for (std::size_t k = 0; k < count; ++k) {
+        auto& local = locals[first + gpu.bones_from + k];
+        local.matrix = pose.bones[k].matrix();
+        local.normal = before[k].matrix();
+        if (stood) local.normal = then * local.normal;
+    }
+    auto& queued = *impl_->queue.back();
+    queued.matrices = static_cast<std::ptrdiff_t>(first);
+    queued.matrix_count = gpu.rest_locals.size();
+    queued.pose = pose.stamp;
+    ++impl_->frame_posed;
+}
+
+bool ModelRenderer::has_posed() const noexcept {
+    return impl_ && impl_->frame_posed > 0;
+}
+
+void ModelRenderer::enqueue(RenderModel& model, const ModelTransform& transform) {
     impl_->hold(model.impl_);
     std::uint8_t level = 0;
     const auto& distances = model.impl_->level_distances;
@@ -4178,40 +4440,9 @@ std::uint64_t ModelRenderer::moving_signature(const bool with_cab) const noexcep
 
 namespace {
 
-// The world matrix of every node (its local times its parents', up to the
-// root) and its normal matrix, appended to `out` in node order. Each node
-// takes its parent's world once it is known: an animated instance's palette
-// (a car: some 20 nodes, 500 cars a frame at a big station) was walked up to
-// the root for every node, and its normal matrix was a full 4 x 4 inverse;
-// the shaders take only the normal matrix's xyz rows (as the instance's).
-void append_locals(std::vector<GpuLocal>& out, const std::vector<glm::mat4>& local, const std::vector<std::int32_t>& hierarchy) {
-    const auto count = local.size();
-    const auto first = out.size();
-    out.resize(first + count);
-    std::vector<std::uint8_t> known(count, 0);
-    std::vector<std::size_t> chain;
-    const auto parent = [&](const std::size_t index) -> std::int64_t {
-        return index < hierarchy.size() ? hierarchy[index] : -1;
-    };
-    for (std::size_t start = 0; start < count; ++start) {
-        if (known[start]) continue;
-        // Up to a node already known, or the root (a loop stops at count).
-        chain.clear();
-        std::int64_t current = static_cast<std::int64_t>(start);
-        while (current >= 0 && static_cast<std::size_t>(current) < count && !known[static_cast<std::size_t>(current)]
-               && chain.size() <= count) {
-            chain.push_back(static_cast<std::size_t>(current));
-            current = parent(static_cast<std::size_t>(current));
-        }
-        glm::mat4 world = current >= 0 && static_cast<std::size_t>(current) < count && known[static_cast<std::size_t>(current)]
-                              ? out[first + static_cast<std::size_t>(current)].matrix
-                              : glm::mat4{1.0f};
-        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-            world = world * local[*it];
-            out[first + *it] = {.matrix = world, .normal = glm::mat4{glm::inverseTranspose(glm::mat3{world})}};
-            known[*it] = 1;
-        }
-    }
+// After its nodes' matrices, its bones' as at rest (RenderModel::Impl::rest_locals).
+template <class Gpu> void append_bones_at_rest(std::vector<GpuLocal>& out, const Gpu& gpu) {
+    out.insert(out.end(), gpu.rest_locals.begin() + static_cast<std::ptrdiff_t>(gpu.bones_from), gpu.rest_locals.end());
 }
 
 } // namespace
@@ -4229,9 +4460,10 @@ void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, 
     for (std::size_t index = 0; index < animated.size(); ++index) local[index] = shape_matrix(animated[index]);
     const auto first = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
     append_locals(impl_->frame_locals, local, rig->parents);
-    submit(model, transform);
+    append_bones_at_rest(impl_->frame_locals, *model.impl_);
+    enqueue(model, transform);
     impl_->queue.back()->matrices = first;
-    impl_->queue.back()->matrix_count = local.size();
+    impl_->queue.back()->matrix_count = impl_->frame_locals.size() - static_cast<std::size_t>(first);
 }
 
 void ModelRenderer::submit(RenderModel& model, const ModelTransform& transform, const std::span<const NodeAdjustment> adjustments,
@@ -4316,9 +4548,10 @@ void ModelRenderer::submit_posed(RenderModel& model, const ModelTransform& trans
     }
     const auto first = static_cast<std::ptrdiff_t>(impl_->frame_locals.size());
     append_locals(impl_->frame_locals, local, rig->parents);
-    submit(model, transform);
+    append_bones_at_rest(impl_->frame_locals, *model.impl_);
+    enqueue(model, transform);
     impl_->queue.back()->matrices = first;
-    impl_->queue.back()->matrix_count = local.size();
+    impl_->queue.back()->matrix_count = impl_->frame_locals.size() - static_cast<std::size_t>(first);
 }
 
 void ModelRenderer::submit(RenderModel& model) {
@@ -4666,7 +4899,9 @@ void ModelRenderer::prepare() {
             mix(reinterpret_cast<std::uintptr_t>(queued.model));
             mix((static_cast<std::uint64_t>(queued.level) << 1) | (queued.shadow_only ? 1u : 0u));
             mix_matrix(queued.transform);
-            if (queued.matrices >= 0) {
+            if (queued.pose != 0) {
+                mix(queued.pose);
+            } else if (queued.matrices >= 0) {
                 for (std::size_t m = 0; m < queued.matrix_count && static_cast<std::size_t>(queued.matrices) + m < impl_->frame_locals.size(); ++m)
                     mix_matrix(impl_->frame_locals[static_cast<std::size_t>(queued.matrices) + m].matrix);
             }
@@ -4680,7 +4915,9 @@ void ModelRenderer::prepare() {
             if (!queued.moving || !queued.last_pass) continue;
             mix(reinterpret_cast<std::uintptr_t>(queued.model));
             mix_matrix(queued.transform);
-            if (queued.matrices >= 0) {
+            if (queued.pose != 0) {
+                mix(queued.pose);
+            } else if (queued.matrices >= 0) {
                 for (std::size_t m = 0; m < queued.matrix_count && static_cast<std::size_t>(queued.matrices) + m < impl_->frame_locals.size(); ++m)
                     mix_matrix(impl_->frame_locals[static_cast<std::size_t>(queued.matrices) + m].matrix);
             }
@@ -4794,7 +5031,7 @@ void ModelRenderer::prepare() {
     }
     if (queue) wgpuQueueRelease(queue);
     part.close(nullptr);
-    build_ray_scene();
+    if (!impl_->frame.second_view) build_ray_scene();
 }
 
 // The ray scene (ray_scene.hpp): every queued instance's opaque primitives
@@ -5125,8 +5362,11 @@ void ModelRenderer::build_ray_scene() {
                     const auto at = static_cast<std::size_t>(queued.matrices) + static_cast<std::size_t>(matrix);
                     if (at < impl_->frame_locals.size()) local = impl_->frame_locals[at].matrix;
                 }
+                // What bones hold is in the scene as it was made, at rest: for
+                // a mirror near enough; its shadows are the maps'.
                 scene.add(model.blas[index], queued.transform * local,
-                          index < model.blas_custom.size() ? model.blas_custom[index] : 0u, queued.owner);
+                          index < model.blas_custom.size() ? model.blas_custom[index] : 0u, queued.owner,
+                          draw.bones_from >= 0 ? detail::RayScene::not_by_shadows : detail::RayScene::seen_by_all);
             }
         }
     }
@@ -5551,7 +5791,9 @@ void ModelRenderer::render_depth(const WGPURenderPassEncoder pass, const std::ui
         if (batch.shadow_only && !shadow) continue;
         // The contact line's own wires throw none: thinner than a texel.
         if (shadow && batch.model->own_wires && (batch.draw->layer_data[3] & thin_wire_draw_bit) != 0u) continue;
-        if (casters == DepthCasters::untraced && in_rays(*batch.model, static_cast<std::size_t>(batch.draw - batch.model->draws.data()))) continue;
+        if (casters == DepthCasters::untraced && batch.draw->bones_from < 0
+            && in_rays(*batch.model, static_cast<std::size_t>(batch.draw - batch.model->draws.data())))
+            continue;
         if ((casters == DepthCasters::still && batch.moving) || (casters == DepthCasters::moving && !batch.moving)
             || (casters == DepthCasters::trains && !batch.train))
             continue;
@@ -5691,8 +5933,71 @@ std::vector<std::uint32_t> ModelRenderer::instance_owners() const {
 
 void ModelRenderer::submit_shadow_caster(RenderModel& model, const ModelTransform& transform) {
     if (!impl_ || !model.impl_) return;
+    const auto posed = impl_->frame_posed;
     submit(model, transform);
+    impl_->frame_posed = posed;
     if (auto* last = impl_->last_own()) last->shadow_only = true;
+}
+
+void ModelRenderer::submit_shadow_caster(RenderModel& model, const ModelTransform& transform, const BonePose& pose) {
+    if (!impl_ || !model.impl_) return;
+    const auto posed = impl_->frame_posed;
+    submit(model, transform, pose);
+    impl_->frame_posed = posed;
+    if (auto* last = impl_->last_own()) last->shadow_only = true;
+}
+
+void ModelRenderer::render_motion(const WGPURenderPassEncoder pass, const glm::mat4& view_projection, const glm::mat4& steady, const glm::mat4& last) {
+    if (!ready() || !has_posed()) return;
+    prepare();
+    auto& impl = *impl_;
+    if (!impl.uploaded || impl.depth_batches.empty() || !impl.depth_binding || !impl.motion_pipelines[0]) return;
+    OPENRTS_ZONE("models: motion of what bones hold");
+    const auto eye = impl.frame.camera_position;
+    // DepthFrame, the portals' places for the two views (vs_motion).
+    struct {
+        glm::mat4 view_projection, steady, last;
+        glm::vec4 unused[max_portals];
+        glm::vec4 reference;
+    } data{from_reference(view_projection, eye), from_reference(steady, eye), from_reference(last, eye), {}, glm::vec4{eye, 0.0f}};
+    static_assert(sizeof(data) == depth_frame_size);
+    const auto frustum = Frustum::from_view_projection(view_projection);
+    const auto base = impl.depth_id_base + static_cast<std::size_t>(motion_slot) * impl.depth_id_total;
+    struct Run {
+        const Impl::DepthBatch* batch;
+        std::uint32_t first, count;
+    };
+    std::vector<Run> runs;
+    std::vector<IdEntry> ids;
+    for (const auto& batch : impl.depth_batches) {
+        if (batch.shadow_only || batch.draw->bones_from < 0) continue;
+        const auto first = ids.size();
+        for (std::uint32_t k = batch.first; k < batch.first + batch.count; ++k) {
+            const auto instance = impl.depth_instances[k];
+            const auto& sphere = impl.instance_spheres[instance];
+            if (frustum.intersects_sphere(glm::vec3{sphere}, sphere.w)) ids.push_back({instance, batch.draw->slot});
+        }
+        if (ids.size() > first) runs.push_back({&batch, static_cast<std::uint32_t>(base + first), static_cast<std::uint32_t>(ids.size() - first)});
+    }
+    if (runs.empty()) return;
+    if (const auto queue = wgpuDeviceGetQueue(impl.device)) {
+        wgpuQueueWriteBuffer(queue, impl.depth_buffer, std::uint64_t{motion_slot} * Impl::depth_stride, &data, sizeof(data));
+        wgpuQueueWriteBuffer(queue, impl.id_buffer, base * sizeof(IdEntry), ids.data(), ids.size() * sizeof(IdEntry));
+        wgpuQueueRelease(queue);
+    }
+    const auto offset = static_cast<std::uint32_t>(motion_slot * Impl::depth_stride);
+    wgpuRenderPassEncoderSetBindGroup(pass, 1, impl.depth_binding, 1, &offset);
+    for (const auto& run : runs) {
+        const auto pipeline = impl.motion_pipelines[(run.batch->alpha_test ? 1u : 0u) + (impl.face_culling ? 0u : 2u)];
+        if (!pipeline) continue;
+        const auto& geometry = *run.batch->model->geometry;
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, geometry.vertices, 0, WGPU_WHOLE_SIZE);
+        wgpuRenderPassEncoderSetIndexBuffer(pass, geometry.indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, run.batch->binding, 0, nullptr);
+        wgpuRenderPassEncoderDrawIndexed(pass, run.batch->draw->range.index_count, run.count, run.batch->draw->range.first_index + geometry.first_index(),
+                                         geometry.base_vertex(), run.first);
+    }
 }
 
 void ModelRenderer::set_effects(const WGPUBindGroup effects, const bool ordinary) {

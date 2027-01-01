@@ -1,3 +1,6 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 // A 9-tap Gaussian along x or y over texels at about the same distance.
 fn blur(position: vec4<f32>, axis: vec2<i32>) -> vec4<f32> {

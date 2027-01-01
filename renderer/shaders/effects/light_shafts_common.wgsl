@@ -1,3 +1,6 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
 
 struct Shafts {
     inv_view_projection: mat4x4<f32>,
@@ -8,7 +11,7 @@ struct Shafts {
     sizes: vec4<f32>,      // the half image's width, height; the frame's width, height
     march: vec4<f32>,      // x: the cascades' end (m), y: the clouds' march's end (m), z: the light's strength
     beams: array<vec4<f32>, 12>, // the lamps' beams in snow or rain: apex + reach, axis + tangent, colour
-    beam: vec4<f32>,       // x: beams, y: the air's scattering in them (per metre)
+    beam: vec4<f32>,       // x: beams, y: the air's scattering in them (per metre), z: the air's for light_shafts_lamps
     history: vec4<f32>,    // x: 1 when the last frame's shafts and the motion are there, y: the history's weight
 };
 @group(0) @binding(0) var<uniform> shafts: Shafts;
@@ -27,11 +30,14 @@ fn world_at(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
+// The sky's distance: within what the half-size image's 16-bit floats hold.
+const farthest: f32 = 6.0e4;
+
 // How far from the eye the frame shows something at a full-size texel (the
 // sky: far).
 fn distance_at(texel: vec2<i32>) -> f32 {
     let depth = textureLoad(scene_depth, texel, 0);
-    if (depth <= 0.0) { return 1.0e6; }
+    if (depth <= 0.0) { return farthest; }
     let uv = (vec2<f32>(texel) + vec2<f32>(0.5)) / shafts.sizes.zw;
-    return min(distance(world_at(uv, depth), shafts.eye.xyz), 1.0e6);
+    return min(distance(world_at(uv, depth), shafts.eye.xyz), farthest);
 }

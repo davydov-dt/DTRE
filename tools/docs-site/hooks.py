@@ -49,7 +49,7 @@ AUDIENCES = [
      ["get-rts", "install", "start-menu", "in-game", "controls", "differences",
       "network", "own-server", "dispatchers", "problems"]),
     ("plain", "In plain words", "Простыми словами",
-     ["brakes", "signals", "graphics", "mods", "editor"]),
+     ["brakes", "signals", "graphics", "mods", "editor", "map-signalling"]),
     ("api", "Scripting API", "API скриптинга",
      [("Start", "Начало", ["first-mod", "mod-files", "lifecycle"]),
       ("Modules", "Модули",
@@ -71,7 +71,7 @@ TOPICS = [
       "brakes-dll-replacement", "train-dll", "dll-vs-real", "train-displays", "savpe", "tape"]),
     ("Track, signals, traffic", "Путь, сигналы, движение",
      ["track", "paths", "signals", "signals-rts-vs-openrts", "native-signalling",
-      "native-signalling-implementation", "signalling-recordings", "traffic", "activities",
+      "native-signalling-implementation", "signalling-file", "signalling-recordings", "traffic", "activities",
       "electrification", "cargo", "passengers"]),
     ("World and graphics", "Мир и графика",
      ["world-objects", "grass", "vegetation", "animation", "weather", "sound", "shaders", "experimental-effects",
@@ -79,7 +79,7 @@ TOPICS = [
     ("Multiplayer", "Сетевая игра",
      ["server", "net", "net-authority", "net-protocol-v2", "mp-event-2026-11-28"]),
     ("Editor, scripts and mods", "Редактор, скрипты и моды",
-     ["editor", "consist-editor", "car-editor", "scene", "scripting", "mods-api"]),
+     ["editor", "consist-editor", "car-editor", "scene", "graphs", "graph-editor", "scripting", "mods-api"]),
 ]
 REVERSE_TOPICS = [
     ("How RTS is built", "Устройство RTS", ["runtime-overview"]),

@@ -1,4 +1,8 @@
-﻿#include "activity_view.hpp"
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "activity_view.hpp"
 
 #include <algorithm>
 #include <iomanip>
@@ -7,7 +11,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
-#include <limits>
 
 #ifdef OPENRTS_HAS_IMGUI
 #include <imgui.h>
@@ -24,7 +27,8 @@ namespace {
 
 constexpr float hint_seconds = 12.0f;
 constexpr float notice_seconds = 6.0f;
-constexpr double forever = std::numeric_limits<double>::infinity();
+// RTS's Suspend without a time, till ActivateEvent (0x5C9DB4): eleven days.
+constexpr double forever = 1.0e6;
 
 [[nodiscard]] std::string clock_text(const double time_of_day) {
     const auto minutes = static_cast<long>(std::floor(time_of_day / 60.0));
@@ -69,6 +73,30 @@ constexpr double forever = std::numeric_limits<double>::infinity();
     return {static_cast<std::uint32_t>(number(id, 0)), static_cast<std::uint32_t>(number(id, 1))};
 }
 
+// ActivateByTimer's time, s: Time ( 30.0 ) inside, as all of RTS's
+// installed activities write it; a bare ( 30.0 ) works too.
+[[nodiscard]] double timer_of(const formats::ActivityEvent& event) {
+    for (const auto& c : event.conditions) {
+        if (c.name != "activatebytimer") continue;
+        const auto* time = c.child("time");
+        return number(time ? time : &c, 0);
+    }
+    return 0.0;
+}
+
+// ReachLocation's car as the world takes it (RTS 0x5068C8): the first one
+// when nothing is written, the first and the last for a word it does not know.
+[[nodiscard]] std::string reach_of(const formats::ActivityNode& c) {
+    const auto* with = c.child("reachwith");
+    if (!with) with = c.child("reach");
+    if (!with || with->values.empty()) return "WAGON_FRONT";
+    const auto key = lower(with->values.front());
+    if (key == "player_position" || key == "player") return "PLAYER";
+    if (key == "wagon_num") return "WAGON_NUM " + std::to_string(static_cast<int>(number(with, 1)));
+    if (key == "wagon_any" || key == "wagon_front" || key == "wagon_back" || key == "wagon_player") return with->values.front();
+    return "WAGON_ALL";
+}
+
 // A WagonID (ssss-tttt-nnnn): the service and train the car started in, its UiD.
 [[nodiscard]] std::optional<ActivityCarRef> wagon_id(const std::string& text) {
     char* end = nullptr;
@@ -102,38 +130,43 @@ constexpr double forever = std::numeric_limits<double>::infinity();
 
 ActivityView::ActivityView(std::shared_ptr<const formats::Activity> activity) : activity_(std::move(activity)) {
     const auto add = [&](const std::uint32_t service, const formats::ActivityEvent& event) {
-        events_.push_back({.service = service, .event = &event, .enabled = event.enabled, .level = event.activation_level});
+        events_.push_back({.service = service, .event = &event, .enabled = event.enabled, .level = event.activation_level, .left = timer_of(event)});
     };
-    for (const auto& event : activity_->global_events) add(0, event);
+    for (const auto& event : activity_->global_events) add(global_events, event);
     for (const auto& service : activity_->services)
         for (const auto& event : service.events) add(service.id, event);
 }
 
 ActivityTrainId ActivityView::train_of(const std::uint32_t service) const {
-    if (service == 0) return player_;
-    if (player_.service == service) return player_;
+    if (service == global_events || player_.service == service) return player_;
+    const auto first = trains_.lower_bound({service, 0});
+    if (first != trains_.end() && first->service == service) return *first;
     const auto* s = activity_->service(service);
     return {service, s && !s->trains.empty() ? s->trains.front().id : 1u};
 }
 
+std::vector<ActivityTrainId> ActivityView::trains_of(const std::uint32_t service) const {
+    if (service == global_events) return {player_};
+    std::vector<ActivityTrainId> out;
+    for (auto it = trains_.lower_bound({service, 0}); it != trains_.end() && it->service == service; ++it) out.push_back(*it);
+    return out;
+}
+
+bool ActivityView::in_play(const std::uint32_t service) const { return !trains_of(service).empty(); }
+
 std::uint32_t ActivityView::service_in(const double written, const std::uint32_t own) const {
-    if (written < -1.5) return own; // -2: the current service
-    if (written < -0.5) return 0;   // -1: the global events
+    if (written < -1.5) return own;           // -2: the current service
+    if (written < -0.5) return global_events; // -1: the global events
     return static_cast<std::uint32_t>(written);
 }
 
 // RTS looks at every service's events when a menu's item is picked, a message
 // closed or the scenario starts (0x5C9C08: OnMenuSelect, OnCloseMessageBox,
 // ActivityStarts) and by the clock (0x5CC91C: ActivateOnTime,
-// ActivateByTimer, RandomEvent), whether the service has a train or not:
-// scenarios keep their reports in services of their own (testers
-// 2026-12-27: "Ночная зимняя смена на ЭП2К", its first report's answer).
-// The rest are asked of a train by its service (0x5C8C50).
-bool ActivityView::armed(const EventState& state) const {
-    if (!ready(state)) return false;
-    if (in_play(state.service)) return true;
-    return has_condition(*state.event, "activateontime") || has_condition(*state.event, "activatebytimer");
-}
+// ActivateByTimer), whether the service has a train or not: scenarios keep
+// their reports in services of their own (testers 2026-12-27: a night shift,
+// its first report's answer). The rest are asked of a train by the service
+// it has now (0x5C8C50).
 
 ActivityView::ItemState ActivityView::item_state(const std::int32_t menu, const formats::ActivityMenuItem& item) const {
     const auto found = items_.find({menu, item.id});
@@ -151,19 +184,104 @@ std::optional<std::pair<bool, bool>> ActivityView::menu_item(const std::int32_t 
     return std::nullopt;
 }
 
-void ActivityView::fire(EventState& state) {
-    std::cout << trf("activity: event %u/%u at %s", state.service, state.event->id, clock_text(now_).c_str()) << std::endl;
-    if (!state.event->permanent) state.enabled = false;
-    // Of a service without a train in play: no train, so its outcomes without
-    // a TrainID are for none (RTS 0x5C8254).
-    const auto train = in_play(state.service) ? train_of(state.service) : ActivityTrainId{};
-    scripts_.push_back({.event = state.event, .service = state.service, .train = train, .next = 0, .wait = 0.0});
+std::vector<ActivityView::Waiting> ActivityView::waiting() const {
+    std::vector<Waiting> out;
+    for (const auto& script : scripts_)
+        if (script.next < script.event->outcomes.size())
+            out.push_back({.service = shown(script.service), .event = script.event, .suspended = script.wait, .in_play = in_play(script.service)});
+    for (const auto& state : events_)
+        if (ready(state) && !state.event->conditions.empty())
+            out.push_back({.service = shown(state.service), .event = state.event, .suspended = 0.0, .in_play = in_play(state.service)});
+    return out;
 }
 
-void ActivityView::start_service(const std::uint32_t service) {
-    services_.insert(service);
+// RTS 0x5C9DB4: a run of an event is one - fired again while it is in a
+// Suspend it goes on from there; the outcomes run at once, inside whatever
+// fired it.
+void ActivityView::fire(EventState& state, const ActivityTrainId train, ActivityWorld& world) {
+    if (!state.event->permanent) state.completed = true;
+    auto script = std::find_if(scripts_.begin(), scripts_.end(), [&](const Script& s) { return s.event == state.event && s.service == state.service; });
+    if (script != scripts_.end()) {
+        if (script->running) return; // from its own outcomes
+        script->wait = 0.0;
+    } else {
+        fired_.insert(state.event);
+        std::cout << trf("activity: event %u/%u at %s", shown(state.service), state.event->id, clock_text(now_).c_str()) << std::endl;
+        script = scripts_.insert(scripts_.end(), {.event = state.event, .service = state.service, .train = train, .next = 0, .wait = 0.0});
+    }
+    run(script, world);
+}
+
+void ActivityView::run(const ScriptAt script, ActivityWorld& world) {
+    script->running = true;
+    const auto& outcomes = script->event->outcomes;
+    while (script->next < outcomes.size()) {
+        const auto& outcome = outcomes[script->next++];
+        if (!run_outcome(*script, outcome, world)) {
+            script->running = false;
+            return;
+        }
+    }
+    scripts_.erase(script);
+}
+
+// RTS 0x5CC91C, once a pass before the trains move: the clock, the timers
+// (they count only while their event is enabled and keep what is left when
+// it is not) and the pauses. A time that comes at a level of 0 turns its
+// event off.
+void ActivityView::count_down(const double step, ActivityWorld& world) {
     for (auto& state : events_) {
-        if (state.service == service && armed(state) && has_condition(*state.event, "onstart")) fire(state);
+        if (state.enabled && !state.completed) {
+            bool due = false;
+            for (const auto& c : state.event->conditions) {
+                if (c.name == "activatebytimer") {
+                    state.left -= step;
+                    due = due || state.left <= 0.0;
+                } else if (c.name == "activateontime") {
+                    const auto* time = c.child("time");
+                    const auto* holder = time ? time : &c;
+                    const auto at = formats::parse_activity_time(holder->values.empty() ? std::string_view{} : std::string_view(holder->values.front()));
+                    due = due || (at && now_ >= *at && state.left >= 0.0);
+                }
+            }
+            if (due && state.level > 0) {
+                fire(state, in_play(state.service) ? train_of(state.service) : ActivityTrainId{}, world);
+                if (state.event->permanent) {
+                    // A timer begins again; the time of day has come once.
+                    const double again = std::trunc(timer_of(*state.event));
+                    state.left = again > 0.0 || has_condition(*state.event, "activatebytimer") ? (std::max)(again, 0.0) : -1.0;
+                }
+            } else if (due) {
+                state.enabled = false;
+            }
+        }
+        const auto paused = std::find_if(scripts_.begin(), scripts_.end(), [&](const Script& s) { return s.event == state.event && s.service == state.service; });
+        if (paused == scripts_.end() || paused->running) continue;
+        paused->wait -= step;
+        if (paused->wait <= 0.0) run(paused, world);
+    }
+}
+
+void ActivityView::start_train(const ActivityTrainId train, ActivityWorld& world) {
+    trains_.insert(train);
+    for (auto& state : events_) {
+        if (state.service == train.service && ready(state) && has_condition(*state.event, "onstart")) fire(state, train, world);
+    }
+}
+
+// activity.pdf 11, RTS 0x5C9DB4: asked at every SetActivationLevel and
+// IncreaseActivationLevel, whether the level is another or not, at 0 too
+// (the exams' failures: SetActivationLevel ( -1 n 1 )).
+void ActivityView::check_level(EventState& state, ActivityWorld& world) {
+    if (!state.enabled || state.completed) return;
+    for (const auto& c : state.event->conditions) {
+        if (c.name != "onactivationlevel") continue;
+        const auto* above = c.child("whenabove");
+        const auto* below = c.child("whenbelow");
+        if ((above && state.level > number(above, 0)) || (below && state.level < number(below, 0))) {
+            fire(state, in_play(state.service) ? train_of(state.service) : ActivityTrainId{}, world);
+            return;
+        }
     }
 }
 
@@ -171,12 +289,11 @@ void ActivityView::start(const double time_of_day, ActivityWorld& world) {
     if (started_) return;
     started_ = true;
     now_ = time_of_day;
-    for (auto& state : events_) state.armed_at = now_;
     if (const auto* player = activity_->player_service()) {
         player_ = activity_->player_train ? ActivityTrainId{activity_->player_train->service, activity_->player_train->train}
                                           : train_of(player->id);
         if (player_.service != player->id) player_ = train_of(player->id);
-        services_.insert(player->id);
+        trains_.insert(player_);
     }
     // The menu marked MainActivityMenu ( 1 ) is the report menu from the
     // start, before any SetMainMenu (testers 2026-11-21: Novokuznetsk's
@@ -189,10 +306,10 @@ void ActivityView::start(const double time_of_day, ActivityWorld& world) {
         break;
     }
     for (auto& state : events_) {
-        if (ready(state) && has_condition(*state.event, "activitystarts")) fire(state);
+        if (ready(state) && has_condition(*state.event, "activitystarts"))
+            fire(state, in_play(state.service) ? train_of(state.service) : ActivityTrainId{}, world);
     }
-    for (const auto service : std::set<std::uint32_t>(services_)) start_service(service);
-    step_scripts(world);
+    if (!(player_ == ActivityTrainId{})) start_train(player_, world);
     std::cout << trf("activity: started at %s, the player's train %u %u, %zu events", clock_text(time_of_day).c_str(), player_.service,
                      player_.train, events_.size())
               << std::endl;
@@ -245,8 +362,10 @@ std::string ActivityView::save() const {
         << ' ' << player_.train << '\n';
     for (std::size_t i = 0; i < events_.size(); ++i) {
         const auto& e = events_[i];
-        out << "event=" << i << ' ' << (e.enabled ? 1 : 0) << ' ' << e.level << ' ' << e.armed_at << ' ' << (e.held ? 1 : 0) << ' '
-            << (e.level_changed ? 1 : 0) << '\n';
+        // The fourth: when its timer began, as it was kept before 2026-12-31
+        // (what is left of it is the last).
+        out << "event=" << i << ' ' << (e.enabled ? 1 : 0) << ' ' << e.level << ' ' << now_ - (timer_of(*e.event) - e.left) << ' '
+            << (e.held ? 1 : 0) << " 0 " << (e.completed ? 1 : 0) << ' ' << e.left << '\n';
         for (const auto& [where, value] : e.last) {
             out << "last=" << i << ' ' << (std::get<0>(where) ? 1 : 0) << ' ' << std::get<1>(where) << ' ' << std::get<2>(where) << ' '
                 << std::get<3>(where) << ' ' << std::get<4>(where) << ' ' << value << '\n';
@@ -257,10 +376,10 @@ std::string ActivityView::save() const {
         for (std::size_t i = 0; i < events_.size(); ++i)
             if (events_[i].event == script.event && events_[i].service == script.service) index = i;
         if (index == events_.size()) continue;
-        out << "script=" << index << ' ' << script.service << ' ' << script.train.service << ' ' << script.train.train << ' ' << script.next
+        out << "script=" << index << ' ' << shown(script.service) << ' ' << script.train.service << ' ' << script.train.train << ' ' << script.next
             << ' ' << script.wait << '\n';
     }
-    for (const auto service : services_) out << "service=" << service << '\n';
+    for (const auto& train : trains_) out << "train=" << train.service << ' ' << train.train << '\n';
     for (const auto& [item, state] : items_)
         out << "menuitem=" << item.first << ' ' << item.second << ' ' << (state.visible ? 1 : 0) << ' ' << (state.enabled ? 1 : 0) << '\n';
     for (const auto& [train, set] : tracked_) {
@@ -274,7 +393,7 @@ std::string ActivityView::save() const {
         std::string buttons;
         for (const auto& b : window.buttons) buttons += (buttons.empty() ? "" : ",") + b;
         out << "window=" << window.id << ' ' << (window.modal ? 1 : 0) << ' ' << window.expires << '\t' << window.entry.time << '\t'
-            << escape_line(window.entry.title) << '\t' << escape_line(window.entry.text) << '\t' << buttons << '\n';
+            << escape_line(window.entry.title) << '\t' << escape_line(window.entry.text) << '\t' << buttons << '\t' << window.colour << '\n';
     }
     return out.str();
 }
@@ -282,7 +401,8 @@ std::string ActivityView::save() const {
 void ActivityView::load(const std::string& text) {
     started_ = true;
     scripts_.clear();
-    services_.clear();
+    trains_.clear();
+    std::vector<std::uint32_t> services; // a save from before 2026-12-31: the services in play, not the trains
     items_.clear();
     tracked_.clear();
     journal_.clear();
@@ -306,16 +426,21 @@ void ActivityView::load(const std::string& text) {
             fields >> player_.service >> player_.train;
         } else if (key == "event") {
             std::size_t i{};
-            int enabled = 1, held = 0, changed = 0;
+            int enabled = 1, held = 0, changed = 0, completed = 0;
             std::int32_t level = 1;
-            double armed_at = 0.0;
-            if (fields >> i >> enabled >> level >> armed_at >> held >> changed && i < events_.size()) {
+            double began = 0.0, left = 0.0;
+            if (fields >> i >> enabled >> level >> began >> held >> changed && i < events_.size()) {
                 auto& e = events_[i];
                 e.enabled = enabled != 0;
                 e.level = level;
-                e.armed_at = armed_at;
                 e.held = held != 0;
-                e.level_changed = changed != 0;
+                // A Permanent time of day that had come was kept as one held (count_down).
+                e.left = has_condition(*e.event, "activatebytimer") ? timer_of(*e.event) - (now_ - began) : e.event->permanent && e.held ? -1.0 : 0.0;
+                e.completed = false;
+                if (fields >> completed >> left) {
+                    e.completed = completed != 0;
+                    e.left = left;
+                }
                 e.last.clear();
             }
         } else if (key == "last") {
@@ -329,13 +454,22 @@ void ActivityView::load(const std::string& text) {
         } else if (key == "script") {
             std::size_t i{};
             Script script;
-            if (fields >> i >> script.service >> script.train.service >> script.train.train >> script.next >> script.wait && i < events_.size()) {
-                script.event = events_[i].event;
+            if (fields >> i >> script.service >> script.train.service >> script.train.train >> script.next && i < events_.size()) {
+                // An endless pause was once written "inf", which does not read back.
+                if (!(fields >> script.wait)) script.wait = forever;
+                auto& e = events_[i];
+                script.event = e.event;
+                script.service = e.service;
                 scripts_.push_back(script);
+                // Before 2026-12-31 an event that had fired was kept as one not enabled.
+                if (!e.enabled && !e.completed) e.enabled = e.completed = true;
             }
+        } else if (key == "train") {
+            ActivityTrainId train;
+            if (fields >> train.service >> train.train) trains_.insert(train);
         } else if (key == "service") {
             std::uint32_t service{};
-            if (fields >> service) services_.insert(service);
+            if (fields >> service) services.push_back(service);
         } else if (key == "menuitem") {
             std::pair<std::int32_t, std::int32_t> item;
             int visible = 1, enabled = 1;
@@ -368,6 +502,7 @@ void ActivityView::load(const std::string& text) {
             head >> window.id >> modal >> window.expires;
             window.modal = modal != 0;
             window.entry = {.time = std::atof(parts[1].c_str()), .title = unescape_line(parts[2]), .text = unescape_line(parts[3])};
+            if (parts.size() > 5) window.colour = static_cast<std::uint32_t>(std::strtoul(parts[5].c_str(), nullptr, 10));
             std::size_t start = 0;
             while (start <= parts[4].size() && !parts[4].empty()) {
                 const auto comma = parts[4].find(',', start);
@@ -378,8 +513,12 @@ void ActivityView::load(const std::string& text) {
             windows_.push_back(std::move(window));
         }
     }
+    if (trains_.empty())
+        for (const auto service : services) trains_.insert(train_of(service));
+    std::set<std::uint32_t> in_play_now;
+    for (const auto& train : trains_) in_play_now.insert(train.service);
     std::cout << trf("activity: put back at %s, %zu scripts waiting, %zu services in play", clock_text(now_).c_str(), scripts_.size(),
-                     services_.size())
+                     in_play_now.size())
               << std::endl;
 }
 
@@ -406,16 +545,13 @@ void ActivityView::update(const float elapsed, const double time_of_day, Activit
         windows_.front().expires -= elapsed;
         if (windows_.front().expires <= 0.0f) close_message("ID_OK");
     }
-    // A modal message holds the scenario as it holds the game.
-    if (holds() || outcome_ != Outcome::running) return;
-    // Traffic trains started since the last update: their services' events
-    // are in play, OnStart fires.
-    for (const auto started : world.take_started()) {
-        std::cout << trf("activity: traffic train %u %u started at %s", started.service, started.train, clock_text(now_).c_str()) << std::endl;
-        start_service(started.service);
+    if (const auto now = world.player_train(); now && !(*now == player_)) {
+        player_ = *now;
+        std::cout << trf("activity: the player's train is %u %u now", player_.service, player_.train) << std::endl;
     }
-    for (auto& script : scripts_) script.wait -= game.value_or(elapsed);
-    // The messages closed (OnCloseMessageBox) and the menu items picked (OnMenuSelect).
+    // The messages closed (OnCloseMessageBox) and the menu items picked
+    // (OnMenuSelect), at once, whatever else is open (RTS 0x5C9C08).
+    const auto asked_of = [&](const EventState& state) { return in_play(state.service) ? train_of(state.service) : ActivityTrainId{}; };
     for (const auto& [id, button] : std::exchange(closed_, {})) {
         for (auto& state : events_) {
             if (!ready(state)) continue;
@@ -423,7 +559,7 @@ void ActivityView::update(const float elapsed, const double time_of_day, Activit
                 if (condition.name != "onclosemessagebox") continue;
                 const auto want = condition.text("buttonid");
                 if (static_cast<std::int32_t>(number(condition.child("msgid"), 0, -2)) == id && (want.empty() || lower(want) == lower(button))) {
-                    fire(state);
+                    fire(state, asked_of(state), world);
                     break;
                 }
             }
@@ -434,31 +570,68 @@ void ActivityView::update(const float elapsed, const double time_of_day, Activit
             if (!ready(state)) continue;
             for (const auto& condition : state.event->conditions) {
                 if (condition.name != "onmenuselect") continue;
-                if (static_cast<std::int32_t>(number(condition.child("menuid"), 0, -1)) == menu
-                    && static_cast<std::int32_t>(number(condition.child("menuitemid"), 0, -1)) == item) {
-                    fire(state);
+                const auto want_menu = static_cast<std::int32_t>(number(condition.child("menuid"), 0, -1));
+                const auto want_item = static_cast<std::int32_t>(number(condition.child("menuitemid"), 0, -1));
+                if ((want_menu < 0 || want_menu == menu) && (want_item < 0 || want_item == item)) { // -1: any
+                    fire(state, asked_of(state), world);
                     break;
                 }
             }
         }
     }
+    // A modal message holds the scenario as it holds the game.
+    if (holds()) return;
+    count_down(game.value_or(elapsed), world);
+    // Trains that came onto the track since the last update: their
+    // services' events are in play, OnStart fires.
+    for (const auto started : world.take_started()) {
+        if (const auto* service = activity_->service(started.service); service && service->type == formats::ActivityServiceType::traffic)
+            std::cout << trf("activity: traffic train %u %u started at %s", started.service, started.train, clock_text(now_).c_str()) << std::endl;
+        start_train(started, world);
+    }
     const auto couplings = world.take_couplings();
     uncouplings_ = world.take_uncouplings();
-    for (const auto& u : uncouplings_)
+    for (const auto& u : uncouplings_) {
         std::cout << trf("activity: train %u %u uncoupled: %zu + %zu cars", u.train.service, u.train.train, u.head, u.tail) << std::endl;
+        if (u.cut_id) start_train(*u.cut_id, world); // it has its own service from now on (RTS 0x5064AC)
+    }
+    for (const auto failure : world.take_failures()) {
+        const auto& a = *activity_;
+        if (failure == ActivityFailure::red_signal && a.fail_on_passing_red_signal.value_or(false))
+            finish(Outcome::failed, tr("A signal at danger was passed."));
+        else if (failure == ActivityFailure::stop_signal && a.fail_on_passing_stop_signal.value_or(false))
+            finish(Outcome::failed, tr("A stop signal was passed."));
+        else if (failure == ActivityFailure::forced_junction && a.fail_on_forcing_junction.value_or(false))
+            finish(Outcome::failed, tr("A junction set against the train was forced."));
+        else if (failure == ActivityFailure::coupling_break && a.fail_on_coupling_break.value_or(false))
+            finish(Outcome::failed, tr("A coupling broke."));
+        else if (failure == ActivityFailure::derailed && a.fail_on_derail.value_or(false))
+            finish(Outcome::failed, tr("The train derailed."));
+    }
+    // A train's events are its service's as the pass begins: one of them may
+    // give it another service, the rest are asked all the same (RTS 0x5C8C50).
+    const auto began = trains_;
+    renamed_.clear();
     for (auto& state : events_) {
-        // A level change is looked at once (OnActivationLevel).
-        const bool changed = std::exchange(state.level_changed, false);
-        if (!armed(state)) continue;
-        state.level_changed = changed;
-        const bool now = holds_now(state, world, couplings, false);
-        state.level_changed = false;
+        if (!ready(state)) continue;
+        std::vector<ActivityTrainId> trains;
+        if (state.service == global_events) trains.push_back(player_);
+        else
+            for (auto it = began.lower_bound({state.service, 0}); it != began.end() && it->service == state.service; ++it) trains.push_back(*it);
+        for (const auto& [from, to] : renamed_)
+            for (auto& train : trains)
+                if (state.service != global_events && train == from) train = to;
+        // A car's state is asked of every service's events (RTS 0x5CEE78).
+        if (trains.empty() && has_condition(*state.event, "wagonstate")) trains.push_back({});
+        const auto by = std::find_if(trains.begin(), trains.end(), [&](const ActivityTrainId own) { return holds_now(state, own, world, couplings, false); });
+        const bool now = by != trains.end();
+        const bool was = std::exchange(state.held, now);
         // Permanent: again each time it comes true, not every frame it holds.
-        if (now && (!state.event->permanent || !state.held)) fire(state);
-        state.held = now;
+        if (now && (!state.event->permanent || !was)) fire(state, *by, world);
     }
     uncouplings_.clear();
-    step_scripts(world);
+    // The trains coupled to others or taken off the track are out of play.
+    std::erase_if(trains_, [&](const ActivityTrainId train) { return !(train == player_) && !world.has_train(train); });
 }
 
 std::optional<bool> ActivityView::wagon_state(EventState& state, const formats::ActivityNode& c, const ActivityTrainId own,
@@ -564,14 +737,15 @@ std::vector<ActivityCarRef> ActivityView::cars_of(const ActivityTrainId train, c
     return cars;
 }
 
-bool ActivityView::holds_now(EventState& state, ActivityWorld& world,
+bool ActivityView::holds_now(EventState& state, const ActivityTrainId own, ActivityWorld& world,
                              const std::vector<std::pair<ActivityTrainId, ActivityTrainId>>& couplings, const bool check_once) {
     const auto& conditions = state.event->conditions;
     if (conditions.empty()) return false;
-    const auto own = train_of(state.service);
     for (const auto& c : conditions) {
         // Fired by their moments, not polled.
-        if (c.name == "activitystarts" || c.name == "onstart" || c.name == "onmenuselect" || c.name == "onclosemessagebox") return false;
+        if (c.name == "activitystarts" || c.name == "onstart" || c.name == "onmenuselect" || c.name == "onclosemessagebox"
+            || c.name == "onactivationlevel" || c.name == "activateontime" || c.name == "activatebytimer")
+            return false;
         if (c.name == "playerboardstrain") {
             const auto area = lower(c.text("area"));
             if (area == "exterior") {
@@ -582,12 +756,11 @@ bool ActivityView::holds_now(EventState& state, ActivityWorld& world,
         } else if (c.name == "reachlocation") {
             const auto at = point(c.child("location"));
             const auto train = train_in(c, own);
-            // activity.pdf 3: ReachWith ( WAGON_ANY ... PLAYER_POSITION );
-            // Reach read too.
-            auto reach = c.text("reachwith");
-            if (reach.empty()) reach = c.text("reach");
-            if (lower(reach) == "player_position") reach = "PLAYER";
-            if (!at || !world.near(train, *at, number(c.child("radius"), 0, 10.0), reach)) return false;
+            // activity.pdf 3: ReachWith ( WAGON_ANY ... PLAYER_POSITION ).
+            // Without a radius above 0 RTS does not take the place at all
+            // (0x5C430C): never.
+            const double radius = number(c.child("radius"), 0);
+            if (!at || radius <= 0.0 || !world.near(train, *at, radius, reach_of(c))) return false;
             const auto* not_above = c.child("speednotabove");
             const auto* not_below = c.child("speednotbelow");
             if (not_above || not_below) {
@@ -599,34 +772,30 @@ bool ActivityView::holds_now(EventState& state, ActivityWorld& world,
         } else if (c.name == "couplecars") {
             const auto* other_id = c.child("conjtrainid");
             if (!other_id || other_id->values.size() < 2) return false;
-            const ActivityTrainId other{static_cast<std::uint32_t>(number(other_id, 0)), static_cast<std::uint32_t>(number(other_id, 1))};
+            // -1: any service, any train of it.
+            const double service = number(other_id, 0), id = number(other_id, 1);
+            const auto wanted = [&](const ActivityTrainId& t) {
+                return (service < 0.0 || t.service == static_cast<std::uint32_t>(service)) && (id < 0.0 || t.train == static_cast<std::uint32_t>(id));
+            };
             const auto mine = train_in(c, own);
             const bool met = std::any_of(couplings.begin(), couplings.end(), [&](const auto& pair) {
-                return (pair.first == mine && pair.second == other) || (pair.first == other && pair.second == mine);
+                return (pair.first == mine && wanted(pair.second)) || (wanted(pair.first) && pair.second == mine);
             });
             if (!met) return false;
         } else if (c.name == "wagonstate") {
             const auto met = wagon_state(state, c, own, world, check_once);
             if (!met || !*met) return false;
-        } else if (c.name == "onactivationlevel") {
-            // activity.pdf 11: as its level changes, above WhenAbove or
-            // below WhenBelow (the exams' failures: SetActivationLevel ( -1 n 1 )).
-            if (!state.level_changed) return false;
-            const auto* above = c.child("whenabove");
-            const auto* below = c.child("whenbelow");
-            const bool up = above && state.level > number(above, 0);
-            const bool down = below && state.level < number(below, 0);
-            if (!up && !down) return false;
         } else if (c.name == "reachvelocity") {
             // activity.pdf 21: SpeedNotAbove, the speed it comes below (0:
-            // standing); SpeedNotBelow, the speed it comes above.
+            // standing); SpeedNotBelow, the speed it comes above; either
+            // of the two (RTS 0x5C8C50).
             const auto speed = world.car_value({.train = train_in(c, own)}, "WAGON", "Velocity", 0, -1);
             if (!speed) return false;
             const auto* not_above = c.child("speednotabove");
             const auto* not_below = c.child("speednotbelow");
-            if (!not_above && !not_below) return false;
-            if (not_above && std::abs(*speed) > number(not_above, 0) + 0.01) return false;
-            if (not_below && std::abs(*speed) <= number(not_below, 0)) return false;
+            const bool slow = not_above && std::abs(*speed) <= number(not_above, 0) + 0.01;
+            const bool fast = not_below && std::abs(*speed) > number(not_below, 0);
+            if (!slow && !fast) return false;
         } else if (c.name == "uncouplecars") {
             // activity.pdf 2: the train cut in two. WagonRange ( StartNum
             // EndNum ): StartNum cars at its head (the head part goes on as
@@ -661,19 +830,17 @@ bool ActivityView::holds_now(EventState& state, ActivityWorld& world,
             const auto reached = world.reverse_points_reached(train_in(c, own));
             const auto point = static_cast<std::size_t>((std::max)(0.0, number(c.child("pointid"), 0, 0.0)));
             if (!reached || *reached <= point) return false;
-        } else if (c.name == "activateontime" || c.name == "activatebytimer") {
-            // Both keep their time in Time ( ... ), as all of RTS's
-            // installed activities write them (ActivateByTimer ( Time ( 30.0 ) )).
-            // Read as a bare value, the timers fired at once and
-            // ActivateOnTime never; a bare ( ... ) still works.
-            const auto* time = c.child("time");
-            const auto* holder = time ? time : &c;
-            if (c.name == "activateontime") {
-                const auto at = formats::parse_activity_time(holder->values.empty() ? std::string_view{} : std::string_view(holder->values.front()));
-                if (!at || now_ < *at) return false;
-            } else if (now_ - state.armed_at < number(holder, 0)) {
-                return false;
-            }
+        } else if (c.name == "reachendpoint") {
+            // activity.pdf 17: the train's head within Distance m of its
+            // path's end (none written: at it; below 0: anywhere).
+            const double distance = number(c.child("distance"), 0, 0.0);
+            const auto left = world.to_path_end(train_in(c, own));
+            if (distance >= 0.0 && (!left || *left > distance)) return false;
+        } else if (c.name == "stopatstation" || c.name == "departfromstation") {
+            // activity.pdf 4, 5: the boarding at a stop of the train's
+            // timetable begun, over; StationNum from 0, -1 any.
+            const auto station = static_cast<std::int32_t>(number(c.child("stationnum"), 0, -1));
+            if (!world.station_reached(train_in(c, own), station, c.name == "departfromstation")) return false;
         } else {
             if (not_run_.insert(c.name).second) std::cout << trf("activity: condition %s not run yet", c.name.c_str()) << std::endl;
             return false;
@@ -685,43 +852,61 @@ bool ActivityView::holds_now(EventState& state, ActivityWorld& world,
 void ActivityView::check_wagons(const ActivityTrainId train, const CarSet& cars, ActivityWorld& world) {
     checking_ = &cars;
     for (auto& state : events_) {
-        if (!armed(state) || !has_condition(*state.event, "wagonstate")) continue;
-        const auto own = train_of(state.service);
-        bool mine = false;
-        for (const auto& c : state.event->conditions)
-            if (c.name == "wagonstate" && train_in(c, own) == train) mine = true;
-        if (mine && holds_now(state, world, {}, true)) fire(state);
+        if (!ready(state) || !has_condition(*state.event, "wagonstate")) continue;
+        auto trains = trains_of(state.service);
+        if (trains.empty()) trains.push_back({});
+        for (const auto own : trains) {
+            bool mine = false;
+            for (const auto& c : state.event->conditions)
+                if (c.name == "wagonstate" && train_in(c, own) == train) mine = true;
+            if (!mine || !holds_now(state, own, world, {}, true)) continue;
+            checking_ = nullptr;
+            fire(state, own, world);
+            checking_ = &cars;
+            break;
+        }
     }
     checking_ = nullptr;
 }
 
-void ActivityView::step_scripts(ActivityWorld& world) {
-    // Runs till every script waits or ends; outcomes may start more (an
-    // AssignService's OnStart), taken in on the next pass.
-    for (int pass = 0; pass < 16; ++pass) {
-        bool moved = false;
-        for (std::size_t i = 0; i < scripts_.size();) {
-            bool done = false;
-            while (scripts_[i].wait <= 0.0 && !holds() && outcome_ == Outcome::running) {
-                if (scripts_[i].next >= scripts_[i].event->outcomes.size()) {
-                    done = true;
-                    break;
-                }
-                Script script = scripts_[i]; // outcomes may add scripts
-                const auto& outcome = script.event->outcomes[script.next++];
-                const bool goes_on = run_outcome(script, outcome, world);
-                scripts_[i] = script;
-                moved = true;
-                if (!goes_on) break;
-            }
-            if (done) {
-                scripts_.erase(scripts_.begin() + static_cast<std::ptrdiff_t>(i));
-            } else {
-                ++i;
-            }
-        }
-        if (!moved) break;
+// Up to sixteen may wait in RTS, the modal ones before the others (0x44DB6F).
+void ActivityView::show(Window window) {
+    journal_.push_back(window.entry);
+    auto at = windows_.end();
+    if (window.modal) at = std::find_if(windows_.begin(), windows_.end(), [](const Window& w) { return !w.modal; });
+    windows_.insert(at, std::move(window));
+}
+
+// RTS 0x41B4F4: a window says it, and why; the game and the scenario's
+// events go on.
+void ActivityView::finish(const Outcome outcome, const std::string& reason) {
+    const bool won = outcome == Outcome::succeeded;
+    outcome_ = outcome;
+    std::string text = won ? tr("The scenario is completed.") : tr("The scenario has failed.");
+    if (!reason.empty()) text += "\n" + reason;
+    show({.entry = {.time = now_, .title = activity_->name, .text = std::move(text)}, .id = -1, .buttons = {"ID_OK"}});
+    std::cout << (won ? trf("activity: completed at %s", clock_text(now_).c_str()) : trf("activity: failed at %s", clock_text(now_).c_str()));
+    if (!reason.empty()) std::cout << ": " << reason;
+    std::cout << std::endl;
+}
+
+void ActivityView::assign(const ActivityTrainId from, const ActivityTrainId to, const ActivityAssignment& how, ActivityWorld& world) {
+    world.reassign(from, to, how);
+    for (auto& script : scripts_)
+        if (script.train == from) script.train = to; // the same train, whoever waits for it
+    if (player_ == from) player_ = to;
+    if (const auto tracked = tracked_.find(from); tracked != tracked_.end() && !(from == to)) {
+        auto cars = std::move(tracked->second);
+        if (cars.cars)
+            for (auto& car : *cars.cars)
+                if (!car.by_id) car.train = to;
+        tracked_.erase(tracked);
+        tracked_[to] = std::move(cars);
     }
+    trains_.erase(from);
+    renamed_.emplace_back(from, to);
+    std::cout << trf("activity: train %u %u is now service %u's train %u", from.service, from.train, to.service, to.train) << std::endl;
+    start_train(to, world);
 }
 
 void ActivityView::say(const formats::ActivityNode& outcome) {
@@ -730,22 +915,24 @@ void ActivityView::say(const formats::ActivityNode& outcome) {
                       .id = static_cast<std::int32_t>(number(outcome.child("msgid"), 0, -1)),
                       .buttons = buttons_of(outcome.text("buttons")),
                       .modal = truthy(outcome.text("showmodal")),
-                      .expires = static_cast<float>(number(outcome.child("expires"), 0, 0.0))};
-        journal_.push_back(window.entry);
-        windows_.push_back(std::move(window));
+                      .expires = static_cast<float>(number(outcome.child("expires"), 0, 0.0)),
+                      .colour = static_cast<std::uint32_t>(std::strtoul(outcome.text("colour").c_str(), nullptr, 16))};
+        show(std::move(window));
     } else if (outcome.name == "postmessage") {
         journal_.push_back({.time = now_, .title = outcome.text("title"), .text = outcome.text("text")});
         notice_ = tr("A new message of the scenario (F11)");
         notice_left_ = notice_seconds;
     } else if (outcome.name == "showhint") {
         hint_ = outcome.text("text");
-        hint_left_ = hint_seconds;
+        const auto expires = static_cast<float>(number(outcome.child("expires"), 0, 0.0));
+        hint_left_ = expires > 0.0f ? expires : hint_seconds;
         journal_.push_back({.time = now_, .title = {}, .text = hint_});
     }
 }
 
 bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, ActivityWorld& world) {
     const auto& name = o.name;
+    if (name.starts_with('_') || name == "skip") return true; // a word commented out
     // The train an outcome is for: its TrainID, else the event's.
     const auto train = train_in(o, script.train);
     if (name == "suspend") {
@@ -791,38 +978,44 @@ bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, A
         return true;
     }
     if (name == "enableevent" || name == "disableevent" || name == "activateevent" || name == "increaseactivationlevel"
-        || name == "setactivationlevel") {
+        || name == "setactivationlevel" || name == "seteventcompletion") {
         // ( ServiceID EventID [n] ); IncreaseActivationLevel ( n ) alone: this event.
+        // Event -1: every one of the service.
         std::uint32_t service = script.service;
-        std::uint32_t id = script.event->id;
+        double id = script.event->id;
         double amount = 0.0;
         if (o.values.size() >= 2) {
             service = service_in(number(&o, 0), script.service);
-            id = static_cast<std::uint32_t>(number(&o, 1));
+            id = number(&o, 1);
             amount = number(&o, 2);
         } else {
             amount = number(&o, 0);
         }
+        const auto drop = [&](const EventState& state) { // its pause, unless it runs now
+            std::erase_if(scripts_, [&](const Script& s) { return s.event == state.event && s.service == state.service && !s.running; });
+        };
         for (auto& state : events_) {
-            if (state.service != service || state.event->id != id) continue;
-            if (name == "enableevent" || name == "disableevent") {
-                state.enabled = name == "enableevent";
-                state.armed_at = now_;
+            if (state.service != service || (id >= 0.0 && state.event->id != static_cast<std::uint32_t>(id))) continue;
+            if (name == "enableevent") {
+                // An event that has fired stays fired; a timer goes on from what it had left.
+                state.enabled = true;
+            } else if (name == "disableevent") {
+                state.enabled = false;
                 state.held = false;
-            } else if (name == "increaseactivationlevel" || name == "setactivationlevel") {
-                const auto was = state.level;
-                state.level = name == "setactivationlevel" ? static_cast<std::int32_t>(amount) : state.level + static_cast<std::int32_t>(amount);
-                if (state.level != was) state.level_changed = true;
+                drop(state);
+            } else if (name == "seteventcompletion") {
+                state.completed = amount != 0.0;
+                state.held = false;
+                state.left = timer_of(*state.event);
+                drop(state);
+            } else if (name == "activateevent") {
+                // A paused run goes on; else it runs from its first outcome,
+                // fired before or not, if only it is enabled.
+                if (state.enabled && state.level > 0 && state.event != script.event)
+                    fire(state, service == script.service ? script.train : in_play(service) ? train_of(service) : ActivityTrainId{}, world);
             } else {
-                // ActivateEvent: a suspended run goes on; else, enabled, it fires.
-                bool resumed = false;
-                for (auto& other : scripts_) {
-                    if (other.event == state.event && other.wait > 0.0) {
-                        other.wait = 0.0;
-                        resumed = true;
-                    }
-                }
-                if (!resumed && state.enabled && state.event != script.event) fire(state);
+                state.level = name == "setactivationlevel" ? static_cast<std::int32_t>(amount) : state.level + static_cast<std::int32_t>(amount);
+                check_level(state, world);
             }
         }
         return true;
@@ -836,7 +1029,7 @@ bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, A
             if (const auto mode = lower(o.text("signalmode")); !mode.empty()) {
                 value->mode = mode == "shunting" || mode == "shunt" ? simulation::SignalMode::shunt
                             : mode == "failed"                      ? simulation::SignalMode::failed
-                            : mode == "excluded"                    ? simulation::SignalMode::excluded
+                            : mode == "exclude" || mode == "excluded" ? simulation::SignalMode::excluded
                                                                     : simulation::SignalMode::normal;
             }
             if (const auto* aspect = o.child("setaspect"); aspect && aspect->values.size() >= 2)
@@ -854,22 +1047,59 @@ bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, A
         return true;
     }
     if (name == "assignservice") {
+        // The train (TrainID, else the event's) over to the service of NewID
+        // (RTS 0x5C9DB4): its speeds, its kind (NewType, else the service's)
+        // and, with NewPathLoad only, its path. Without NewID the kind alone.
+        // Of a service that has no train: nothing.
+        if (train == ActivityTrainId{} || !world.has_train(train)) return true;
+        ActivityAssignment how{.type = o.text("newtype"),
+                               .new_path = o.child("newpathload") != nullptr,
+                               .path = o.text("newpathload"),
+                               .seek_next = o.text("newpathseeknext")};
         const auto* id = o.child("newid");
-        if (!id || id->values.size() < 2 || number(id, 0) < 0.0 || script.train.service == 0) return true;
-        const ActivityTrainId to{static_cast<std::uint32_t>(number(id, 0)),
-                                 number(id, 1) < 0.0 ? script.train.train : static_cast<std::uint32_t>(number(id, 1))};
-        const auto from = script.train;
-        world.reassign(from, to);
-        if (player_ == from) player_ = to;
-        if (const auto tracked = tracked_.find(from); tracked != tracked_.end()) {
-            auto cars = tracked->second;
-            tracked_.erase(tracked);
-            tracked_[to] = std::move(cars);
+        const double service = number(id, 0, -1.0), number_in = number(id, 1, -1.0);
+        if (!id || (service < 0.0 && service > -1.5) || (service < -1.5 && script.service == global_events)) {
+            how.new_path = false;
+            if (!how.type.empty()) world.reassign(train, train, how);
+            return true;
         }
-        services_.erase(script.service);
-        script.train = to;
-        std::cout << trf("activity: train %u %u is now service %u's train %u", from.service, from.train, to.service, to.train) << std::endl;
-        start_service(to.service);
+        assign(train, {service < 0.0 ? script.service : static_cast<std::uint32_t>(service), number_in < 0.0 ? train.train : static_cast<std::uint32_t>(number_in)},
+               how, world);
+        return true;
+    }
+    if (name == "uncouplecars") {
+        // RTS 0x5C9DB4: cut before car StartNum (from 0; negative: that many
+        // go from the tail) or StartID; the tail part goes to NewID, the
+        // head part with Reversed.
+        ActivityCutOrder order{.train = train,
+                               .start = static_cast<std::int32_t>(number(o.child("startnum"), 0)),
+                               .reversed = o.child("reversed") != nullptr,
+                               .shut_valves = o.child("shutvalves") != nullptr,
+                               .new_type = o.text("newtype"),
+                               .assignment = {.type = o.text("newtype"),
+                                              .new_path = o.child("newpathload") != nullptr,
+                                              .path = o.text("newpathload"),
+                                              .seek_next = o.text("newpathseeknext")}};
+        if (const auto car = o.text("startid"); !car.empty()) order.start_car = wagon_id(car);
+        if (const auto* id = o.child("newid"); id && id->values.size() >= 2 && number(id, 0) >= 0.0)
+            order.new_id = ActivityTrainId{static_cast<std::uint32_t>(number(id, 0)), static_cast<std::uint32_t>((std::max)(number(id, 1), 1.0))};
+        if (!world.uncouple(order)) std::cout << trf("activity: train %u %u: no such cars to uncouple", train.service, train.train) << std::endl;
+        return true;
+    }
+    if (name == "removetrain") {
+        world.remove_train(train);
+        return true;
+    }
+    if (name == "applyemergencybrake") {
+        // activity.pdf 4.2 32: ( car time ): the car's emergency valve open
+        // that long; a time not above 0 shuts them (RTS 0x5084C8).
+        world.emergency_brake(train, static_cast<std::int32_t>(number(&o, 0, -1.0)), number(&o, 1, 60.0));
+        return true;
+    }
+    if (name == "setsignalmode") {
+        // As "Start shunting" of the train's menu (RTS 0x508738).
+        const auto mode = lower(o.text("signalmode"));
+        world.set_signal_mode(train, mode == "shunting" || mode == "shunt");
         return true;
     }
     if (name == "releaseblockpoint" || name == "enableblockpoint") {
@@ -880,8 +1110,9 @@ bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, A
         const auto service = service_in(number(&o, 0), script.service);
         const auto point = static_cast<std::int32_t>(number(&o, 1));
         const bool enable = name == "enableblockpoint";
-        world.set_block_point(service, point, enable, enable ? number(o.child("distance"), 0, 0.0) : 0.0);
-        std::cout << (enable ? trf("activity: block point %u %d enabled", service, point) : trf("activity: block point %u %d released", service, point))
+        world.set_block_point(shown(service), point, enable, enable ? number(o.child("distance"), 0, 0.0) : 0.0);
+        std::cout << (enable ? trf("activity: block point %u %d enabled", shown(service), point)
+                             : trf("activity: block point %u %d released", shown(service), point))
                   << std::endl;
         return true;
     }
@@ -897,7 +1128,7 @@ bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, A
     if (name == "startwagonstatetracking") {
         // activity.pdf 4.2 48: its WagonRange / WagonList, else every car
         // (the Interval: openRTS looks every frame).
-        if (number(o.child("enable"), 0, 1.0) != 0.0) {
+        if (number(o.child("enable"), 0, 0.0) != 0.0) {
             tracked_[train] = car_set(o, train);
         } else {
             tracked_.erase(train);
@@ -1005,19 +1236,7 @@ bool ActivityView::run_outcome(Script& script, const formats::ActivityNode& o, A
         return true;
     }
     if (name == "successfullycompleteactivity" || name == "activityfailed") {
-        const bool won = name == "successfullycompleteactivity";
-        outcome_ = won ? Outcome::succeeded : Outcome::failed;
-        Window window{.entry = {.time = now_,
-                               .title = activity_->name,
-                               .text = won ? tr("The scenario is completed.") : tr("The scenario has failed.")},
-                      .id = -1,
-                      .buttons = {"ID_OK"},
-                      .modal = false,
-                      .expires = 0.0f};
-        journal_.push_back(window.entry);
-        windows_.push_back(std::move(window));
-        std::cout << (won ? trf("activity: completed at %s", clock_text(now_).c_str()) : trf("activity: failed at %s", clock_text(now_).c_str()))
-                  << std::endl;
+        finish(name == "successfullycompleteactivity" ? Outcome::succeeded : Outcome::failed);
         return true;
     }
     if (not_run_.insert(name).second) std::cout << trf("activity: outcome %s not run yet", name.c_str()) << std::endl;
@@ -1043,7 +1262,11 @@ void ActivityView::draw() {
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
             hud::push_window_font();
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wide - ImGui::GetStyle().WindowPadding.x * 2.0f);
+            // Colour ( AARRGGBB ), as RTS's activities write it: the text's.
+            const auto part = [&](const int shift) { return static_cast<float>((window.colour >> shift) & 0xFFu) / 255.0f; };
+            if (window.colour != 0) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{part(16), part(8), part(0), window.colour >> 24 ? part(24) : 1.0f});
             ImGui::TextUnformatted(window.entry.text.c_str());
+            if (window.colour != 0) ImGui::PopStyleColor();
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
             if (window.modal) ImGui::TextDisabled("%s", tr("(the game waits until the message is closed)"));

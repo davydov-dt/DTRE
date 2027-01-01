@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "cargo_shape.hpp"
 
 #include <openrts/renderer/cargo_shape.hpp>
@@ -6,6 +10,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec3.hpp>
+
+#include <openrts/assets/height_field.hpp>
+#include <openrts/assets/route_content.hpp>
+#include <openrts/assets/store_heap.hpp>
+#include <openrts/formats/route_world.hpp>
 
 namespace openrts::renderer {
 
@@ -61,6 +73,30 @@ void add_vertex(formats::ShapeModel& model, float x, float y, float z, float u, 
     model.vertices.push_back(vertex);
 }
 
+// A heap's grid, faces up: each cell's two triangles clockwise seen from
+// above (x east, z north), as MSTS stores them.
+template <class Height>
+void add_grid(formats::ShapeModel& model, const float width, const float length, const int nx, const int nz, const Height& height) {
+    const float dx = width / static_cast<float>(nx), dz = length / static_cast<float>(nz);
+    for (int j = 0; j <= nz; ++j) {
+        for (int i = 0; i <= nx; ++i) {
+            const float x = static_cast<float>(i) / static_cast<float>(nx) * width - width * 0.5f;
+            const float z = static_cast<float>(j) / static_cast<float>(nz) * length - length * 0.5f;
+            const float gx = (height(x + dx, z) - height(x - dx, z)) / (2.0f * dx);
+            const float gz = (height(x, z + dz) - height(x, z - dz)) / (2.0f * dz);
+            const float n = std::sqrt(gx * gx + 1.0f + gz * gz);
+            add_vertex(model, x, height(x, z), z, x / texture_metres, z / texture_metres, -gx / n, 1.0f / n, -gz / n);
+        }
+    }
+    const auto at = [&](int i, int j) { return static_cast<std::uint32_t>(j * (nx + 1) + i); };
+    for (int j = 0; j < nz; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const auto a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
+            model.indices.insert(model.indices.end(), {a, c, d, a, d, b});
+        }
+    }
+}
+
 } // namespace
 
 std::string cargo_pile_name(std::string_view texture_file, float width, float length, float pile) {
@@ -99,6 +135,54 @@ float cargo_pile_fill(float width, float length, float pile) {
     return static_cast<float>(sum / (n * n));
 }
 
+std::optional<core::VirtualPath> store_heap_path(const core::VirtualPath& route, const std::int32_t tile_x, const std::int32_t tile_z,
+                                                 const std::uint32_t uid, const std::string_view texture_file) {
+    const auto world = route.resolve(std::string_view("WORLD"));
+    if (!world) return std::nullopt;
+    const auto file = core::VirtualPath::parse(assets::world_file_name(tile_x, tile_z));
+    if (!file) return std::nullopt;
+    return world->resolve(std::string(file->with_extension("").filename()) + "." + std::to_string(uid) + "." + std::string(texture_file) + ".storeheap");
+}
+
+CargoShape build_store_heap(const core::Vfs& vfs, const core::VirtualPath& path) {
+    CargoShape result;
+    // <world file stem>.<UiD>.<texture file>
+    const std::string name(path.with_extension("").filename());
+    const auto first = name.find('.');
+    const auto second = first == std::string::npos ? first : name.find('.', first + 1);
+    const auto world_file = second == std::string::npos ? std::nullopt : path.parent().resolve(name.substr(0, first) + ".w");
+    if (!world_file) {
+        result.error = "not an open store's heap";
+        return result;
+    }
+    const auto uid = static_cast<std::uint32_t>(std::strtoul(name.c_str() + first + 1, nullptr, 10));
+    const auto tile = assets::RouteContent::for_world_file(vfs, *world_file)->world_tile(*world_file);
+    const formats::WorldObjectPlacement* object = nullptr;
+    for (const auto& o : tile->objects)
+        if (o.kind == formats::WorldObjectKind::transfer && o.uid == uid) object = &o;
+    if (!object || !(object->transfer_width > 0.0f) || !(object->transfer_height > 0.0f)) {
+        result.error = "transfer " + std::to_string(uid) + " not in " + world_file->str();
+        return result;
+    }
+    result.texture = core::VirtualPath::parse("GLOBAL/TEXTURES/" + name.substr(second + 1));
+    const float width = object->transfer_width, length = object->transfer_height;
+    const assets::StoreHeap heap(width, length);
+    const assets::HeightField terrain(assets::HeightField::route_tiles(vfs, path.parent().parent()));
+    const auto& q = object->rotation;
+    const glm::quat rotation{q[3], -q[0], -q[1], -q[2]}; // as placement_transform
+    // On the ground, and into it past the heap's foot: its edge is where the two meet.
+    constexpr float under = 0.5f;
+    const auto height = [&](const float x, const float z) {
+        const glm::vec3 at = rotation * glm::vec3{x, 0.0f, z};
+        const auto ground = terrain.height(tile->tile_x, tile->tile_z, object->position.x + at.x, object->position.z + at.z);
+        return (ground ? *ground - static_cast<float>(object->position.y) : 0.0f) + (std::max)(heap.height(x, z), -under);
+    };
+    const auto cells = [](const float side) { return std::clamp(static_cast<int>(std::ceil(side / 1.25f)), 8, 80); };
+    add_grid(result.model, width, length, cells(width), cells(length), height);
+    finish(result.model, name.substr(second + 1), true);
+    return result;
+}
+
 CargoShape build_cargo_shape(const core::VirtualPath& path) {
     CargoShape result;
     const std::string name(path.with_extension("").filename());
@@ -126,28 +210,7 @@ CargoShape build_cargo_shape(const core::VirtualPath& path) {
     result.texture = path.parent().resolve(texture);
     auto& model = result.model;
     if (!stream) {
-        // The heap's grid, faces up: each cell's two triangles clockwise seen
-        // from above (x east, z north), as MSTS stores them.
-        const int nx = pile_steps, nz = pile_steps;
-        const auto height = [&](float x, float z) { return cargo_pile_height(width, length, pile, x, z); };
-        for (int j = 0; j <= nz; ++j) {
-            for (int i = 0; i <= nx; ++i) {
-                const float x = static_cast<float>(i) / nx * width - width * 0.5f;
-                const float z = static_cast<float>(j) / nz * length - length * 0.5f;
-                const float dx = width / nx, dz = length / nz;
-                const float gx = (height(x + dx, z) - height(x - dx, z)) / (2.0f * dx);
-                const float gz = (height(x, z + dz) - height(x, z - dz)) / (2.0f * dz);
-                const float n = std::sqrt(gx * gx + 1.0f + gz * gz);
-                add_vertex(model, x, height(x, z), z, x / texture_metres, z / texture_metres, -gx / n, 1.0f / n, -gz / n);
-            }
-        }
-        const auto at = [&](int i, int j) { return static_cast<std::uint32_t>(j * (nx + 1) + i); };
-        for (int j = 0; j < nz; ++j) {
-            for (int i = 0; i < nx; ++i) {
-                const auto a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
-                model.indices.insert(model.indices.end(), {a, c, d, a, d, b});
-            }
-        }
+        add_grid(model, width, length, pile_steps, pile_steps, [&](float x, float z) { return cargo_pile_height(width, length, pile, x, z); });
     } else {
         // A column, both faces (seen from in it too, when it falls by the cab).
         for (int k = 0; k <= stream_sides; ++k) {

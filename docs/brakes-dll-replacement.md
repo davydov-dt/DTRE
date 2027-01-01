@@ -817,6 +817,16 @@ Brakes.dll's way above.
   1 or 2 entered both gave the odd one's signals. The line numbers
   conflicting between two stations on a single line are gone with it
   (Chernyshevsk 7 nodes, Novokuznetsk 2, Pavlovsk 1, Stepy 3).
+  **A stretch's tracks by its entry signals** (2026-12-31, a tester on
+  Chernyshevsk's Бахметьево-2 — Бахметьево-1): where a station's entry
+  signals 1Ч and 2Ч (1Н and 2Н) stand on two ways from one and the same
+  station and one of the ways has no number by the rules above, the ways
+  are the stretch's tracks 1 and 2 (two numbered ones stay as they are).
+  There the two tracks run up to 200 m apart, the first off
+  MainRoute: that one had no number, the second was taken as a single
+  line's 1, and 1 entered on the first led to the second's ЧД, not Ч.
+  `openrts-path-check <root> <route> x --ek-lines` lists every line node
+  with its number and signals.
   **A stretch without the entered track** (2026-12-25, testers'
   request on Chernyshevsk's Агрогородок — Лесной Посёлок: with 2 entered
   the ЭК led along the single line as with 1): a main track's number the
@@ -897,6 +907,15 @@ Brakes.dll's way above.
   on the map. With the map off, or no way of it found, as before. The
   station's name (line 27), САУТ's points and the DLLs' own lists stay
   the train's way's.
+- **САУТ's limits** (2026-12-31, a tester: 102 entered at Бахметьево-1, the
+  map's way went over a crossover to the other line, where a 43 stands, the
+  train straight on, and САУТ braked together with the КЛУБ). САУТ does not
+  know the entered track: while the КЛУБ takes the limits of the map's way,
+  САУТ gets those of the way the train really goes, and the signal at its
+  real distance (`SautInputs::own_limits`, `KlubState::saut_way`). Of the
+  limits ahead it takes the one to be braked to first
+  (`SpeedLimit::strictest`), not the nearest. "Без ЭК" САУТ and the КЛУБ
+  have the same ones, as before.
 - **A route's ЭК corrections** (2026-12-23, the testers' request: where a
   route's station tracks are named otherwise than the real КЛУБ's map
   numbers them, a file of corrections, not a rule for one route in the
@@ -957,8 +976,10 @@ Brakes.dll's way above.
   ```
 
   A station of the line whose main track is another lists it for the
-  number in `stations`; one that does not leads the number along its
-  tracks of `track`. The line is the stretches between the list's
+  number in `stations`. One that does not leads the number along its own
+  tracks of that number (2026-12-31, a tester: with `number: 2, track: 1`
+  the stretches are led along 1 and every station's 2 is its 2, nothing to
+  list), and with none, along its tracks of `track`. The line is the stretches between the list's
   neighbouring stations, both ways, and the stations themselves on the
   way to the next one: at a fork the ЭК leads along the line and not to
   the `main` of `branches` (К1 works as ever). Off the line the number is
@@ -967,8 +988,10 @@ Brakes.dll's way above.
   stretch's track is entered. The line changes nothing for the same
   number at the route's other stations, so 1 to 98 may be taken here too.
   Noted in the log: stations that are no neighbours on the route (with
-  the neighbours' names), and a station of the line with a track of that
-  number not listed in `stations` (the line's number does not reach it).
+  the neighbours' names).
+  A code that means the line's number (`codes: { "111": 11 }`, 2026-12-31,
+  a tester) leads along the line too, as 101 along 1; before, the
+  stretches were "без ЭК" with it.
   The test (`electronic_map_test`) drives the line Бахметьево-2 —
   Тимасовская (Chernyshevsk_RTS) with 11 and with a code of the whole
   route, 111, for the same targets, out of the line and onto it, and at
@@ -1003,9 +1026,18 @@ Brakes.dll's way above.
   ЭК", at a station not listed, and out by its side with one line it is
   not taken. The screen shows nothing of it (whether the real КЛУБ-У
   does is not known): the log says "КЛУБ ЭК: К1 принята, ЭК ведёт на …"
-  or why not. Past the station's routes the ЭК follows the line the
-  train runs on, as before; the choice is forgotten once the train
-  runs on another station's routes. Back from a branch nothing is needed: the
+  or why not. From there the ЭК leads along the line chosen up to the
+  next station, the train itself gone by another one (К1 forgotten, or
+  entered in vain) or not: it does not go over to the train's line by
+  itself, that left К1 without a meaning (testers 2026-12-31). The
+  signals, the metres to them, the limits and the kilometres on the
+  screen are the chosen line's, as far from the exit signal as the train
+  has gone (`EkState::beside`), and the tape has the same kilometres;
+  САУТ's are the train's own. К1 within `reach` switches to the next line here too. At
+  the station the train really comes to (its entry signal passed or a
+  track of it taken) the ЭК finds its place anew by the number entered,
+  and the choice is forgotten; so too where the chosen line's track ends
+  or the number is taken off. Back from a branch nothing is needed: the
   station's routes from the branch lead on to its other side as they
   always did. A route's neighbour is found along the line from the
   route's end, every branch of the way followed up to the first other
@@ -1189,6 +1221,20 @@ Brakes.dll's way above.
     75 m on, then line 2's block signal (that one was shown at once). That
     signal behind, or the route the train is on leading onto a track of
     the number: the routes from the train's own track (rule 14).
+  - **No route from the train's way leads onto the entered track** (testers
+    2026-12-31, `ElectronicMap::abreast_of_number`): a real КЛУБ goes by where
+    the train is along the line and the track entered, not by how it came
+    there. Where all of the above gives "без ЭК", and the number is a side
+    track of the station the train is at, the nearest route onto that track
+    (or out of it, its own signal still ahead) that the train is abreast of,
+    within 150 m, takes it on, up to where the ЭК of that track ends. At
+    Chernyshevsk's Совхозная the switches past ЧМ2 lead to 2 and 4 only:
+    there 3 gives Ч3, not "без ЭК". The number in two parks beside the train:
+    "без ЭК", as before. It is worked out beside the ЭК's own state, which
+    goes on unchanged: whatever the ЭК finds by itself comes first. Checked
+    by `openrts-path-check <root> <route> x --ek-drive 1 --ek-sweep`: every
+    route of every station with each of its numbers, entered every 100 m and
+    driven along.
   - **A main track's number entered, the train on the other line track**
     (testers 2026-12-08): the ЭК knows the entered track, not where the
     train runs. Come in from the line on the other line track, the chain

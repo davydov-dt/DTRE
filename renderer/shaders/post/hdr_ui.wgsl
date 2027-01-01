@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The panels over the HDR output (hdr_output.hpp): their texture holds
 // display-encoded colours premultiplied by their coverage (ImGui's blending
 // over a transparent clear); out linear at the paper white, premultiplied.

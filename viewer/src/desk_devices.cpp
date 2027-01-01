@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The configuration manager's device notifications are Windows 8+: set
 // before any header that brings <windows.h> (the compiler's pre-included
 // hooks bring mingw's default 0x0601).

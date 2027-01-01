@@ -16,8 +16,9 @@ user decides otherwise is changed here first, then in the code.
 
 1. **Where it lives.** In the openRTS editor (`openrts_viewer --editor`),
    as a mode of its own: the "Consist" window beside the map editor's,
-   opened by Tools → "Consist editor". Not a program of its own: the
-   renderer, the files, the undo and MCP are the editor's.
+   opened by Tools → "Consist editor", or at once by the launcher's
+   "Consist editor" button (`--editor-consist`). Not a program of its own:
+   the renderer, the files, the undo and MCP are the editor's.
 2. **The content is only read.** A content's `.con`, `.eng`, `.wag` (an
    RTS or MSTS installation, a pack, another author's mod) are never
    written. Saving goes to the editor's project (`<project>/Trains/`), or,
@@ -274,9 +275,9 @@ by a tooltip; long text wraps, the tables scroll.
   game's files. The editor started on a shape (`openrts_viewer --window
   --shape <a shape> --editor`) has them, so the Consist window works
   there in full. A route is still needed for: `--editor` by itself (it
-  is the map editor's start and asks which route), the start menu (no
-  item for the consist editor), "Show on the track" and Play. Left to
-  do: an empty scene and a start of its own.
+  is the map editor's start and asks which route), the launcher's button
+  (on the chosen route), "Show on the track" and Play. Left to do: an
+  empty scene and a start with no route.
 
 ## The catalogue
 

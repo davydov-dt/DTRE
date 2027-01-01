@@ -785,6 +785,14 @@ without compliance and RTS refuses it too.
   light or a route board's glyph is smaller than a pixel: MSAA's four
   samples caught it now and then and averaged it, with MSAA off its one
   sample a pixel missed it and the light went out.
+  openRTS (2026-12-31, not RTS): a glow whose Position lies behind the
+  lamp's own glass (the EP1M's headlight, 9 to 12 cm) is drawn 1 cm in
+  front of it (`renderer/lamp_panes.hpp`: the car's blended triangles that
+  write depth, but those all but opaque; one over the lamp's middle within
+  15 cm). RTS draws the glows after the glass, depth-tested, so there such a
+  lamp is seen only through the samples the glass leaves out (MSAA with
+  "+Alpha"); without MSAA (TAA, DLSS) it was dark, the glow's edge alone
+  showing past the hood.
 - **CONFIRMED** (decompiled copy of `mdd_Libraries\Usavp\Usavp.dll`, run in
   openrts-train-check and the viewer) the ED9M's route board (маршрутный
   указатель) is made of exterior lights, not a screen: `Lights ( 1100`,

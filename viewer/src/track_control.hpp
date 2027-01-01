@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #ifdef OPENRTS_HAS_WGPU
@@ -67,6 +71,9 @@ public:
     // and a signal's aspect go to it as requests (NetSession) instead of
     // acting here. `set_signal` empty: no signal control (a player).
     struct NetworkActions {
+        // A signal that shows a wrong light, reported to the server (signal_report.hpp); whether it takes such reports.
+        std::function<void(std::uint32_t object)> report_signal;
+        std::function<bool()> takes_signal_reports;
         std::function<void(std::uint32_t node, std::uint32_t branch)> throw_junction;
         std::function<void(std::uint32_t item, std::optional<formats::SignalAspect> aspect)> set_signal;
         // The console: a consist placed on the map goes to the server (it
@@ -170,11 +177,14 @@ public:
         // (circles and, since 2026-12-21, rectangles on this map; none: the
         // whole route), set (to the server, kept for the route), and every
         // dispatcher's as the server tells; whether the server takes
-        // rectangles (none: not told yet).
-        std::function<net::RadioZone()> radio_zone;
-        std::function<void(const net::RadioZone&)> set_radio_zone;
+        // rectangles (none: not told yet). Each of the radio's channels has
+        // its own (2026-12-31, the station radio's; none drawn there: as the
+        // train radio's), and whether the server has the station radio's.
+        std::function<net::RadioZone(net::RadioChannel)> radio_zone;
+        std::function<void(const net::RadioZone&, net::RadioChannel)> set_radio_zone;
         std::function<std::vector<net::DispatcherZone>()> radio_zones;
         std::function<std::optional<bool>()> radio_rectangles;
+        std::function<bool()> station_channel;
     };
     // The train picked on the map (as drawn here, 0 none).
     [[nodiscard]] std::uint64_t selected() const noexcept { return selected_; }
@@ -193,14 +203,16 @@ public:
         network_actions_.set_retarder = std::move(action);
     }
     // The console's radio zone (NetworkActions' radio_zone, set_radio_zone,
-    // radio_zones, radio_rectangles), after set_network_actions.
-    void set_radio_zone_actions(std::function<net::RadioZone()> own, std::function<void(const net::RadioZone&)> set,
+    // radio_zones, radio_rectangles, station_channel), after set_network_actions.
+    void set_radio_zone_actions(std::function<net::RadioZone(net::RadioChannel)> own,
+                                std::function<void(const net::RadioZone&, net::RadioChannel)> set,
                                 std::function<std::vector<net::DispatcherZone>()> all,
-                                std::function<std::optional<bool>()> rectangles = {}) {
+                                std::function<std::optional<bool>()> rectangles = {}, std::function<bool()> station_channel = {}) {
         network_actions_.radio_zone = std::move(own);
         network_actions_.set_radio_zone = std::move(set);
         network_actions_.radio_zones = std::move(all);
         network_actions_.radio_rectangles = std::move(rectangles);
+        network_actions_.station_channel = std::move(station_channel);
     }
     void open() noexcept { open_ = true; }
     // A player's map in a network game (2026-11-30): a view only — the
@@ -291,14 +303,17 @@ private:
     CutHover cut_hover_{};
     CutHover cut_hover_next_{};
     float wait_seconds_ = 60.0f;
-    float radio_radius_km_ = 5.0f; // a new radio zone circle's (the console's map menu)
-    // A new radio zone rectangle's (2026-12-21), along the track clicked.
-    float radio_length_km_ = 10.0f, radio_width_km_ = 2.0f;
+    // A new radio zone circle's (the console's map menu), and a new
+    // rectangle's (2026-12-21), along the track clicked: the train radio's,
+    // the station radio's.
+    float radio_radius_km_[2]{5.0f, 2.0f};
+    float radio_length_km_[2]{10.0f, 4.0f}, radio_width_km_[2]{2.0f, 1.0f};
     // One shape of the dispatcher's own radio zone: a circle or a rectangle
-    // (net::RadioZone's), by its index there.
+    // (net::RadioZone's), by its index there; of which channel's zone.
     struct RadioShape {
         bool rectangle = false;
         std::size_t index{};
+        net::RadioChannel channel = net::RadioChannel::train;
         bool operator==(const RadioShape&) const = default;
     };
     // The one being edited on the map (2026-12-12, the menu's "Edit the
@@ -330,14 +345,19 @@ private:
     // The handle of the shape being edited under a screen point; none
     // outside it or when none is edited.
     [[nodiscard]] std::optional<RadioHandle> radio_handle_at(ImVec2 mouse) const;
-    // The right click menu's radio zone part (draw_menu).
-    void radio_zone_menu();
+    // The right click menu's part for a channel's radio zone (draw_menu).
+    void radio_zone_menu(net::RadioChannel channel);
+    // The server has the station radio's channel.
+    [[nodiscard]] bool station_radio() const { return network_actions_.station_channel && network_actions_.station_channel(); }
+    // The other dispatchers' zones as the server tells them (this console's
+    // own left out).
+    [[nodiscard]] std::vector<net::DispatcherZone> others_radio_zones() const;
     // The radio zone's shapes on the map (the overlay; their labels put
     // among the map's names before it is drawn).
     void radio_zone_labels();
     void draw_radio_zones(ImDrawList* draw) const;
     // The zone being edited as dragged now: the drag's, else the console's.
-    [[nodiscard]] net::RadioZone own_radio_zone() const;
+    [[nodiscard]] net::RadioZone own_radio_zone(net::RadioChannel channel) const;
     // A route point (map metres) as a radio circle's tile and tile metres.
     [[nodiscard]] net::RadioCircle radio_circle_at(double x, double z, float radius) const;
     // A rectangle's centre (map metres) and its corners on the screen

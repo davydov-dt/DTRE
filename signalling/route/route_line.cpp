@@ -1,12 +1,19 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // A real route as a line for the interlocking (include/openrts/signalling/route_line.hpp).
 
 #include <openrts/signalling/route_line.hpp>
 
+#include <openrts/signalling/author.hpp>
 #include <openrts/signalling/crossing_watch.hpp>
+#include <openrts/signalling/group_signals.hpp>
 
 #include <openrts/formats/route_database.hpp>
 #include <openrts/formats/route_world.hpp>
 #include <openrts/formats/signal_config.hpp>
+#include <openrts/simulation/retarders.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/track_network.hpp>
 
@@ -17,6 +24,8 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <optional>
+#include <set>
 #include <exception>
 #include <string_view>
 #include <thread>
@@ -143,9 +152,43 @@ void mark_block_ends(RouteTrack& track, const formats::TrackDatabase& tdb, const
             const auto* type = item < tdb.items.size() ? config.find_type(tdb.items[item].name) : nullptr;
             if (!type) unknown = true;
             else if (type->function == formats::SignalFunction::normal) s.block_end = BlockEnd::yes;
+            // (A crossing's barrier signal is not a NORMAL one: it is nobody's letter to give.)
+            if (!type || type->function != formats::SignalFunction::normal || !s.lenses.empty()) continue;
+            for (const auto& light : type->lights) {
+                if (light.position[1] <= 0.0f) continue; // under the ground: a head that stands for no signal (T_Always_W)
+                const auto* colour = config.find_colour(light.colour);
+                const auto seen = colour ? simulation::light_colour(colour->argb) : std::nullopt;
+                using C = simulation::LightColour;
+                const std::string_view lens = !seen ? "" : *seen == C::red ? "К" : *seen == C::yellow ? "Ж" : *seen == C::green ? "З" : *seen == C::white ? "Б" : *seen == C::blue ? "С" : "";
+                if (!lens.empty() && s.lamps.find(lens) == std::string::npos) s.lamps += lens;
+            }
         }
         if (unknown && s.block_end == BlockEnd::no) s.block_end = BlockEnd::unknown;
     }
+}
+
+void mark_yellow_green(RouteTrack& track, const formats::TrackDatabase& tdb, const formats::SignalConfig& config) {
+    std::map<const formats::SignalType*, bool> known;
+    const auto lights = [&](const formats::SignalType& type) {
+        const auto [it, fresh] = known.try_emplace(&type, false);
+        if (!fresh) return it->second;
+        for (const auto& state : type.draw_states) {
+            simulation::SignalHead head;
+            head.type = &type;
+            head.draw_state = static_cast<float>(state.index);
+            const auto lit = simulation::head_lights(head, config);
+            const auto one = [&](const simulation::LightColour colour) {
+                return std::count_if(lit.begin(), lit.end(), [&](const auto& l) { return l.colour == colour && !l.flashing && !l.stripe; }) == 1;
+            };
+            it->second = it->second || (lit.size() == 2 && one(simulation::LightColour::yellow) && one(simulation::LightColour::green));
+        }
+        return it->second;
+    };
+    for (auto& s : track.signals)
+        s.yellow_green = std::any_of(s.items.begin(), s.items.end(), [&](const std::uint32_t item) {
+            const auto* type = item < tdb.items.size() ? config.find_type(tdb.items[item].name) : nullptr;
+            return type && lights(*type);
+        });
 }
 
 RouteNames route_names(const RouteStations& stations, const std::vector<RouteLine::Diagram>& diagrams, const std::span<const diagram::Edit> edits) {
@@ -479,11 +522,166 @@ ConsoleFiles console_files(const RouteLine& line, const std::string_view name, c
     return files;
 }
 
+namespace {
+
+diagram::Slice station_slice(const RouteLine& line, const std::size_t station) {
+    auto slice = diagram::slice(line.track, line.stations.stations[station]);
+    if (!slice.edges.empty()) slice.roads = crossing_roads(line.crossings);
+    return slice;
+}
+
+std::optional<SignalKind> kind_of(const SignalFunction f) {
+    switch (f) {
+    case SignalFunction::entry: return SignalKind::entry;
+    case SignalFunction::exit: return SignalKind::exit;
+    case SignalFunction::route: return SignalKind::route;
+    case SignalFunction::shunt: return SignalKind::shunt;
+    case SignalFunction::block: return SignalKind::block;
+    case SignalFunction::other: break;
+    }
+    return std::nullopt;
+}
+
+SignalFunction function_of(const std::optional<SignalKind> kind) {
+    if (!kind) return SignalFunction::other;
+    switch (*kind) {
+    case SignalKind::entry: return SignalFunction::entry;
+    case SignalKind::exit: return SignalFunction::exit;
+    case SignalKind::route: return SignalFunction::route;
+    case SignalKind::shunt: return SignalFunction::shunt;
+    case SignalKind::block: return SignalFunction::block;
+    }
+    return SignalFunction::other;
+}
+
+// What the author says his signals are for, before the stations are found: they end at the entry signals. An edit made
+// over another value than is derived now is not taken.
+void author_functions(RouteLine& line, const LineExtras& extras) {
+    auto& report = line.author;
+    auto& signals = line.track.signals;
+    report.signals.assign(signals.size(), {});
+    std::map<SignalKey, bool> found; // the author's, by whether one of the object's signals takes it
+    for (std::size_t i = 0; i < signals.size(); ++i) {
+        auto& s = signals[i];
+        auto& r = report.signals[i];
+        r.derived = kind_of(s.function);
+        if (!extras.places) continue;
+        for (const auto item : s.items)
+            if (const auto it = extras.places->find(item); it != extras.places->end()) {
+                r.key = it->second;
+                break;
+            }
+        if (!r.key || !extras.author) continue;
+        const auto edit = extras.author->signals.find(*r.key);
+        if (edit == extras.author->signals.end()) continue;
+        r.edit = edit->second;
+        r.conflict = main_function(edit->second.was) != r.derived;
+        auto& taken = found[*r.key];
+        taken = taken || !r.conflict;
+        if (r.conflict) continue;
+        const auto set = main_function(edit->second.set);
+        s.function = function_of(set);
+        if (set != SignalKind::entry) s.wrong_track = false;
+    }
+    if (extras.author && extras.places)
+        for (const auto& [key, edit] : extras.author->signals)
+            if (!found.contains(key)) report.signals_gone.push_back(key);
+    // A mast with heads for both ways is two signals of one object: the edit is of the one it was made over.
+    for (auto& r : report.signals)
+        if (r.conflict && found[*r.key]) {
+            r.conflict = false;
+            r.edit.reset();
+        }
+}
+
+// Which of his signals are group ones, by his own word.
+void author_groups(RouteLine& line, const AuthorEdits& edits, const Infrastructure& in, const RouteBinding& binding, std::vector<GroupSignal>& groups) {
+    std::map<std::uint32_t, SignalId> by_item;
+    for (std::size_t i = 0; i < binding.signal_items.size(); ++i)
+        for (const auto item : binding.signal_items[i]) by_item.emplace(item, static_cast<SignalId>(i));
+    for (const auto& [key, edit] : edits.groups) {
+        bool taken = false; // a mast with heads for both ways is two signals of one object
+        for (std::size_t i = 0; i < line.author.signals.size(); ++i) {
+            if (line.author.signals[i].key != key) continue;
+            for (const auto item : line.track.signals[i].items)
+                if (const auto it = by_item.find(item); it != by_item.end()) {
+                    if (edit_group(groups, in, it->second, edit.on, edit.tracks)) taken = true;
+                    break;
+                }
+        }
+        if (!taken) line.author.groups_gone.push_back(key);
+    }
+}
+
+} // namespace
+
+SignalPlaces signal_places(const std::span<const formats::WorldObjectPlacement> objects) {
+    SignalPlaces out;
+    for (const auto& object : objects)
+        for (const auto& unit : object.signal_units) out.emplace(unit.track_item, SignalKey{object.position.tile_x, object.position.tile_z, object.uid});
+    return out;
+}
+
+std::set<std::pair<std::int32_t, std::int32_t>> signal_tiles(const AuthorEdits& edits) {
+    std::set<std::pair<std::int32_t, std::int32_t>> out;
+    for (const auto& [key, edit] : edits.signals) out.emplace(key.tile_x, key.tile_z);
+    for (const auto& [key, edit] : edits.groups) out.emplace(key.tile_x, key.tile_z);
+    return out;
+}
+
+RouteLine::Diagram draw_station(const RouteLine& line, const std::size_t station, const std::span<const diagram::Edit> edits,
+                                const std::atomic<bool>* cancel) {
+    RouteLine::Diagram d;
+    try {
+        d.slice = station_slice(line, station);
+        if (d.slice.edges.empty()) return d;
+        // For the ДСП's console: its own spacing (the testers on the first real station:
+        // the switches and the signals were pressed into one another).
+        auto options = diagram::console_spacing;
+        options.cancel = cancel;
+        d.built = diagram::build(d.slice, edits, options);
+        d.made = true;
+    } catch (const std::exception&) {
+        d.made = false; // the station still gets its sections and routes, numbered here
+    }
+    return d;
+}
+
+std::vector<RetarderPlace> retarder_places(const simulation::TrackNetwork& network, const Infrastructure& in, const RouteBinding& binding) {
+    std::vector<RetarderPlace> places;
+    const auto* retarders = network.retarders();
+    if (!retarders) return places;
+    for (const auto& p : retarders->points()) {
+        if (!p.placed) continue;
+        const auto spans = binding.pieces.find(p.node);
+        if (spans == binding.pieces.end()) continue;
+        for (const auto& s : spans->second) {
+            if (p.offset < s.from || p.offset > s.to) continue;
+            const double share = s.to > s.from ? (p.offset - s.from) / (s.to - s.from) : 0.0;
+            const auto length = static_cast<double>(in.edges[s.edge].length_mm);
+            const auto* own = retarders->retarder(p.retarder);
+            const auto mm = [](const double m) { return static_cast<std::int32_t>(std::lround(m * 1000.0)); };
+            places.push_back({.id = p.retarder,
+                              .edge = s.edge,
+                              .at_mm = static_cast<std::int32_t>(std::lround((s.forward ? share : 1.0 - share) * length)),
+                              .reach_mm = mm(p.reach),
+                              .full_mm = mm(std::clamp(p.radius, 0.0f, p.reach)),
+                              .force = own ? std::max(0.0f, own->max_force) : 0.0f});
+            break;
+        }
+    }
+    return places;
+}
+
 RouteLineResult build_route_line(const simulation::TrackNetwork& network, const formats::RouteDatabase& database,
                                  const std::span<const diagram::Edit> edits, const RouteBuildOptions& options, const formats::SignalConfig* lamps,
                                  const simulation::Electrification* wire, const std::vector<formats::WorldObjectPlacement>* world,
-                                 const float route_limit, const RouteCorrections& corrections) {
+                                 const float route_limit, const RouteCorrections& corrections, const LineExtras& extras) {
     RouteLineResult result;
+    const auto cancelled = [&] {
+        result.cancelled = extras.cancel && extras.cancel->load(std::memory_order_relaxed);
+        return result.cancelled;
+    };
     auto line = std::make_shared<RouteLine>();
     auto t0 = std::chrono::steady_clock::now();
     line->track = route_track(network, database);
@@ -491,28 +689,33 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
     if (lamps && lamps->ok()) {
         add_white_lenses(line->track, network.database(), *lamps);
         mark_block_ends(line->track, network.database(), *lamps);
+        mark_yellow_green(line->track, network.database(), *lamps);
     }
+    if (extras.author || extras.places) author_functions(*line, extras);
+    if (cancelled()) return result;
     line->stations = derive_stations(line->track, network, database);
+    for (auto& note : find_trap_switches(line->track, line->stations, corrections)) line->correction_notes.push_back(std::move(note));
     if (wire) line->wire = route_wire(line->track, *wire);
     if (world) line->crossings = route_crossings(network.database(), *world);
     line->derive_ms = since(t0);
     t0 = std::chrono::steady_clock::now();
     line->diagrams.resize(line->stations.stations.size());
+    line->reused.assign(line->stations.stations.size(), 0);
+    if (cancelled()) return result;
     // The stations' diagrams are independent of one another: laid out on several threads
     // (a big route's consoles took seconds one after another).
+    const auto named = extras.author ? stations_named(*extras.author) : std::vector<std::string>{};
     const auto lay_out = [&](const std::size_t i) {
-        auto& d = line->diagrams[i];
-        try {
-            d.slice = diagram::slice(line->track, line->stations.stations[i]);
-            if (d.slice.edges.empty()) return;
-            d.slice.roads = crossing_roads(line->crossings);
-            // For the ДСП's console: its own spacing (the testers on the first real station:
-            // the switches and the signals were pressed into one another).
-            d.built = diagram::build(d.slice, edits, diagram::console_spacing);
-            d.made = true;
-        } catch (const std::exception&) {
-            d.made = false; // the station still gets its sections and routes, numbered here
-        }
+        if (extras.drawn && edits.empty())
+            if (const auto was = extras.drawn->find(line->stations.stations[i].key); was != extras.drawn->end() && was->second && was->second->made) {
+                auto slice = station_slice(*line, i);
+                if (slice == was->second->slice) {
+                    line->diagrams[i] = *was->second;
+                    line->reused[i] = 1;
+                    return;
+                }
+            }
+        if (extras.draw || std::find(named.begin(), named.end(), line->stations.stations[i].name) != named.end()) line->diagrams[i] = draw_station(*line, i, edits, extras.cancel);
     };
     {
         const std::size_t count = line->diagrams.size();
@@ -520,7 +723,10 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
             std::min<std::size_t>(count, std::max(1u, std::thread::hardware_concurrency()));
         std::atomic<std::size_t> next{0};
         const auto work = [&] {
-            for (std::size_t i = next++; i < count; i = next++) lay_out(i);
+            for (std::size_t i = next++; i < count; i = next++) {
+                if (extras.cancel && extras.cancel->load(std::memory_order_relaxed)) return;
+                lay_out(i);
+            }
         };
         std::vector<std::thread> threads;
         for (std::size_t k = 1; k < workers; ++k) threads.emplace_back(work);
@@ -528,17 +734,39 @@ RouteLineResult build_route_line(const simulation::TrackNetwork& network, const 
         for (auto& t : threads) t.join();
     }
     line->diagrams_ms = since(t0);
+    if (cancelled()) return result;
     t0 = std::chrono::steady_clock::now();
     line->names = route_names(line->stations, line->diagrams, edits);
-    auto built = build_route(line->track, line->stations, line->names, options);
+    auto ways = options;
+    ways.semi_automatic = corrections.semi_automatic_block;
+    ways.automatic = corrections.automatic_block;
+    ways.four_aspect = corrections.four_aspect_block;
+    ways.three_aspect = corrections.three_aspect_block;
+    if (extras.author && !extras.author->stretches.empty()) ways.author_stretches = &extras.author->stretches;
+    auto built = build_route(line->track, line->stations, line->names, ways);
     line->build_ms = since(t0);
     line->report = std::move(built.report);
+    if (cancelled()) return result;
+    for (const auto& note : line->report.unknown_stretches) line->correction_notes.push_back(note);
     if (!built.ok()) {
         result.error = std::move(built.error);
+        result.questions = std::make_shared<const std::vector<Question>>(trackless_stations(line->track, line->stations, nullptr));
         return result;
     }
     if (world && !line->crossings.empty())
         built.infra->set_road_crossings(road_crossings(network, line->crossings, *world, *built.infra, built.binding, route_limit));
+    if (extras.author) {
+        auto own = author_rules(*extras.author, *built.infra, extras.side_tracks);
+        line->author.problems = std::move(own.problems);
+        if (!own.rules.empty()) built.infra->set_author(std::move(own.rules));
+    }
+    if (!corrections.humps.empty()) {
+        const auto places = retarder_places(network, *built.infra, built.binding);
+        built.infra->set_humps(derive_humps(corrections.humps, *built.infra, places, &line->correction_notes));
+    }
+    auto groups = corrections.group_signals.empty() ? std::vector<GroupSignal>() : derive_group_signals(corrections.group_signals, *built.infra, &line->correction_notes);
+    if (extras.author && !extras.author->groups.empty()) author_groups(*line, *extras.author, *built.infra, built.binding, groups);
+    if (!groups.empty()) built.infra->set_groups(std::move(groups));
     line->infra = std::move(built.infra);
     line->binding = std::move(built.binding);
     result.line = std::move(line);

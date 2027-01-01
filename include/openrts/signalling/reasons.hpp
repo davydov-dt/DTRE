@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // Why the interlocking answers as it does: one dictionary of reasons, each a
@@ -14,7 +18,9 @@
 
 namespace openrts::signalling {
 
-enum class Role : std::uint8_t { dsp, dnc, admin, automation, server };
+// New ones go to the end. `hump`: the ДСПГ, who sits at a hump yard's console (Hump) and holds its signals, switches
+// and retarders there; the station is the ДСП's all the same.
+enum class Role : std::uint8_t { dsp, dnc, admin, automation, server, hump };
 
 // Who gives a command: the server fills it from the login.
 struct Actor {
@@ -33,7 +39,7 @@ struct Actor {
 };
 
 struct ObjectRef {
-    enum Kind : std::uint8_t { none, section, sw, signal, route, station, stretch, train, instance, road } kind = none;
+    enum Kind : std::uint8_t { none, section, sw, signal, route, station, stretch, train, instance, road, ban } kind = none;
     std::uint64_t id = 0;
     std::uint8_t track = 0; // a stretch's track
     friend bool operator==(const ObjectRef&, const ObjectRef&) = default;
@@ -44,6 +50,7 @@ struct ObjectRef {
 [[nodiscard]] inline ObjectRef ref(RouteId id) { return {ObjectRef::route, ix(id), 0}; }
 [[nodiscard]] inline ObjectRef ref(StationId id) { return {ObjectRef::station, ix(id), 0}; }
 [[nodiscard]] inline ObjectRef ref(RoadId id) { return {ObjectRef::road, ix(id), 0}; }
+[[nodiscard]] inline ObjectRef ref(BanId id) { return {ObjectRef::ban, ix(id), 0}; }
 [[nodiscard]] inline ObjectRef ref(StretchId id, std::uint8_t track) { return {ObjectRef::stretch, ix(id), track}; }
 
 enum class ReasonCode : std::uint8_t {
@@ -118,6 +125,29 @@ enum class ReasonCode : std::uint8_t {
     crossing_in_route,  // route %s is set over the level crossing
     crossing_train,     // a train is on the level crossing or runs to it
     crossing_automatic, // a stretch's level crossing: it closes and opens by itself
+    // Rules 27: the semi-automatic block (state.hpp, LineBlock).
+    no_consent,        // %s: no consent of station %s for a departure
+    waits_arrival,     // %s is closed until station %s gives the arrival
+    consent_stands,    // %s: the consent of station %s stands
+    no_train_arrived,  // %s: no train has gone by the departure: only the artificial arrival frees it
+    semi_automatic,    // %s has a semi-automatic block: its direction is not changed, the consent is asked
+    will_arrive,       // %s will be freed with no train arrived
+    // Rules 28: the flank switches (flanks.hpp) and the joints that do not clear (Infrastructure::tight).
+    flank_locked,     // flank switch %s is locked the other way in route %s
+    flank_occupied,   // flank switch %s cannot be thrown: section %s is occupied
+    flank_held,       // flank switch %s is blocked in the other position, or under local control
+    flank_no_control, // flank switch %s has no control of its position
+    flank_of,         // switch %s is a flank one of route %s: it is kept where it lies
+    tight_occupied,   // section %s does not clear switch %s and is occupied
+    // Level 13: what the map's author has said (Infrastructure::author).
+    route_off, // route %s is switched off by the map's author
+    banned,    // signal %s is kept closed by his ban %s: in his words
+    // Level 14: a hump yard (Infrastructure::humps).
+    hump_lit,     // hump signal %s is lit: cars roll over the hump's switches
+    hump_area,    // it is on the console of the hump of station %s
+    hump_consent, // the hump has given no consent to pushing onto track %s
+    hump_pull_up, // the hump lets no train up to signal %s
+    hump_light,   // hump signal %s has no such light
 };
 
 struct Reason {
@@ -136,6 +166,8 @@ struct State;
 // The reason in the interface's language.
 [[nodiscard]] std::string describe(const Reason& reason, const Infrastructure& infra, const State* state = nullptr);
 [[nodiscard]] std::string describe(const std::vector<Reason>& reasons, const Infrastructure& infra, const State* state = nullptr);
+// A condition of an author's ban: "section 3П is occupied", "switch 7 lies in minus".
+[[nodiscard]] std::string condition_text(const AuthorRules::When& when, const Infrastructure& infra);
 // A span of game time in words: "3 мин", "4 с", "1 мин 30 с".
 [[nodiscard]] std::string span_text(std::int64_t ticks);
 // A game moment as a clock: "12:42:07" (start_s: the game's clock at tick 0).

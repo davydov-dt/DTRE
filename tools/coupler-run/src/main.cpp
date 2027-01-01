@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openrts-coupler-run: a freight train on openRTS's couplers (the СА-3 with
 // the Ш-1-ТМ, docs/train.md "Couplers") over a profile of grade breaks, in
 // traction and braking modes: the couplers' peak forces by joint and in time

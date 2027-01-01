@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The sky and the light thrown back by rays (effects/ray_sky), each pixel's
 // two ways:
 // - its box's: summed over the 5 x 5 pixels round it on the same surface (as

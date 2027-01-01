@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Native modules (docs/mods-api.md, "Native modules"; the modules' side is
 // sdk/native/openrts_luau.h): a mod's own DLL that its Luau code loads with
 // require("@native/<name>"). The DLL does not link Luau: it gets a table of

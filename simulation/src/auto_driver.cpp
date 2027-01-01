@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/auto_driver.hpp>
 
 #include <algorithm>
@@ -176,6 +180,7 @@ DriveOrders path_orders(const Train& train, Dispatcher& dispatcher, const Signal
     };
     std::vector<Ahead> ahead;
     if (track.ahead >= 0.0f) ahead.push_back({track.ahead, track.ahead_distance});
+    if (track.strictest >= 0.0f) ahead.push_back({track.strictest, track.strictest_distance});
     if (signals) {
         const auto next = signals->ahead(train);
         if (next.valid && next.aspect <= formats::SignalAspect::stop_and_proceed) stop = (std::min)(stop, next.distance);

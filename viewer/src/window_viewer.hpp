@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 #ifdef OPENRTS_HAS_WGPU
@@ -165,6 +169,7 @@ struct WindowOptions {
     // --project: the editor's project opened at start.
     std::filesystem::path editor_project;
     std::string editor_play; // --editor-play: Play once the route is loaded (editor::Options::play)
+    bool editor_consist = false; // --editor-consist: the consist editor in front from the start
     // --editor-fps: the editor's windows at most this many frames a second
     // (0: the screen's refresh rate); the game's picture keeps fps_limit.
     int editor_fps = 0;

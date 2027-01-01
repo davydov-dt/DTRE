@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The derivation's step 4: the route's track for the diagrams and its
 // stations, tracks and parks (include/openrts/signalling/derive_stations.hpp).
 
@@ -6,6 +10,7 @@
 #include <openrts/core/virtual_path.hpp>
 #include <openrts/formats/route_database.hpp>
 #include <openrts/formats/track_database.hpp>
+#include <openrts/simulation/electronic_map.hpp>
 #include <openrts/simulation/signals.hpp>
 #include <openrts/simulation/station_routes.hpp>
 #include <openrts/simulation/track_network.hpp>
@@ -389,6 +394,57 @@ std::string station_key(const std::string_view name) {
     return out;
 }
 
+namespace {
+
+// What stands after a station's name (of its key: `suffix` in station_key's letters, the hyphen or the space with it)
+// is a depot's or a track gang's: «-МВПС», «-Депо», «-ПМС», «-ПМС-191». After a hyphen only such a word is a park's
+// (a dispatcher among the testers, 2026-12-30); a number or a name there is another station's.
+bool names_works(const std::string_view suffix) {
+    static const std::vector<std::string> words = [] {
+        std::vector<std::string> out;
+        for (const auto* word : {"МВПС", "Депо", "ПМС", "ТЧ", "ТЧэ", "ТЧМ", "ВЧД", "ВЧДЭ", "ПТОЛ"}) out.push_back(station_key(word));
+        return out;
+    }();
+    for (std::size_t at = 0; at < suffix.size();) {
+        const auto end = std::min(suffix.find_first_of(" -.()", at), suffix.size());
+        if (std::find(words.begin(), words.end(), suffix.substr(at, end - at)) != words.end()) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+// «%P граница подъездного пути ООО Фанера»: where an access track begins, marked by the map's author (2026-12-31).
+// The works' name, the words for the boundary itself out of it, perhaps empty; nothing: another marker.
+std::optional<std::string> access_marker(const std::string_view label) {
+    const auto text = trim(label);
+    std::size_t at = 0;
+    for (const std::string_view letter : {"%P", "%p", "%П", "%п", "%Р", "%р"}) // Latin, and the Cyrillic letters of the same sound or look
+        if (starts(text, letter)) at = letter.size();
+    if (at == 0 || (text.size() > at && text[at] != ' ' && text[at] != ':' && text[at] != '-')) return std::nullopt;
+    const auto rest = [](const std::string_view s) {
+        const auto from = s.find_first_not_of(" \t:-");
+        return from == s.npos ? std::string{} : std::string(s.substr(from));
+    };
+    auto name = rest(std::string_view(text).substr(at));
+    const auto folded = core::fold_case(name);
+    if (folded.size() == name.size())
+        for (const std::string_view words : {"граница подъездного пути", "граница п/п", "граница"})
+            if (starts(folded, words)) {
+                name = rest(std::string_view(name).substr(words.size()));
+                break;
+            }
+    if (!name.empty() && !starts(core::fold_case(name), "п/п")) name = "п/п " + name;
+    return name;
+}
+
+// «Успенская 2»: a number alone, Arabic or Roman, is another station's, not a park's.
+bool only_number(std::string_view suffix) {
+    while (!suffix.empty() && suffix.front() == ' ') suffix.remove_prefix(1);
+    return !suffix.empty() && (suffix.find_first_not_of("0123456789") == suffix.npos || suffix.find_first_not_of("ivx") == suffix.npos);
+}
+
+} // namespace
+
 std::string station_name_core(const std::string_view name) {
     std::string key = station_key(words_in_one_script(name));
     // The kind of the place before its name, with a dot, a space or both after it. Alone
@@ -472,6 +528,7 @@ RouteTrack route_track(const simulation::TrackNetwork& network, const formats::R
             node.tdb = i;
             node.junction = n->kind == formats::TrackNodeKind::junction;
             node.by_hand = node.junction && n->shape && n->shape->manual_junction;
+            node.gentle = node.junction && simulation::switch_speed(n->shape, network.sections()) > simulation::switch_turn_speed;
             if (n->uid) {
                 node.tile_x = n->uid->world_tile_x;
                 node.tile_z = n->uid->world_tile_z;
@@ -829,7 +886,7 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
         if (m.kind != RouteTrack::Mark::Kind::siding) continue;
         const auto text = trim(m.text);
         if (starts(text, "%")) {
-            ++out.saut_marks;
+            if (!access_marker(text)) ++out.saut_marks; // an access track's boundary: once the areas are laid
             continue;
         }
         if (!post_km(station_key(text)).empty()) continue; // a block post's place: its seed below
@@ -1386,13 +1443,106 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
         out.stations = std::move(stations);
         lay_areas();
     }
+    // The access tracks a map's author has marked («%P граница подъездного пути …»; 2026-12-31): the station ends at
+    // the marker, and nothing past it is on its console, its own numbered dead ends there neither. Past it is the side
+    // with no named signal. A switch there that is not thrown on foot is the console's: such a marker is not taken.
+    std::map<std::uint32_t, std::string> marker_names; // the works' names by the marker's piece; not of one with labels of its own
+    std::set<std::uint32_t> at_marker;
+    {
+        struct Marker {
+            const RouteTrack::Mark* mark = nullptr;
+            std::string name;
+            std::uint32_t piece = 0;
+            double lo = 0.0, hi = 0.0;
+        };
+        std::vector<Marker> markers;
+        std::set<std::uint32_t> ends_there;
+        for (const auto& m : t.marks) {
+            if (m.kind != RouteTrack::Mark::Kind::siding || m.spans.empty()) continue;
+            const auto name = access_marker(m.text);
+            if (!name) continue;
+            const auto& sp = m.spans.front();
+            markers.push_back({&m, *name, sp.piece, std::min(sp.from, sp.to), std::max(sp.from, sp.to)});
+            ends_there.insert(sp.piece);
+        }
+        struct Side {
+            bool signal = false, driven = false; // a named signal; a switch that is not thrown on foot
+            bool closed = true;                  // nothing but dead ends and other such markers all round
+            std::set<std::uint32_t> pieces;      // the marker's own not among them
+        };
+        const auto side = [&](const std::uint32_t piece, const double at, const int dir) {
+            constexpr std::size_t most = 256;
+            Side found;
+            const auto& P = t.pieces[piece];
+            std::vector<std::uint32_t> open{dir > 0 ? P.b : P.a};
+            std::set<std::uint32_t> nodes{open.front()};
+            while (!open.empty()) {
+                const auto& N = t.nodes[open.back()];
+                open.pop_back();
+                found.driven = found.driven || (N.junction && !N.by_hand);
+                for (std::uint8_t k = 0; k < N.count; ++k) {
+                    const auto q = N.pieces[k];
+                    if (q == no_piece || q == piece || ends_there.contains(q) || !found.pieces.insert(q).second) continue;
+                    if (found.pieces.size() > most) {
+                        found.closed = false;
+                        return found;
+                    }
+                    for (const auto v : {t.pieces[q].a, t.pieces[q].b})
+                        if (nodes.insert(v).second) open.push_back(v);
+                }
+            }
+            if (P.a != P.b && nodes.contains(dir > 0 ? P.a : P.b)) found.closed = false; // round to its other side
+            for (const auto& s : t.signals)
+                if (!s.name.empty() && (found.pieces.contains(s.piece) || (s.piece == piece && (s.offset - at) * dir > 0.01))) found.signal = true;
+            return found;
+        };
+        for (const auto& m : markers) {
+            const auto ahead = side(m.piece, m.hi, +1), back = side(m.piece, m.lo, -1);
+            const auto works_side = [](const Side& s) { return s.closed && !s.signal; };
+            if (works_side(ahead) == works_side(back)) {
+                out.notes.push_back(ui::trf("the marker «%s» is not taken: which side of it is the works' cannot be told", m.mark->text.c_str()));
+                continue;
+            }
+            const int dir = works_side(ahead) ? +1 : -1;
+            const auto& past = dir > 0 ? ahead : back;
+            if (past.driven) {
+                out.notes.push_back(ui::trf("the marker «%s» is not taken: a switch past it is not thrown on foot", m.mark->text.c_str()));
+                continue;
+            }
+            const double at = dir > 0 ? m.lo : m.hi;
+            const auto beyond = [&](const RouteTrack::Span& sp) {
+                if (past.pieces.contains(sp.piece)) return true;
+                return sp.piece == m.piece && (dir > 0 ? std::min(sp.from, sp.to) >= at - 0.5 : std::max(sp.from, sp.to) <= at + 0.5);
+            };
+            bool labelled = false; // a place of its own out there: it is the works
+            for (auto& st : out.stations) {
+                if (!st.tracks.empty() && std::all_of(st.tracks.begin(), st.tracks.end(), [&](const StationTrack& tr) { return std::all_of(tr.spans.begin(), tr.spans.end(), beyond); })) {
+                    labelled = true;
+                    continue;
+                }
+                for (auto& tr : st.tracks) {
+                    std::erase_if(tr.spans, beyond);
+                    for (auto& sp : tr.spans) {
+                        if (sp.piece != m.piece) continue;
+                        for (double* end : {&sp.from, &sp.to}) *end = dir > 0 ? std::min(*end, at) : std::max(*end, at);
+                    }
+                }
+                std::erase_if(st.tracks, [](const StationTrack& tr) { return tr.spans.empty(); });
+            }
+            partings[m.piece] = {at};
+            at_marker.insert(m.piece);
+            if (!labelled) marker_names[m.piece] = m.name;
+        }
+        if (!at_marker.empty()) lay_areas();
+    }
     // A park under its station's name («Нижневолжск (Порт)», «Нижневолжск ЭЧ», «Мыски склад»): a
     // place named as another and a suffix after a space or in brackets, whose area meets that
     // one's (or another such park's of it) with no entry signal between, is a park of that station
     // (the developer, 2026-12-20). Its tracks take the park's short name before their numbers
     // («Порт 40», its section «Порт 40П»): the station's own numbers stay plain and none clash. A
-    // hyphen joins a name, not a park: «Успенская-II», «Краснодар-2», «Михаиловское-Депо» stay
-    // stations of their own, as do «Москва-Пасс-Киевская» and «Москва-Сорт-Киевская». So does a place
+    // hyphen joins a name, not a park: «Успенская-II», «Краснодар-2» stay stations of their own, as do
+    // «Москва-Пасс-Киевская» and «Москва-Сорт-Киевская»; but a depot's or a track gang's place after it is
+    // the station's park («Сеченово-МВПС», «Михаиловское-Депо»: names_works). So does a place
     // with main tracks of its own (Pavlovsk's «ИВЦЖТ МТБ» with its II and III): a station, not a park.
     // Whatever its name, a place with no named signal whose every way out leads to one station is that
     // station's sidings («Околицы-ПМС»; the testers, 2026-12-27: the
@@ -1407,7 +1557,10 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
             const auto& ki = out.stations[i].key;
             for (std::size_t j = 0; j < n; ++j) {
                 const auto& kj = out.stations[j].key;
-                if (j == i || kj.empty() || kj.size() >= ki.size() || !starts(ki, kj) || (ki[kj.size()] != ' ' && ki[kj.size()] != '(')) continue;
+                if (j == i || kj.empty() || kj.size() >= ki.size() || !starts(ki, kj)) continue;
+                const auto suffix = std::string_view(ki).substr(kj.size());
+                const bool park = suffix.front() == '-' ? names_works(suffix) : suffix.front() == '(' || (suffix.front() == ' ' && !only_number(suffix));
+                if (!park) continue;
                 if (base[i] == n || kj.size() > out.stations[base[i]].key.size()) base[i] = j;
             }
         }
@@ -1448,7 +1601,8 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
                 if (way && *way >= access_way) ends.emplace_back(c.piece, c.at - c.inward * (*way - past_signal));
             }
             if (ends.size() == place.cuts.size()) {
-                for (const auto& [piece, at] : ends) partings[piece].push_back(at);
+                for (const auto& [piece, at] : ends)
+                    if (!at_marker.contains(piece)) partings[piece].push_back(at);
                 parted = true;
                 base[i] = n;
                 continue;
@@ -1611,7 +1765,7 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
         // metres and more of plain track with no signal and no station track, and past it nothing but switches to dead
         // ends, none of them a station track, no named signal there either. The station ends `past_signal` metres on along
         // that way. By piece: the name of its labels, empty with none. Not where a station has no signals at all.
-        std::map<std::uint32_t, std::string> works;
+        std::map<std::uint32_t, std::string> works = marker_names;
         std::vector<char> tracked(t.pieces.size(), 0), signalled(t.pieces.size(), 0);
         {
             for (const auto& st : out.stations)
@@ -1664,7 +1818,7 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
                     }
                 }
             }
-            if (!works.empty()) lay_areas();
+            if (works.size() > marker_names.size()) lay_areas();
         }
         // The arrows and the consent of a stretch stay where one of the two has its entry signal there, and between
         // two places with no signals at all (a narrow gauge line's: its author put none).
@@ -1706,7 +1860,7 @@ RouteStations derive(const RouteTrack& t, const simulation::StationRoutes& route
             for (const auto& st : out.stations) {
                 if (st.signals == 0) continue;
                 for (const auto& c : st.cuts) {
-                    if (!c.access) continue;
+                    if (!c.access || at_marker.contains(c.piece)) continue; // the author's own boundary stays
                     const auto label = works.find(c.piece);
                     const auto place = std::find_if(out.stations.begin(), out.stations.end(), [&](const DerivedStation& o) { return o.name == c.beyond; });
                     if (label == works.end() && (place == out.stations.end() || works_of(*place) != &st)) continue;
@@ -1840,7 +1994,7 @@ std::string works_title(const std::string& name, const std::string& station) {
 }
 
 RouteStations derive_stations(const RouteTrack& t, const simulation::TrackNetwork& network, const formats::RouteDatabase& database) {
-    const auto routes = simulation::StationRoutes::build(network, database);
+    const auto routes = simulation::StationRoutes::build(network, database, false);
     SameStations same;
     auto out = derive(t, routes, database, {}, &same);
     if (same.empty()) return out;

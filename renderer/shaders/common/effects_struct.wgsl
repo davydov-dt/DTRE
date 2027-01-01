@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Laid out as EffectsUniform in scene_effects.cpp.
 struct Effects {
     cascades: array<mat4x4<f32>, 4>, // world -> shadow clip, per cascade
@@ -46,5 +50,10 @@ struct Effects {
     cache_grid: vec4<i32>,               // xyz: that origin in steps of 1024 m
     world_clip: mat4x4<f32>,             // this frame's world -> clip (the reflections' way on the screen, effects/ray_reflect)
     reflect: vec4<f32>,                  // the reflections by rays: x 1 traced this frame, y the roughness traced up to, z their reach (m), w 1 the last frame's kept (effects/ray_reflect_keep)
+    mist: vec4<f32>,                     // the mist's layer (common/mist): x its thickness at the ground (1/m; 0 none), y 1 / its height (1/m), z the eye over its base (in its heights), w its greatest optical depth
+    mist_x: vec4<f32>,                   // its three waves: xyz radians a metre along x, w the damp in all the air (1/m)
+    mist_z: vec4<f32>,                   // xyz along z, w how much of the sun is up (0..1)
+    mist_phase: vec4<f32>,               // xyz at the eye
+    wet: vec4<f32>,                      // the wet surfaces (common/wet): x 1 the frame's places read (wet_places), y how much the lamps' light is held back (0: not; SceneWet::held)
     reflect_frames: vec4<f32>,           // x the frames averaged at most on a rough surface, y the frame's noise (a number), z the frames on a mirror, w 1 the last frame drawn kept at its size (reflect_source)
 };

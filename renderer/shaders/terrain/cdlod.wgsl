@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // openRTS's own terrain tiles, the colour pass (renderer/src/terrain_cdlod.hpp;
 // docs/editor.md 3.2). After terrain/terrain and terrain/cdlod_heights (in
 // group 3): group 0 the MSTS patch's material drawn (a converted tile's

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/server/car_destinations.hpp>
 
 #include <algorithm>
@@ -58,6 +62,8 @@ CarDestinations::Loaded CarDestinations::loaded(const Train& train) const {
     for (std::size_t i = 0; i < count; ++i) {
         out.cars[i].id = (*train.cars)[i].lasting;
         if (known[i]) out.cars[i].cargo = &out.cargo[i];
+        const auto* definition = train.run && i < train.run->cars().size() ? train.run->cars()[i].definition : nullptr;
+        out.cars[i].freight = definition && definition->kind == formats::WagonKind::freight && !definition->engine;
         if (i < centres.size()) out.cars[i].place = industry::TrackPlace{centres[i].node(), centres[i].offset()};
     }
     return out;
@@ -92,6 +98,18 @@ void CarDestinations::look(const std::span<const Train> trains) {
     }
     std::erase_if(looked_, [&](const auto& entry) { return !ids.contains(entry.first); });
     cars_.keep(there);
+}
+
+void CarDestinations::set_works(const std::vector<industry::Works>& works) {
+    cars_.set_works(works);
+    looked_.clear();
+}
+
+void CarDestinations::set_exits(const simulation::TrackNetwork& network, const std::vector<industry::Exit>& exits,
+                                const std::optional<std::pair<std::string, std::string>>& renamed) {
+    cars_.set_exits(network, exits, renamed);
+    looked_.clear();
+    places_changed_ = true;
 }
 
 net::v2::CarDestination CarDestinations::told(const std::uint64_t car) const {
@@ -177,7 +195,7 @@ std::vector<RoutePlace> CarDestinations::route_places() const {
     const auto& places = cars_.industries().all();
     for (std::size_t i = 0; i < places.size(); ++i)
         out.push_back({.number = static_cast<std::uint32_t>(i + 1), .key = places[i].key, .name = places[i].name, .tracks = places[i].tracks,
-                       .purpose = places[i].purpose, .loads = places[i].loads, .unloads = places[i].unloads, .going = counts[i]});
+                       .purpose = places[i].purpose, .loads = places[i].loads, .unloads = places[i].unloads, .exit = places[i].exit, .going = counts[i]});
     return out;
 }
 
@@ -201,7 +219,7 @@ std::uint32_t CarDestinations::give_back(const Train& train, const std::optional
     const auto cars = loaded(train);
     std::uint32_t done = 0;
     for (const auto& one : cars.asked(car)) {
-        if (one.id == 0 || !one.cargo || !one.cargo->loadable()) continue;
+        if (one.id == 0 || !(one.freight || (one.cargo && one.cargo->loadable()))) continue;
         cars_.give_back(one.id);
         ++done;
     }

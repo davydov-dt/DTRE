@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The occupancy from the trains' places (include/openrts/signalling/occupancy.hpp).
 
 #include <openrts/signalling/occupancy.hpp>

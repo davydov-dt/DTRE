@@ -1,0 +1,19 @@
+{
+  // Somebody who waits on a platform with a phone (viewer/src/platform_people.cpp).
+  version: 1,
+  kind: "animation",
+  label: "Waits on a platform with a phone",
+  nodes: [
+    {
+      id: "body", kind: "random", at: [0, 0], time: 0.7,
+      nodes: [
+        { id: "read", kind: "clip", at: [0, 0], clip: "stand", scatter: true, spread: 0.15, chance: 5, turns: 0.6 },
+        { id: "still", kind: "clip", at: [0, 120], clip: "stand", scatter: true, spread: 0.15, chance: 4 },
+        { id: "shift", kind: "clip", at: [260, 0], clip: "shift", loop: false, spread: 0.15, chance: 2 },
+        { id: "left", kind: "clip", at: [260, 120], clip: "look_left", loop: false, spread: 0.15, chance: 1 },
+        { id: "right", kind: "clip", at: [260, 240], clip: "look_right", loop: false, spread: 0.15, chance: 1 },
+        { id: "talk", kind: "clip", at: [260, 360], clip: "talk", loop: false, spread: 0.15, chance: 4 },
+      ],
+    },
+  ],
+}

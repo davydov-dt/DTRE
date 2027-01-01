@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The light kept in the world, its cells kept up as each frame begins
 // (effects/radiance_cache_common; docs/ray-tracing.md, "The light kept in
 // the world"), before the light thrown back's rays (effects/ray_sky) read
@@ -160,7 +164,7 @@ fn cache_update(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = sqrt(r0);
     let a = 6.2831853 * r1;
     let towards = cache_basis(n) * vec3<f32>(cos(a) * r, sin(a) * r, sqrt(max(1.0 - r0, 0.0)));
-    let meets = ray_meets(start, towards, effects.rays.z, distant, 0u, true);
+    let meets = ray_meets(start, towards, effects.rays.z, distant, 0u, true, ray_mask_all);
     if (meets.at < 0.0) {
         reaching = reaching + cache_sky(n) * meets.through;
     } else {

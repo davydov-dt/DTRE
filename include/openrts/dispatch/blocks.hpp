@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #pragma once
 
 // The consoles' panels as data (docs/native-signalling-implementation.md,
@@ -14,6 +18,7 @@
 #include <openrts/core/json5.hpp>
 #include <openrts/diagram/draw.hpp>
 #include <openrts/diagram/layout.hpp>
+#include <openrts/signalling/aspect_table.hpp>
 
 #include <array>
 #include <cstdint>
@@ -91,6 +96,13 @@ struct StretchTrack {
     // that receives, a consent given only to a change that waits for it.
     bool can_change = true;
     bool can_consent = true;
+    // A semi-automatic block (`pending` flashes the arrow and unfolds the cells as above): the lamp in words and
+    // the two buttons' own texts, by its state.
+    bool semi = false;
+    bool idle = false; // no consent either way
+    std::string word;
+    Tone word_tone = Tone::normal;
+    std::string first, second;
 };
 
 // A track's key-staff (ключ-жезл) under the stretch's tracks: where it is, in words, and what its button does.
@@ -106,6 +118,7 @@ struct StretchCells {
     std::vector<StretchTrack> tracks;
     std::vector<StretchKey> keys;
     bool right = false;
+    bool buttons = true; // false: only to look at
 };
 
 // One thing in a row of controls. kind: text, chip, train, button, toggle,
@@ -163,6 +176,7 @@ struct Node {
     bool selected = false;
     bool bold = false;
     std::vector<Node> children;
+    std::string action; // clicked: asked of the host; a node with children then opens by it, not by itself
 };
 
 // A legend's row: a symbol (line, dots, dash, dashed, thin, thick, gap,
@@ -307,6 +321,10 @@ void draw_items(std::vector<Item>& items, Context& context);
 std::optional<int> draw_menu(const Menu& menu, Context& context);
 // A diagram with its overlays in `size` at the cursor.
 diagram::Geometry draw_diagram(DiagramView& view, Context& context, ImVec2 size, const char* id);
+// The codes in the rails beside the tracks, by the section's name: a strip under each of its pieces, КЖ in turns of
+// red and yellow. Of a switch section only the way its route runs.
+using CodesShown = std::map<std::string, signalling::CabCode, std::less<>>;
+void draw_codes(const CodesShown& codes, const diagram::Layout& layout, const diagram::LiveState& state, const diagram::Geometry& geometry, const ImRect& rect);
 void draw_overlays(const std::vector<Overlay>& overlays, const diagram::Layout& layout, const diagram::Geometry& geometry,
                    const ImRect& rect, Context& context);
 void draw_legend(const std::vector<LegendItem>& items, int columns, Context& context);

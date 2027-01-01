@@ -1,12 +1,21 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "objects.hpp"
 
+#include "track_move.hpp"
+#include "track_object_common.hpp"
+
 #include "field_ui.hpp"
+#include "picture_aside.hpp"
 
 #include <openrts/assets/model_import.hpp>
 #include <openrts/assets/route_content.hpp>
 #include <openrts/assets/world_scene.hpp>
 #include <openrts/core/json5.hpp>
 #include <openrts/project/project.hpp>
+#include <openrts/scene/block.hpp>
 #include <openrts/scene/components.hpp>
 #include <openrts/scene/prefab.hpp>
 #include <openrts/scene/scene_file.hpp>
@@ -14,6 +23,7 @@
 #include <openrts/track/fence.hpp>
 #include <openrts/track/platform_body.hpp>
 #include <openrts/track/road.hpp>
+#include <openrts/track/placements.hpp>
 #include <openrts/ui/game_view.hpp>
 #include <openrts/ui/layout.hpp>
 #include <openrts/ui/look.hpp>
@@ -72,8 +82,10 @@ std::string component_title(const std::string_view name) {
         {"MstsObject", "MSTS world object"},
         {"MstsTrackItems", "Its items of the track"},
         {"MstsSignal", "MSTS signal"},
+        {"TrackSignal", "Signal"},
         {"MstsTransfer", "MSTS transfer (a decal)"},
         {"Forest", "Forest"},
+        {"Block", "Figure"},
         {"MstsLevelCrossing", "MSTS level crossing"},
         {"MstsCarSpawner", "MSTS car spawner"},
         {"MstsSpeedPost", "MSTS speed post"},
@@ -82,6 +94,11 @@ std::string component_title(const std::string_view name) {
         {"Route", "Route"},
         {"RouteAnchor", "Place on the globe"},
         {"MstsWorldFile", "The .w file's other blocks"},
+        {"TrackAlignment", "Drawn track"},
+        {"TrackFormula", "Track by formulas"},
+        {"TrackBundle", "Line of several tracks"},
+        {"TrackPiece", "Track piece"},
+        {"TrackAttachment", "Its place on the track"},
     };
     for (const auto& [key, title] : titles)
         if (key == name) return tr(title);
@@ -117,6 +134,7 @@ constexpr std::pair<std::string_view, look::Icon> component_icons[] = {
     {"MstsCarSpawner", look::Icon::train},
     {"MstsPickup", look::Icon::package},
     {"Model", look::Icon::cube},
+    {"Block", look::Icon::cube},
     // Not what an object is: a card's only.
     {"Transform", look::Icon::move},
     {"TrackAttachment", look::Icon::pin},
@@ -128,7 +146,7 @@ constexpr std::pair<std::string_view, look::Icon> component_icons[] = {
     {"RouteAnchor", look::Icon::globe},
     {"MstsWorldFile", look::Icon::file},
 };
-constexpr std::size_t object_icons = 21; // the first ones: what an object is
+constexpr std::size_t object_icons = 25; // the first ones: what an object is
 
 look::Icon component_icon(const std::string_view name) {
     for (const auto& [key, icon] : component_icons)
@@ -138,6 +156,17 @@ look::Icon component_icon(const std::string_view name) {
 
 // What an object is, by its components: a group or an empty one without them.
 look::Icon object_icon(const scene::Object& object) {
+    if (const auto* block = object.get<scene::Block>()) {
+        const auto figure = scene::figure_of(*block);
+        if (!figure) return look::Icon::block;
+        switch (*figure) {
+        case scene::Figure::box: return look::Icon::cube;
+        case scene::Figure::plane: return look::Icon::plane;
+        case scene::Figure::wedge: return look::Icon::wedge;
+        case scene::Figure::cylinder: return look::Icon::cylinder;
+        case scene::Figure::ball: return look::Icon::ball;
+        }
+    }
     std::size_t best = object_icons;
     for (const auto& component : object.components()) {
         const auto name = component->type_name();
@@ -194,37 +223,14 @@ double number_of(const json5::Value* value, const double fallback) {
     return value && value->is_number() ? value->number : fallback;
 }
 
-// ImGuizmo takes a click only where no item of ImGui's is under the pointer,
-// and the whole Edit picture is one (host.cpp, picture: a button, so that a
-// drag keeps the mouse). While this stands the picture's button is not there
-// for it; any other item over the picture still is.
-class PictureAside {
-public:
-    explicit PictureAside(const ImGuiID picture)
-        : g_(*ImGui::GetCurrentContext()), hovered_(g_.HoveredId), hovered_before_(g_.HoveredIdPreviousFrame), active_(g_.ActiveId) {
-        if (picture == 0) return;
-        if (hovered_ == picture) g_.HoveredId = g_.HoveredIdPreviousFrame = 0;
-        if (active_ == picture) g_.ActiveId = 0;
-    }
-    ~PictureAside() {
-        g_.HoveredId = hovered_;
-        g_.HoveredIdPreviousFrame = hovered_before_;
-        g_.ActiveId = active_;
-    }
-    PictureAside(const PictureAside&) = delete;
-    PictureAside& operator=(const PictureAside&) = delete;
-
-private:
-    ImGuiContext& g_;
-    ImGuiID hovered_, hovered_before_, active_;
-};
-
 } // namespace
 
 // The gizmo's drag: the objects moved, each one's matrix at its start.
 struct ObjectsEditor::Gesture {
     std::vector<std::pair<ObjectKey, glm::mat4>> start;
+    std::map<ObjectKey, scene::BlockShape> blocks; // the Scale tool's: the figures among them
     glm::mat4 pivot{1.0f};
+    bool track = false;  // the track scene's among them (TrackMove has those)
     glm::mat4 now{1.0f}; // the pivot as dragged so far (a turn comes in each frame's part)
     std::vector<ObjectKey> copied; // Shift: what was chosen, its copies are dragged
     ImGuizmo::OPERATION operation = ImGuizmo::TRANSLATE;
@@ -291,6 +297,7 @@ std::string ObjectsEditor::status() const {
     if (unsaved > 0) text += "  " + trf("(%zu scenes unsaved, Ctrl+S)", unsaved);
     if (const auto lamps = world_.unsaved_models().size(); lamps > 0) text += "  " + trf("(the lamps of %zu models unsaved, Ctrl+S)", lamps);
     if (const auto tiles = also_unsaved_ ? also_unsaved_() : 0; tiles > 0) text += "  " + trf("(%zu tiles unsaved, Ctrl+S)", tiles);
+    if (signalling_unsaved_ && signalling_unsaved_()) text += "  " + std::string(tr("(the signalling unsaved, Ctrl+S)"));
     return text;
 }
 
@@ -375,15 +382,27 @@ std::vector<ObjectKey> ObjectsEditor::movable() {
     std::vector<ObjectKey> out;
     const auto& choice = world_.choice();
     for (const auto& key : choice) {
-        if (key.scene.route || !world_.why_fixed(key).empty()) continue;
+        // (Track has no size of its own to scale.)
+        if ((key.scene.route && !(key.scene.track && track_move_ && frame_.tool != Tool::scale)) || !world_.why_fixed(key).empty()) continue;
         auto* object = world_.find(key);
-        if (!object) continue;
+        if (!object || (key.scene.track && !TrackMove::takes(*object))) continue;
         bool under = false;
         for (const scene::Object* up = object->parent(); up; up = up->parent())
             if (world_.chosen({key.scene, up->id()})) under = true;
         if (!under) out.push_back(key);
     }
-    return out;
+    return track_move_ ? TrackMove::moved_of(world_, out) : out;
+}
+
+// Where the gizmo stands for one: a track where it is seen, along it.
+std::optional<glm::mat4> ObjectsEditor::gizmo_place(const ObjectKey& key) {
+    if (key.scene.track && track_move_)
+        if (const auto at = track_move_->handle(world_, key, frame_.frame->edit_camera, frame_.snap->pivot == PivotMode::centre)) {
+            auto m = glm::mat4_cast(glm::angleAxis(static_cast<float>(at->heading), glm::vec3{0.0f, 1.0f, 0.0f}));
+            m[3] = glm::vec4{glm::vec3{at->position - objects_common::route_metres(frame_.frame->edit_camera.origin)}, 1.0f};
+            return m;
+        }
+    return scene_matrix(key);
 }
 
 // The Edit picture
@@ -435,7 +454,9 @@ void ObjectsEditor::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
 
     // (ImGuizmo's frame is begun once, by the viewer: begun again here it
     // forgot that the pointer is over a gizmo, this one or a car's.)
-    const bool gizmo_tool = frame_.tool == Tool::move || frame_.tool == Tool::rotate || frame_.tool == Tool::scale;
+    // (One figure's size is changed by its own handles.)
+    const bool gizmo_tool = frame_.tool == Tool::move || frame_.tool == Tool::rotate
+                            || (frame_.tool == Tool::scale && !(figures_.has_handles && figures_.has_handles() && !gesture_));
     gizmo_over_ = false;
     if (gizmo_tool) draw_gizmo(pos, size, picture);
     const bool gizmo_mouse = gizmo_tool && (gizmo_over_ || (gesture_ && !gesture_->start.empty()));
@@ -447,8 +468,9 @@ void ObjectsEditor::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
     // (The Track tool's are its pieces' and points'.)
     // (The Track objects tool's place and drag signals.)
     // (The Fill tool's are its brush's strokes and its rows' points.)
+    // (The Block tool's draw a block and hold its faces and corners.)
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt && !gizmo_mouse && !ghost_ && frame_.tool != Tool::terrain
-        && frame_.tool != Tool::track && frame_.tool != Tool::track_objects && frame_.tool != Tool::fill)
+        && frame_.tool != Tool::track && frame_.tool != Tool::track_objects && frame_.tool != Tool::fill && frame_.tool != Tool::block)
         press_ = io.MousePos;
     if (press_) {
         const ImVec2 d{io.MousePos.x - press_->x, io.MousePos.y - press_->y};
@@ -479,9 +501,12 @@ void ObjectsEditor::draw_in_picture(const ImVec2 pos, const ImVec2 size, const b
             boxing_ = false;
             if (frame_.bridge && frame_.bridge->pick) {
                 const int serial = ++pick_serial_;
-                frame_.bridge->pick(x0, y0, x1, y1, [this, mode, box, serial](const PickResult& result) {
+                frame_.bridge->pick(x0, y0, x1, y1, [this, mode, box, serial, x = (x0 + x1) * 0.5f, y = (y0 + y1) * 0.5f](const PickResult& result) {
                     if (serial != pick_serial_) return; // a later one asked
+                    const auto before = world_.choice().size() == 1 ? world_.active_choice() : std::nullopt;
                     choose_picked(result, mode, box);
+                    if (before && !box && mode == ChooseMode::replace && world_.choice().size() == 1 && world_.active_choice() == before && figures_.clicked_again)
+                        figures_.clicked_again(*before, x, y);
                 });
             }
         }
@@ -541,7 +566,7 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
         glm::mat4 pivot{1.0f};
         const auto active = world_.active_choice();
         const ObjectKey lead = active && std::find(keys.begin(), keys.end(), *active) != keys.end() ? *active : keys.back();
-        const auto lead_matrix = scene_matrix(lead);
+        const auto lead_matrix = gizmo_place(lead);
         if (!lead_matrix) return;
         // Without its scale: the gizmo's handles keep their size.
         for (int k = 0; k < 3; ++k) pivot[k] = glm::vec4{glm::normalize(glm::vec3{(*lead_matrix)[k]}), 0.0f};
@@ -549,7 +574,7 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
         if (snap.pivot == PivotMode::centre && keys.size() > 1) {
             glm::vec3 centre{0.0f};
             for (const auto& key : keys)
-                if (const auto m = scene_matrix(key)) centre += glm::vec3{(*m)[3]};
+                if (const auto m = gizmo_place(key)) centre += glm::vec3{(*m)[3]};
             pivot[3] = glm::vec4{centre / static_cast<float>(keys.size()), 1.0f};
         }
         if (snap.space == Space::world && operation != ImGuizmo::SCALE) {
@@ -557,6 +582,9 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
             pivot = glm::mat4{1.0f};
             pivot[3] = at;
         }
+        // Track turns about the vertical alone.
+        if (frame_.tool == Tool::rotate && std::any_of(keys.begin(), keys.end(), [](const ObjectKey& key) { return key.scene.track; }))
+            operation = ImGuizmo::ROTATE_Y;
         gesture_ = std::make_unique<Gesture>();
         gesture_->pivot = gesture_->now = pivot;
         gesture_->operation = operation;
@@ -593,11 +621,16 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
     ImGuizmo::PopID();
     if (!using_now) {
         if (was_using && !gizmo_cancelled_) {
+            if (track_move_ && track_move_->going())
+                if (const auto ends = track_move_->finish(world_); ends.parted + ends.joined > 0)
+                    ui::look::toast(ends.parted > 0 ? ui::look::Icon::warning : ui::look::Icon::check, TrackMove::words(ends),
+                                    ends.parted > 0 ? ui::look::Tone::warn : ui::look::Tone::good, 4.0f, "track_joints");
             world_.commit(!gesture_->copied.empty() ? tr("Duplicate") : operation == ImGuizmo::TRANSLATE ? tr("Move") : operation == ImGuizmo::SCALE ? tr("Scale") : tr("Turn"));
             scroll_to_ = world_.active_choice();
         }
         gizmo_cancelled_ = false;
         gesture_.reset();
+        if (track_move_) track_move_->drop();
         return;
     }
     if (gizmo_cancelled_) return;
@@ -607,11 +640,14 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
             const std::vector<ObjectKey> chosen(world_.choice().begin(), world_.choice().end());
             if (!world_.duplicate(movable(), false).empty()) gesture_->copied = chosen;
         }
-        for (const auto& key : movable()) {
+        const auto keys = movable();
+        gesture_->track = track_move_ && track_move_->begin(world_, keys);
+        for (const auto& key : keys) {
             const auto m = scene_matrix(key);
             if (!m) continue;
-            world_.touch_tree(key);
+            if (!key.scene.track) world_.touch_tree(key);
             gesture_->start.emplace_back(key, *m);
+            if (const auto* block = operation == ImGuizmo::SCALE ? world_.find(key)->get<scene::Block>() : nullptr) gesture_->blocks.emplace(key, *block);
         }
         if (gesture_->start.empty()) {
             gizmo_cancelled_ = true;
@@ -619,8 +655,23 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
         }
     }
     // The whole change since the start, applied to each from its start.
-    const glm::mat4 change = place * glm::inverse(gesture_->pivot);
+    glm::mat4 change = place * glm::inverse(gesture_->pivot);
+    // Track in the route's metres, exactly; the others then as it went.
+    if (gesture_->track) {
+        const glm::dvec3 origin = objects_common::route_metres(camera.origin);
+        const glm::dvec3 from{gesture_->pivot[3]}, to{place[3]};
+        const glm::dvec3 way = glm::dvec3{glm::vec3{change * glm::vec4{0.0f, 0.0f, 1.0f, 0.0f}}};
+        // (To a tenth of a millimetre: the gizmo's floats are not the numbers meant.)
+        const TrackMove::Motion wanted{from + origin, glm::round((to - from) * 1e4) / 1e4, operation == ImGuizmo::TRANSLATE ? 0.0 : std::atan2(way.x, way.z)};
+        const double metres_a_pixel = glm::length(glm::dvec3{to} - glm::dvec3{camera.eye}) * 2.0 * std::tan(camera.fov * 0.5) / size.y;
+        const auto done = track_move_->put(world_, wanted, io.KeyCtrl ? std::nullopt : std::optional(metres_a_pixel));
+        change = glm::mat4_cast(glm::angleAxis(static_cast<float>(done.turn), glm::vec3{0.0f, 1.0f, 0.0f}));
+        const glm::vec3 about{from};
+        change[3] = glm::vec4{about + glm::vec3{done.by} - glm::vec3{change * glm::vec4{about, 0.0f}}, 1.0f};
+        track_move_->draw(camera, pos, size);
+    }
     for (const auto& [key, start] : gesture_->start) {
+        if (key.scene.track) continue;
         glm::mat4 m = change * start;
         if (operation == ImGuizmo::SCALE && snap.space == Space::local) {
             // Scaled in its own axes: the pivot's scale on each.
@@ -633,6 +684,21 @@ void ObjectsEditor::draw_gizmo(const ImVec2 pos, const ImVec2 size, const ImGuiI
         }
         auto pose = pose_from_scene(m);
         if (!pose) continue;
+        // A figure has no scale: its size changes, its pictures stay as large.
+        if (const auto block = gesture_->blocks.find(key); block != gesture_->blocks.end()) {
+            const auto was = pose_from_scene(start);
+            if (!was) continue;
+            glm::dvec3 factor;
+            for (int k = 0; k < 3; ++k) factor[k] = std::clamp(static_cast<double>(pose->scale[k] / was->scale[k]), 1e-3, 1e3);
+            auto shape = block->second;
+            const auto size = scene::block_geometry(shape).size();
+            for (int k = 0; k < 3; ++k) factor[k] = (std::max)(factor[k], size[k] > 0.0 ? 0.01 / size[k] : 1.0);
+            scene::scale_block(shape, glm::dvec3{0.0}, factor, true);
+            static_cast<scene::BlockShape&>(*world_.find(key)->get<scene::Block>()) = std::move(shape);
+            pose->scale = was->scale;
+            pose->rotation = was->rotation;
+            world_.changed(key.scene);
+        }
         // Onto a surface (moving only): the ground under it, along its
         // normal, or the nearest track.
         if (operation == ImGuizmo::TRANSLATE && snap.surface != SurfaceSnap::none && frame_.bridge) {
@@ -707,19 +773,33 @@ void ObjectsEditor::object_menu(const SceneKey& scene_key, scene::Object* object
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Choose the same models"), nullptr, false, any)) world_.choose_same_model();
     if (ImGui::MenuItem(any ? tr("Choose all in these scenes") : tr("Choose all in the camera's tile"), "Ctrl+A")) choose_all();
-    // A new one: under the object, else where the view's centre meets the
-    // ground (in that tile).
+    std::optional<ObjectKey> parent;
+    if (object) parent = ObjectKey{scene_key, object->id()};
+    create_items(scene_key, parent);
+}
+
+void ObjectsEditor::create_menu() {
+    const auto [x, z] = camera_tile();
+    create_items(world_.open_prefab().value_or(SceneKey::tile(x, z)), std::nullopt);
+}
+
+// A new one: under `parent`, else where the view's centre meets the ground
+// (in that tile); a figure where the mouse puts it.
+void ObjectsEditor::create_items(const SceneKey& scene_key, const std::optional<ObjectKey>& parent) {
     const auto new_place = [&] {
         if (const auto centre = view_centre()) return *centre;
         if (const auto open = scene_key.prefab ? world_.open_prefab_place() : std::nullopt) return *open;
         return RoutePose{.tile_x = scene_key.tile_x, .tile_z = scene_key.tile_z};
     };
-    std::optional<ObjectKey> parent;
-    if (object) parent = ObjectKey{scene_key, object->id()};
-    if (ImGui::MenuItem(tr("Make an empty object")))
-        later([this, parent, at = new_place()](const auto&) { world_.create_empty(at, tr("Object"), parent); });
-    if (ImGui::MenuItem(tr("Make a light")))
-        later([this, parent, at = new_place()](const auto&) {
+    if (figures_.menu && ImGui::BeginMenu(look::label(look::Icon::cube, tr("Figure")).c_str())) {
+        (void)figures_.menu();
+        ImGui::EndMenu();
+    }
+    // Done when the windows are drawn.
+    if (ImGui::MenuItem(look::label(look::Icon::object, tr("Make an empty object")).c_str()))
+        after_windows_ = [this, parent, at = new_place()] { world_.create_empty(at, tr("Object"), parent); };
+    if (ImGui::MenuItem(look::label(look::Icon::light, tr("Make a light")).c_str()))
+        after_windows_ = [this, parent, at = new_place()] {
             const auto made = world_.create_empty(at, tr("Light"), parent);
             if (auto* o = made ? world_.find(*made) : nullptr) {
                 world_.touch(*made);
@@ -728,7 +808,7 @@ void ObjectsEditor::object_menu(const SceneKey& scene_key, scene::Object* object
                 world_.changed(made->scene);
                 world_.commit(tr("Make a light"));
             }
-        });
+        };
 }
 
 void ObjectsEditor::tree_node(const SceneKey& scene_key, scene::Object& object, const std::string& filter) {
@@ -847,7 +927,7 @@ void ObjectsEditor::draw_windows(const bool tree, const bool properties) {
         auto& undo = world_.undo();
         const auto unsaved = world_.unsaved().size();
         const auto lamps = world_.unsaved_models().size();
-        const auto tiles = also_unsaved_ ? also_unsaved_() : 0; // the ground, the trees
+        const auto tiles = (also_unsaved_ ? also_unsaved_() : 0) + (signalling_unsaved_ && signalling_unsaved_() ? 1 : 0); // the ground, the trees, the signalling's file
         const bool any = unsaved + lamps + tiles > 0;
         const std::string save_label = any && tiles     ? std::string(tr("Save (Ctrl+S)"))
                                      : unsaved && lamps ? trf("Save %zu scenes and the lamps of %zu models (Ctrl+S)", unsaved, lamps)
@@ -984,6 +1064,13 @@ void ObjectsEditor::draw_windows(const bool tree, const bool properties) {
 
 // The Inspector: the components the chosen objects all have, a value they
 // differ in shown "—", an edit set on each.
+// A field's edit is one step while it is held (a drag, the text typed).
+void ObjectsEditor::end_fields() {
+    if (!world_.stepping() || world_.step_held() || ImGui::IsAnyItemActive() || (gesture_ && !gesture_->start.empty()) || ghost_) return;
+    const auto step = std::exchange(edited_, {});
+    world_.commit(step.empty() ? std::string(tr("Edit the fields")) : step);
+}
+
 void ObjectsEditor::inspector() {
     std::vector<ObjectKey> keys;
     std::vector<scene::Object*> objects;
@@ -1075,6 +1162,8 @@ void ObjectsEditor::inspector() {
         }
         if (everywhere) common.push_back(&type);
     }
+    // What a signal is comes before where it stands.
+    std::stable_partition(common.begin(), common.end(), [](const reflect::TypeInfo* type) { return type->name == "TrackSignal"; });
     const auto touch_all = [&] {
         for (const auto& key : keys) world_.touch(key);
     };
@@ -1107,7 +1196,22 @@ void ObjectsEditor::inspector() {
                 options.changed = [&](const reflect::Member& member) { return own_change(type->name, member.name) != nullptr; };
                 options.take_back = [&](const reflect::Member& member) { take_back = *own_change(type->name, member.name); };
             }
-            if (edit_members(*type, data, options)) edited = true;
+            if (type->name == "TrackAlignment" && track_ui_ && !any_fixed && keys.front().scene.track) track_ui_();
+            if (type->name == "TrackSignal" && signal_ui_ && objects.size() == 1 && !any_fixed && keys.front().scene.track) signal_ui_(keys.front());
+            if (type->name == "Block" && figures_.fields) {
+                // (What this copy has of its own: its size and its faces together.)
+                std::vector<scene::PrefabOverride> mine;
+                for (const auto& change : own)
+                    if (change.component == type->name && !change.field.empty()) mine.push_back(change);
+                if (!mine.empty()) {
+                    look::note(look::Icon::prefab, tr("This copy's own"), look::Tone::accent);
+                    if (take_back_button()) after_windows_ = [this, at = *copy, mine] { world_.revert_to_prefab(at, mine); };
+                }
+                name_step(figures_.fields(keys, options.read_only));
+            } else if (edit_members(*type, data, options)) {
+                edited = true;
+                edited_.clear();
+            }
             if (type->name != "Transform" && !any_fixed) {
                 // Small and dim at the card's right: there, not in the way.
                 const look::FontScope caption(look::Font::caption);
@@ -1131,8 +1235,7 @@ void ObjectsEditor::inspector() {
     }
     if (edited)
         for (const auto& key : keys) world_.changed(key.scene);
-    // A field's edit is one step while it is held (a drag, the text typed).
-    if (world_.stepping() && !world_.step_held() && !ImGui::IsAnyItemActive() && (!gesture_ || gesture_->start.empty()) && !ghost_) world_.commit(tr("Edit the fields"));
+    end_fields();
     if (take_back) after_windows_ = [this, at = *copy, change = *take_back] { world_.revert_to_prefab(at, std::span(&change, 1)); };
     if (remove) {
         for (std::size_t i = 0; i < objects.size(); ++i) {
@@ -1156,6 +1259,7 @@ void ObjectsEditor::inspector() {
             if (type->name == "Route" || type->name == "MstsWorldFile") continue; // the converter's
             if (type->name == "RouteAnchor") continue; // the map window's (beside a Route)
             if (type->name == "Prefab" || type->name == "ModelLamp" || (part && type->name == "MstsLink")) continue; // the editor's
+            if (type->name == "Block") continue; // made by the Figure menu
             if (ImGui::Selectable(look::label(component_icon(type->name), component_title(type->name).c_str()).c_str())) {
                 for (std::size_t i = 0; i < objects.size(); ++i) {
                     bool has = false;
@@ -1237,7 +1341,7 @@ bool ObjectsEditor::escape() {
     return true;
 }
 
-void ObjectsEditor::shortcuts(const bool picture) {
+void ObjectsEditor::shortcuts(const bool picture, const std::function<bool()>& deleted) {
     const auto& io = ImGui::GetIO();
     if (io.WantTextInput) return;
     const auto global = ImGuiInputFlags_RouteGlobal;
@@ -1259,7 +1363,7 @@ void ObjectsEditor::shortcuts(const bool picture) {
     if (!picture && !tree) return;
     std::vector<ObjectKey> choice(world_.choice().begin(), world_.choice().end());
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, global) && !choice.empty()) world_.duplicate(choice);
-    if (ImGui::Shortcut(ImGuiKey_Delete, global) && !choice.empty()) world_.destroy(choice);
+    if (ImGui::Shortcut(ImGuiKey_Delete, global) && !choice.empty() && !(picture && deleted && deleted())) world_.destroy(choice);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C, global) && !choice.empty()) copy_choice();
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_V, global)) paste(picture);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_G, global) && !choice.empty()) world_.group(choice);
@@ -1403,6 +1507,8 @@ std::vector<ObjectMark> ObjectsEditor::marks() {
                 ObjectMark mark;
                 mark.pose = *pose;
                 mark.active = is_active;
+                // (BlockTools::draw_chosen, TrackOutline)
+                mark.framed = object->get<scene::Block>() != nullptr || (k.scene.track && track::is_track_object(*object));
                 (void)in_game(mark, k);
                 out.push_back(mark);
             }
@@ -1413,6 +1519,18 @@ std::vector<ObjectMark> ObjectsEditor::marks() {
 }
 
 // MCP
+
+// Each call one step of the undo, "MCP: ..." (World::set_step_prefix).
+mcp::ToolResult ObjectsEditor::in_step(const std::function<mcp::ToolResult()>& work) {
+    if (!world_.active()) return mcp::text_result(why_.empty() ? "the live world is off: open the project whose built route the game shows" : why_, true);
+    if (world_.stepping()) return mcp::text_result("a gesture is under way in the editor: try again", true);
+    world_.set_step_prefix("MCP: ");
+    auto result = work();
+    if (world_.stepping()) world_.commit(tr("Change an object"));
+    world_.set_step_prefix({});
+    if (const auto why = world_.take_refusal(); !why.empty()) return mcp::text_result("not changed: " + why, true);
+    return result;
+}
 
 void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
     using mcp::enum_schema;
@@ -1429,17 +1547,7 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
         for (auto& p : more) properties.push_back(std::move(p));
         return properties;
     };
-    // Each call one step of the undo, "MCP: ..." (World::set_step_prefix).
-    const auto step = [this](const std::function<mcp::ToolResult()>& work) {
-        if (!world_.active()) return mcp::text_result(why_.empty() ? "the live world is off: open the project whose built route the game shows" : why_, true);
-        if (world_.stepping()) return mcp::text_result("a gesture is under way in the editor: try again", true);
-        world_.set_step_prefix("MCP: ");
-        auto result = work();
-        if (world_.stepping()) world_.commit(tr("Change an object"));
-        world_.set_step_prefix({});
-        if (const auto why = world_.take_refusal(); !why.empty()) return mcp::text_result("not changed: " + why, true);
-        return result;
-    };
+    const auto step = [this](const std::function<mcp::ToolResult()>& work) { return in_step(work); };
     const auto describe = [this](const ObjectKey& key) {
         auto* object = world_.find(key);
         if (!object) return mcp::null_value();
@@ -1807,7 +1915,8 @@ void ObjectsEditor::add_tools(mcp::Endpoint& endpoint) {
                                                                        {"redo_next", mcp::string_value(undo.redo_name())},
                                                                        {"unsaved_scenes", mcp::number_value(static_cast<double>(world_.unsaved().size()))},
                                                                        {"unsaved_models", mcp::number_value(static_cast<double>(world_.unsaved_models().size()))},
-                                                                       {"unsaved_tiles", mcp::number_value(static_cast<double>(also_unsaved_ ? also_unsaved_() : 0))}}),
+                                                                       {"unsaved_tiles", mcp::number_value(static_cast<double>(also_unsaved_ ? also_unsaved_() : 0))},
+                                                                       {"unsaved_signalling", mcp::boolean_value(signalling_unsaved_ && signalling_unsaved_())}}),
                                                     {.strict = true})));
             },
     });

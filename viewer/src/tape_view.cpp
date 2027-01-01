@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "tape_view.hpp"
 
 #include "key_layout.hpp"
@@ -11,7 +15,17 @@
 
 namespace openrts::viewer {
 
-void TapeView::draw(const std::filesystem::path& rolling, const std::filesystem::path& rts_root) {
+void TapeView::show(const std::filesystem::path& tape) {
+    open_ = true;
+#ifdef OPENRTS_HAS_IMGUI
+    viewer_.open(tape);
+#else
+    (void)tape;
+#endif
+}
+
+void TapeView::draw(const std::filesystem::path& rolling, const std::filesystem::path& rts_root,
+                    const std::function<void(const std::filesystem::path&)>& hand_in) {
     rolling_ = rolling;
 #ifdef OPENRTS_HAS_IMGUI
     if (!open_) return;
@@ -19,6 +33,7 @@ void TapeView::draw(const std::filesystem::path& rolling, const std::filesystem:
     host.own_folder = user_data_directory() / "RTS_TAPES";
     host.rts_root = rts_root;
     host.rolling = rolling;
+    host.hand_in = hand_in;
     host.rules_file = user_data_directory() / "tape-rules.json5";
     host.no_tapes_hint = trf("No tapes yet: %s starts one on the locomotive driven; the files are in %s.", tape_key_name(),
                              tape::utf8(host.own_folder).c_str());
@@ -35,6 +50,7 @@ void TapeView::draw(const std::filesystem::path& rolling, const std::filesystem:
     ImGui::End();
 #else
     (void)rts_root;
+    (void)hand_in;
 #endif
 }
 

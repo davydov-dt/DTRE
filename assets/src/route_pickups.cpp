@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/assets/route_pickups.hpp>
 
 #include <algorithm>
@@ -40,6 +44,17 @@ formats::RoutePosition RoutePickup::place(const std::array<float, 3>& point) con
     return at;
 }
 
+std::optional<std::string> store_cargo(const std::string_view texture_file) {
+    constexpr std::string_view prefix = "orts_store_";
+    auto name = core::fold_case(texture_file);
+    if (const auto slash = name.find_last_of("/\\"); slash != std::string::npos) name.erase(0, slash + 1);
+    if (!name.starts_with(prefix)) return std::nullopt;
+    name.erase(0, prefix.size());
+    if (const auto dot = name.rfind('.'); dot != std::string::npos) name.erase(dot);
+    if (name.empty()) return std::nullopt;
+    return name;
+}
+
 PickupWalk::PickupWalk(const core::Vfs& vfs, const core::VirtualPath& route) : vfs_(vfs), route_name_(route.filename()) {}
 
 const PickupWalk::Shape& PickupWalk::shape(const std::string& name) {
@@ -65,7 +80,17 @@ const PickupWalk::Shape& PickupWalk::shape(const std::string& name) {
     return shape;
 }
 
+void PickupWalk::add_stores(const formats::WorldTile& tile) {
+    for (const auto& object : tile.objects) {
+        if (object.kind != formats::WorldObjectKind::transfer || !(object.transfer_width > 0.0f) || !(object.transfer_height > 0.0f)) continue;
+        if (auto cargo = store_cargo(core::path_text(object.shape_file)))
+            stores_.push_back({.tile_x = tile.tile_x, .tile_z = tile.tile_z, .uid = object.uid, .position = object.position, .rotation = object.rotation,
+                               .width = object.transfer_width, .length = object.transfer_height, .cargo = std::move(*cargo)});
+    }
+}
+
 void PickupWalk::add(const formats::WorldTile& tile) {
+    add_stores(tile);
     for (const auto& object : tile.objects) {
         if (!may_be_pickup(object.kind)) continue;
         const bool of_world = object.kind == formats::WorldObjectKind::pickup && object.pickup_type != 0;
@@ -96,11 +121,19 @@ std::vector<RoutePickup> PickupWalk::take() {
     return std::exchange(found_, {});
 }
 
-std::vector<RoutePickup> route_pickups(const core::Vfs& vfs, const core::VirtualPath& route) {
+std::vector<RouteStore> PickupWalk::take_stores() {
+    std::stable_sort(stores_.begin(), stores_.end(), [](const RouteStore& a, const RouteStore& b) {
+        return std::tie(a.tile_x, a.tile_z, a.uid) < std::tie(b.tile_x, b.tile_z, b.uid);
+    });
+    return std::exchange(stores_, {});
+}
+
+std::vector<RoutePickup> route_pickups(const core::Vfs& vfs, const core::VirtualPath& route, std::vector<RouteStore>* stores) {
     PickupWalk walk(vfs, route);
     // Through the route's content: a built route's tiles are scenes.
     const auto content = RouteContent::open(vfs, route);
     for (const auto& [_, file] : content->world_tiles()) walk.add(content->read_world_tile(file));
+    if (stores) *stores = walk.take_stores();
     return walk.take();
 }
 

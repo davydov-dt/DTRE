@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <openrts/simulation/train.hpp>
 
 #include <openrts/simulation/driver_valve.hpp>
@@ -1444,9 +1448,13 @@ void Train::shift(const double metres) {
 
 std::unique_ptr<Train> Train::uncouple(const std::size_t index, const bool close_cocks, const bool keep_open) {
     if (!network_ || !impl_->tail || index == 0 || index >= cars_.size()) return nullptr;
+    auto rear = std::make_unique<Train>(std::vector<CarSetup>{}, settings_);
+    // The switches under the train stay as they lie while it comes apart: with nobody on them for a moment they would
+    // go back to their main route under its wheels (cars cut off on a hump's switch, 2026-12-31).
+    TrackTraveller whole = *impl_->tail;
+    const auto under = whole.move(length(), JunctionMode::occupy, rear->id_);
     vacate();
     impl_->clearing.clear();
-    auto rear = std::make_unique<Train>(std::vector<CarSetup>{}, settings_);
     // The new ends, measured from the tail (offsets count from the last car).
     const double last_half = length_of(cars_.back()) * 0.5;
     TrackTraveller rear_head = *impl_->tail;
@@ -1501,8 +1509,13 @@ std::unique_ptr<Train> Train::uncouple(const std::size_t index, const bool close
             car.draft_behind = {};
         }
         train->occupy_under();
-        train->move_and_update(0.0, 0.0);
     }
+    // The part behind lets go of those under the front one alone.
+    TrackTraveller part = *rear->impl_->tail;
+    const auto kept = part.move(rear->length(), JunctionMode::plain);
+    for (const auto& pass : under.junctions)
+        if (std::none_of(kept.junctions.begin(), kept.junctions.end(), [&](const auto& k) { return k.junction == pass.junction; })) network_->release_junction(pass.junction, rear->id_);
+    for (auto* train : {this, rear.get()}) train->move_and_update(0.0, 0.0);
     return rear;
 }
 
@@ -2913,6 +2926,7 @@ void Train::advance_clearance(const MoveResult& leading, const MoveResult& trail
     };
     auto& clearing = impl.clearing;
     for (const auto& pass : leading.junctions) {
+        if (pass.forced) impl.events.push_back({.kind = TrainEventKind::junction_forced});
         if (std::erase_if(clearing, [&](const auto& c) { return c.first == pass.junction; }) > 0)
             write({.kind = JunctionWrite::Kind::drop_clearance, .junction = pass.junction, .owner = id_});
     }

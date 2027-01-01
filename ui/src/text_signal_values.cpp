@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // The Russian of the map editor's signals: their letters and RTS values
 // (editor/src/track_signal_values.cpp, project/signal_units.hpp).
 

@@ -1,3 +1,7 @@
+// openRTS: https://github.com/SmileDoge/openRTS
+// Copyright (C) 2026-2027 SmileDoge and openRTS contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Blocks of the signals' editor and the topology (sheets 38-45): the kinds this group's
 // scenes need beyond the common ones (include/openrts/dispatch/blocks.hpp),
 // registered by name for {kind: "…"} in a scene. Every text they show is the

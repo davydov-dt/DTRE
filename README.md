@@ -15,3 +15,4 @@ Main language for this game development is C++20. You must ensure that your C++ 
  For more information, you can visit our [official website](https://dark-team.ru) as well as our group on the [VK social network](https://vk.com/darkteamdev), or our [Telegram-channel](t.me/darkteamdev) (all in Russian).
 
 [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md).
+Авторы кода — в [AUTHORS](AUTHORS).
